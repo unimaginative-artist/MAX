@@ -6,6 +6,7 @@
 export const EXECUTION_EVENTS = new Set([
     'execution_started',
     'execution_progress',
+    'approval_required',
     'execution_complete',
     'execution_failed',
     'execution_blocked',

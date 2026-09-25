@@ -1,0 +1,34 @@
+[
+  {
+    "testName": "exact_live_failure_liveness_and_classification",
+    "harnessType": "LIVE-INTEGRATION (Real Express Server + Real AutonomyPolicy)",
+    "expectedState": "failed",
+    "actualState": "failed",
+    "passed": true,
+    "notes": "Elapsed: 194ms (<5000ms: true); Not executing: true; verification.passed=false: true; Reason: policy_denied"
+  },
+  {
+    "testName": "approval_lifecycle_matrix_and_scoping",
+    "harnessType": "LIVE-INTEGRATION (Real Express Server + Scoped AgentLoop Gates)",
+    "expectedState": "enforced",
+    "actualState": "enforced",
+    "passed": true,
+    "notes": "AwaitingState: true; Details: true; Listed: true; WrongRejected: true; Resumed: true; DenyTransition: true; TimeoutTransition: true"
+  },
+  {
+    "testName": "model_and_tool_stall_timeouts",
+    "harnessType": "ADVERSARIAL-MOCK (Real Timeout Bounds + Promise Races)",
+    "expectedState": "failed_or_incomplete",
+    "actualState": "failed_or_incomplete",
+    "passed": true,
+    "notes": "Model timeout (612ms): true; Tool timeout (620ms): true"
+  },
+  {
+    "testName": "clarified_completion_invariant_rules",
+    "harnessType": "ADVERSARIAL-MOCK (Deterministic Protocol Invariants)",
+    "expectedState": "enforced",
+    "actualState": "enforced",
+    "passed": true,
+    "notes": "Vague task without evidence/tools rejected from completed: true; DONE without inspection evidence rejected: true"
+  }
+]

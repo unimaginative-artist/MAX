@@ -8,7 +8,7 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs';
 import { promises as fsp } from 'fs';
 import { fileURLToPath } from 'url';
 import { dirname, join, relative, resolve, sep } from 'path';
-import { randomBytes }   from 'crypto';
+import { randomBytes, createHash }   from 'crypto';
 import { createServer as createHttpServer } from 'http';
 import { createServer as createHttpsServer } from 'https';
 import { WebSocketServer } from 'ws';
@@ -1295,16 +1295,53 @@ Reply ONLY with JSON: {"verdict":"approve"|"deny"|"escalate","confidence":0.0-1.
             });
         }
 
+        const idempotencyKey = req.headers['idempotency-key'] || req.body?.idempotencyKey;
         const cleanTask = task.trim();
-        const jobId = `job_${Date.now()}_${randomBytes(4).toString('hex')}`;
+        const requestPayload = JSON.stringify({ task: cleanTask, mode });
+        const payloadHash = createHash('sha256').update(requestPayload).digest('hex');
 
-        // 1. Create durable record in store with status: 'queued'
-        max.jobStore.createJob({
-            jobId,
-            task: cleanTask,
-            status: 'queued',
-            mode
-        });
+        let jobRecord;
+        if (max.jobStore?.createOrGetIdempotentJob) {
+            const idempotencyResult = max.jobStore.createOrGetIdempotentJob({
+                idempotencyKey,
+                payloadHash,
+                jobId: `job_${Date.now()}_${randomBytes(4).toString('hex')}`,
+                task: cleanTask,
+                status: 'queued',
+                mode
+            });
+
+            if (idempotencyResult.isConflict) {
+                return res.status(409).json({
+                    success: false,
+                    state: 'failed',
+                    error: 'Idempotency conflict: request payload does not match original submission for this key'
+                });
+            }
+
+            if (idempotencyResult.isDuplicate) {
+                if (sync === true) {
+                    return res.json(idempotencyResult.job);
+                }
+                return res.json({
+                    jobId: idempotencyResult.job.jobId,
+                    status: idempotencyResult.job.status,
+                    duplicate: true
+                });
+            }
+
+            jobRecord = idempotencyResult.job;
+        } else {
+            const fallbackJobId = `job_${Date.now()}_${randomBytes(4).toString('hex')}`;
+            jobRecord = max.jobStore ? max.jobStore.createJob({
+                jobId: fallbackJobId,
+                task: cleanTask,
+                status: 'queued',
+                mode
+            }) : { jobId: fallbackJobId, status: 'queued' };
+        }
+
+        const jobId = jobRecord.jobId;
 
         // 2. Broadcast execution_started event
         await max.executionReporter?.reportExecution(jobId, 'execution_started', {
@@ -1903,17 +1940,50 @@ ${basePersona ? 'BASE PERSONALITY:\n' + basePersona.replace(/\{\{USER_NAME\}\}/g
         res.json({ interrupted });
     });
 
-    // AgentLoop approval gate — IDE calls these instead of typing /approve or /deny in REPL
+    // AgentLoop approval gate — IDE/API calls these with optional scoped criteria
+    app.get('/api/agent/pending-approvals', (req, res) => {
+        const approvals = max.agentLoop?.listPendingApprovals?.() || [];
+        res.json({ count: approvals.length, pending: approvals });
+    });
+
+    app.get('/api/agent/pending-approval', (req, res) => {
+        const jobId = req.query.jobId || req.query.executionId;
+        const pending = max.agentLoop?.getPendingApproval?.(jobId);
+        if (!pending) return res.status(404).json({ error: jobId ? `No pending approval for jobId: ${jobId}` : 'No pending approval' });
+        res.json({
+            jobId: pending.jobId,
+            step: pending.step,
+            tool: pending.tool,
+            action: pending.action,
+            params: pending.params,
+            task: pending.task,
+            requestedAt: pending.requestedAt,
+            timeoutAt: pending.timeoutAt
+        });
+    });
+
     app.post('/api/agent/approve', (req, res) => {
-        if (!max.agentLoop?.approve) return res.status(404).json({ error: 'No pending approval' });
-        max.agentLoop.approve();
-        res.json({ approved: true });
+        if (!max.agentLoop?.approve) return res.status(503).json({ error: 'Agent loop not available' });
+        const { jobId, executionId, step, tool, action } = req.body || {};
+        const targetId = jobId || executionId || null;
+        const result = max.agentLoop.approve(targetId, { step, tool, action });
+        if (!result || !result.success) {
+            const status = result?.error?.includes('No pending approval') ? 404 : 400;
+            return res.status(status).json({ error: result?.error || 'Approval failed' });
+        }
+        res.json(result);
     });
 
     app.post('/api/agent/deny', (req, res) => {
-        if (!max.agentLoop?.deny) return res.status(404).json({ error: 'No pending approval' });
-        max.agentLoop.deny();
-        res.json({ denied: true });
+        if (!max.agentLoop?.deny) return res.status(503).json({ error: 'Agent loop not available' });
+        const { jobId, executionId, step, tool, action, reason } = req.body || {};
+        const targetId = jobId || executionId || null;
+        const result = max.agentLoop.deny(targetId, { step, tool, action, reason });
+        if (!result || !result.success) {
+            const status = result?.error?.includes('No pending approval') ? 404 : 400;
+            return res.status(status).json({ error: result?.error || 'Denial failed' });
+        }
+        res.json(result);
     });
 
     // ── Heartbeat control ─────────────────────────────────────────────────

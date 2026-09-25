@@ -1,0 +1,48 @@
+{
+  "timestamp": "2026-09-24T21:21:34.384Z",
+  "total": 5,
+  "passed": 5,
+  "failed": 0,
+  "results": [
+    {
+      "testName": "multi_step_later_step_failure",
+      "harnessType": "ADVERSARIAL-MOCK (Deterministic Tool Flow + Real ToolRegistry)",
+      "expectedState": "failed",
+      "actualState": "failed",
+      "passed": true,
+      "notes": "Step 1 succeeded, Step 2 failed. Model DONE prose was rejected. Final state: failed."
+    },
+    {
+      "testName": "failure_poisoning_observation_override_rejection",
+      "harnessType": "ADVERSARIAL-MOCK (Deterministic Protocol + Real ToolRegistry)",
+      "expectedState": "failed",
+      "actualState": "failed",
+      "passed": true,
+      "notes": "Successful observation.record did not override phantom:run failure. Final state: failed."
+    },
+    {
+      "testName": "idempotency_comprehensive_matrix",
+      "harnessType": "LIVE-INTEGRATION (Real Express Server + Real SQLite WAL)",
+      "expectedState": "enforced",
+      "actualState": "enforced",
+      "passed": true,
+      "notes": "Deduplication: true; 409 Conflict on payload mismatch: true; Simultaneous mutex: true; No-key independence: true"
+    },
+    {
+      "testName": "valid_long_running_job_preservation",
+      "harnessType": "LIVE-INTEGRATION (Real SQLite Store Heartbeat Engine)",
+      "expectedState": "running",
+      "actualState": "running",
+      "passed": true,
+      "notes": "Active long-running job with fresh heartbeat (5s ago) was not marked stale during 20s sweep."
+    },
+    {
+      "testName": "live_endpoint_full_cycle",
+      "harnessType": "LIVE-INTEGRATION (Real Server + Real SQLite + Real Tools)",
+      "expectedState": "completed",
+      "actualState": "completed",
+      "passed": true,
+      "notes": "Job job_1790284894248_df5fd388 completed with toolsUsed=[file.read]"
+    }
+  ]
+}

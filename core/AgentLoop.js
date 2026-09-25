@@ -62,6 +62,7 @@ export class AgentLoop extends EventEmitter {
         this._running         = false;
         this._busy            = false;
         this._pendingApproval = null;   // { resolve, reject, description }
+        this._pendingApprovals = new Map(); // jobId -> pendingRecord
         this._interrupted     = false;  // set by interrupt() to pause at next wave boundary
         this._abortController = null;   // cancels the active brain/tool call immediately
         this._interruptFile   = path.join(process.cwd(), '.max', 'interrupt_state.json');
@@ -773,9 +774,11 @@ export class AgentLoop extends EventEmitter {
 
         // ── Approval gate ──────────────────────────────────────────────────
         if (this.config.requireApproval && this.needsApproval(toolName, action)) {
-            const approved = await this.requestApproval(toolName, action, step.params || {}, goal);
-            if (!approved) {
-                return { step: step.step, success: false, error: 'User denied', summary: '' };
+            const approvalRes = await this.requestApproval(toolName, action, step.params || {}, goal, { step: step.step });
+            const isApproved = approvalRes === true || (approvalRes && approvalRes.approved === true);
+            if (!isApproved) {
+                const errReason = approvalRes?.reason === 'approval_timeout' ? 'Approval request timed out' : 'User denied';
+                return { step: step.step, success: false, error: errReason, summary: '' };
             }
         }
 
@@ -1621,7 +1624,7 @@ Root cause guide:
         return destructive;
     }
 
-    async requestApproval(tool, action, params, goal = null) {
+    async requestApproval(tool, action, params, goal = null, context = {}) {
         this.stats.approvalsPending++;
 
         // ── Enrich with Swarm Context if this is an evolution commit ────
@@ -1630,57 +1633,191 @@ Root cause guide:
             auditReport = this.max.evolution.lastReport;
         }
 
+        const jobId = context.jobId || null;
+        const key = jobId || 'global';
+        const timeoutMs = context.timeoutMs || 30_000;
+        const step = context.step || 1;
+        const taskTitle = context.task || goal?.title || 'autonomous task';
+
         return new Promise(resolve => {
             const timer = setTimeout(() => {
-                if (this._pendingApproval) {
-                    console.warn(`  [AgentLoop] ⏳ Approval request timed out after 60s for ${tool}.${action} — auto-denying`);
+                const pending = this._pendingApprovals.get(key) || this._pendingApproval;
+                if (pending) {
+                    console.warn(`  [AgentLoop] ⏳ Approval request timed out after ${timeoutMs / 1000}s for ${tool}.${action} (job: ${jobId || 'global'}) — auto-denying`);
                     this.stats.approvalsDenied++;
-                    this._pendingApproval = null;
-                    resolve(false);
+                    this._pendingApprovals.delete(key);
+                    if (this._pendingApproval?.key === key) {
+                        this._pendingApproval = null;
+                    }
+                    resolve({ approved: false, timedOut: true, reason: 'approval_timeout' });
                 }
-            }, 60_000);
+            }, timeoutMs);
 
-            this._pendingApproval = {
+            const pendingRecord = {
+                key,
+                jobId,
+                step,
+                tool,
+                action,
+                params,
+                task: taskTitle,
+                auditReport,
+                requestedAt: Date.now(),
+                timeoutAt: Date.now() + timeoutMs,
                 resolve: (val) => {
                     clearTimeout(timer);
+                    this._pendingApprovals.delete(key);
+                    if (this._pendingApproval?.key === key) {
+                        this._pendingApproval = null;
+                    }
                     resolve(val);
-                },
-                tool,
-                action,
-                params,
-                auditReport,
-                goal: goal?.title || 'autonomous task'
+                }
             };
 
-            // Emit so the launcher can display it
+            this._pendingApprovals.set(key, pendingRecord);
+            this._pendingApproval = pendingRecord;
+
+            // Emit approvalNeeded event
             this.emit('approvalNeeded', {
+                jobId,
+                step,
                 tool,
                 action,
                 params,
                 auditReport,
-                goal
+                goal,
+                timeoutAt: pendingRecord.timeoutAt
             });
         });
     }
 
-    // â”€â”€â”€ User calls these from the REPL â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-    approve() {
-        if (!this._pendingApproval) return false;
+    // ─── Approval Endpoints Contract (Scoped by jobId & Criteria) ───────────
+    approve(jobIdOrCriteria = null, criteria = {}) {
+        let targetKey = null;
+        let checks = {};
+
+        if (typeof jobIdOrCriteria === 'string') {
+            targetKey = jobIdOrCriteria;
+            checks = criteria || {};
+        } else if (jobIdOrCriteria && typeof jobIdOrCriteria === 'object') {
+            targetKey = jobIdOrCriteria.jobId || jobIdOrCriteria.executionId || null;
+            checks = jobIdOrCriteria;
+        }
+
+        let pending = null;
+        if (targetKey) {
+            pending = this._pendingApprovals.get(targetKey);
+            if (!pending && this._pendingApproval?.jobId === targetKey) {
+                pending = this._pendingApproval;
+            }
+        } else {
+            if (this._pendingApprovals.size === 1) {
+                pending = this._pendingApprovals.values().next().value;
+            } else {
+                pending = this._pendingApproval;
+            }
+        }
+
+        if (!pending) {
+            return {
+                success: false,
+                error: targetKey ? `No pending approval for jobId: ${targetKey}` : 'No pending approval'
+            };
+        }
+
+        // Validate criteria match if caller specified tool/action/step
+        if (checks.tool && checks.tool !== pending.tool) {
+            return { success: false, error: `Tool mismatch: expected ${pending.tool}, got ${checks.tool}` };
+        }
+        if (checks.action && checks.action !== pending.action) {
+            return { success: false, error: `Action mismatch: expected ${pending.action}, got ${checks.action}` };
+        }
+        if (checks.step && checks.step !== pending.step) {
+            return { success: false, error: `Step mismatch: expected ${pending.step}, got ${checks.step}` };
+        }
+
         this.stats.approvalsGranted++;
-        this._pendingApproval.resolve(true);
-        this._pendingApproval = null;
-        return true;
+        pending.resolve({ approved: true, timedOut: false });
+        return {
+            success: true,
+            approved: true,
+            jobId: pending.jobId,
+            tool: pending.tool,
+            action: pending.action,
+            step: pending.step
+        };
     }
 
-    deny() {
-        if (!this._pendingApproval) return false;
+    deny(jobIdOrCriteria = null, criteria = {}) {
+        let targetKey = null;
+        let checks = {};
+
+        if (typeof jobIdOrCriteria === 'string') {
+            targetKey = jobIdOrCriteria;
+            checks = criteria || {};
+        } else if (jobIdOrCriteria && typeof jobIdOrCriteria === 'object') {
+            targetKey = jobIdOrCriteria.jobId || jobIdOrCriteria.executionId || null;
+            checks = jobIdOrCriteria;
+        }
+
+        let pending = null;
+        if (targetKey) {
+            pending = this._pendingApprovals.get(targetKey);
+            if (!pending && this._pendingApproval?.jobId === targetKey) {
+                pending = this._pendingApproval;
+            }
+        } else {
+            if (this._pendingApprovals.size === 1) {
+                pending = this._pendingApprovals.values().next().value;
+            } else {
+                pending = this._pendingApproval;
+            }
+        }
+
+        if (!pending) {
+            return {
+                success: false,
+                error: targetKey ? `No pending approval for jobId: ${targetKey}` : 'No pending approval'
+            };
+        }
+
+        if (checks.tool && checks.tool !== pending.tool) {
+            return { success: false, error: `Tool mismatch: expected ${pending.tool}, got ${checks.tool}` };
+        }
+        if (checks.action && checks.action !== pending.action) {
+            return { success: false, error: `Action mismatch: expected ${pending.action}, got ${checks.action}` };
+        }
+
         this.stats.approvalsDenied++;
-        this._pendingApproval.resolve(false);
-        this._pendingApproval = null;
-        return true;
+        pending.resolve({ approved: false, timedOut: false, reason: checks.reason || 'user_denied' });
+        return {
+            success: true,
+            denied: true,
+            jobId: pending.jobId,
+            tool: pending.tool,
+            action: pending.action
+        };
     }
 
-    getPendingApproval() { return this._pendingApproval; }
+    getPendingApproval(jobId = null) {
+        if (jobId) {
+            return this._pendingApprovals.get(jobId) || null;
+        }
+        return this._pendingApproval;
+    }
+
+    listPendingApprovals() {
+        return Array.from(this._pendingApprovals.values()).map(p => ({
+            jobId: p.jobId,
+            step: p.step,
+            tool: p.tool,
+            action: p.action,
+            params: p.params,
+            task: p.task,
+            requestedAt: p.requestedAt,
+            timeoutAt: p.timeoutAt
+        }));
+    }
 
     getStatus() {
         return {

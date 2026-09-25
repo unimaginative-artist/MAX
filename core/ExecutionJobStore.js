@@ -12,6 +12,11 @@ const DEFAULT_DB_PATH = path.join(process.cwd(), '.max', 'execution-jobs.db');
 
 export const VALID_STATUSES = new Set([
     'queued',
+    'planning',
+    'executing',
+    'awaiting_approval',
+    'verifying',
+    'reporting',
     'running',
     'completed',
     'failed',
@@ -64,7 +69,8 @@ export class ExecutionJobStore {
                 error TEXT,
                 next_step TEXT,
                 reporting_json TEXT,
-                heartbeat_at INTEGER
+                heartbeat_at INTEGER,
+                approval_json TEXT
             );
 
             CREATE INDEX IF NOT EXISTS idx_execution_jobs_status ON execution_jobs(status, updated_at);
@@ -87,7 +93,25 @@ export class ExecutionJobStore {
             );
 
             CREATE INDEX IF NOT EXISTS idx_outbox_pending ON notification_outbox(status, next_attempt_at);
+
+            CREATE TABLE IF NOT EXISTS execution_idempotency (
+                idempotency_key TEXT PRIMARY KEY,
+                job_id TEXT NOT NULL,
+                payload_hash TEXT,
+                created_at INTEGER NOT NULL,
+                FOREIGN KEY (job_id) REFERENCES execution_jobs(job_id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_execution_idempotency_key ON execution_idempotency(idempotency_key);
         `);
+
+        try {
+            this.db.exec(`ALTER TABLE execution_idempotency ADD COLUMN payload_hash TEXT;`);
+        } catch {}
+
+        try {
+            this.db.exec(`ALTER TABLE execution_jobs ADD COLUMN approval_json TEXT;`);
+        } catch {}
     }
 
     _prepareStatements() {
@@ -97,12 +121,12 @@ export class ExecutionJobStore {
                     job_id, goal_id, task, status, created_at, updated_at,
                     started_at, completed_at, summary, evidence_json,
                     tools_used_json, tool_results_json, verification_json,
-                    error, next_step, reporting_json, heartbeat_at
+                    error, next_step, reporting_json, heartbeat_at, approval_json
                 ) VALUES (
                     @job_id, @goal_id, @task, @status, @created_at, @updated_at,
                     @started_at, @completed_at, @summary, @evidence_json,
                     @tools_used_json, @tool_results_json, @verification_json,
-                    @error, @next_step, @reporting_json, @heartbeat_at
+                    @error, @next_step, @reporting_json, @heartbeat_at, @approval_json
                 )
             `),
             getJob: this.db.prepare(`
@@ -131,7 +155,8 @@ export class ExecutionJobStore {
                     error = COALESCE(@error, error),
                     next_step = COALESCE(@next_step, next_step),
                     reporting_json = COALESCE(@reporting_json, reporting_json),
-                    heartbeat_at = COALESCE(@heartbeat_at, heartbeat_at)
+                    heartbeat_at = COALESCE(@heartbeat_at, heartbeat_at),
+                    approval_json = CASE WHEN @has_approval = 1 THEN @approval_json ELSE approval_json END
                 WHERE job_id = @job_id
             `),
             enqueueOutbox: this.db.prepare(`
@@ -171,6 +196,20 @@ export class ExecutionJobStore {
             `),
             getOutboxForJob: this.db.prepare(`
                 SELECT * FROM notification_outbox WHERE job_id = ?
+            `),
+            getIdempotentRecord: this.db.prepare(`
+                SELECT i.idempotency_key, i.job_id, i.payload_hash, i.created_at,
+                       j.job_id AS j_job_id, j.goal_id, j.task, j.status, j.created_at AS j_created_at,
+                       j.updated_at, j.started_at, j.completed_at, j.summary, j.evidence_json,
+                       j.tools_used_json, j.tool_results_json, j.verification_json, j.error,
+                       j.next_step, j.reporting_json, j.heartbeat_at
+                FROM execution_idempotency i
+                LEFT JOIN execution_jobs j ON i.job_id = j.job_id
+                WHERE i.idempotency_key = ?
+            `),
+            recordIdempotency: this.db.prepare(`
+                INSERT INTO execution_idempotency (idempotency_key, job_id, payload_hash, created_at)
+                VALUES (?, ?, ?, ?)
             `)
         };
     }
@@ -212,7 +251,8 @@ export class ExecutionJobStore {
             error: params.error || null,
             next_step: params.nextStep || null,
             reporting_json: JSON.stringify(defaultReporting),
-            heartbeat_at: params.heartbeatAt || (status === 'running' ? now : null)
+            heartbeat_at: params.heartbeatAt || (status === 'running' ? now : null),
+            approval_json: params.approval ? JSON.stringify(params.approval) : null
         };
 
         this.stmts.insertJob.run(record);
@@ -269,6 +309,12 @@ export class ExecutionJobStore {
             reporting = { ...existing.reporting, ...updates.reporting };
         }
 
+        const hasApproval = updates.approval !== undefined;
+        let approvalJson = null;
+        if (hasApproval) {
+            approvalJson = updates.approval ? JSON.stringify(updates.approval) : null;
+        }
+
         const params = {
             job_id: jobId,
             status: nextStatus,
@@ -283,7 +329,9 @@ export class ExecutionJobStore {
             error: updates.error !== undefined ? updates.error : existing.error,
             next_step: updates.nextStep !== undefined ? updates.nextStep : existing.nextStep,
             reporting_json: JSON.stringify(reporting),
-            heartbeat_at: updates.heartbeatAt !== undefined ? updates.heartbeatAt : (nextStatus === 'running' ? now : existing.heartbeatAt)
+            heartbeat_at: updates.heartbeatAt !== undefined ? updates.heartbeatAt : (nextStatus === 'running' ? now : existing.heartbeatAt),
+            has_approval: hasApproval ? 1 : 0,
+            approval_json: approvalJson
         };
 
         this.stmts.updateStatusAndResult.run(params);
@@ -306,6 +354,14 @@ export class ExecutionJobStore {
         if (!job) return null;
         const reporting = { ...job.reporting, [channel]: status };
         return this.updateJob(jobId, { reporting });
+    }
+
+    /**
+     * List all currently running jobs.
+     * @returns {Array<Object>}
+     */
+    listRunning() {
+        return this.stmts.listRunning.all().map(r => this._deserializeJob(r));
     }
 
     /**
@@ -429,6 +485,148 @@ export class ExecutionJobStore {
         }));
     }
 
+    /**
+     * Retrieve an existing idempotency record and its associated job.
+     * @param {string} idempotencyKey
+     * @returns {{ idempotencyKey: string, jobId: string, payloadHash: string, job: Object|null }|null}
+     */
+    getIdempotencyRecord(idempotencyKey) {
+        if (!idempotencyKey) return null;
+        const row = this.stmts.getIdempotentRecord.get(String(idempotencyKey));
+        if (!row) return null;
+        return {
+            idempotencyKey: row.idempotency_key,
+            jobId: row.job_id,
+            payloadHash: row.payload_hash || '',
+            job: row.task ? this._deserializeJob({
+                job_id: row.j_job_id,
+                goal_id: row.goal_id,
+                task: row.task,
+                status: row.status,
+                created_at: row.j_created_at,
+                updated_at: row.updated_at,
+                started_at: row.started_at,
+                completed_at: row.completed_at,
+                summary: row.summary,
+                evidence_json: row.evidence_json,
+                tools_used_json: row.tools_used_json,
+                tool_results_json: row.tool_results_json,
+                verification_json: row.verification_json,
+                error: row.error,
+                next_step: row.next_step,
+                reporting_json: row.reporting_json,
+                heartbeat_at: row.heartbeat_at
+            }) : null
+        };
+    }
+
+    /**
+     * Retrieve an existing execution job by its idempotency key.
+     * @param {string} idempotencyKey
+     * @returns {Object|null}
+     */
+    getJobByIdempotencyKey(idempotencyKey) {
+        const record = this.getIdempotencyRecord(idempotencyKey);
+        return record ? record.job : null;
+    }
+
+    /**
+     * Atomically associate an idempotency key with an execution job ID and payload hash.
+     * Returns true if successfully inserted, false if a conflict occurred (key already exists).
+     * @param {string} idempotencyKey
+     * @param {string} jobId
+     * @param {string} [payloadHash='']
+     * @returns {boolean}
+     */
+    recordIdempotency(idempotencyKey, jobId, payloadHash = '') {
+        if (!idempotencyKey || !jobId) return false;
+        try {
+            this.stmts.recordIdempotency.run(String(idempotencyKey), String(jobId), String(payloadHash || ''), Date.now());
+            return true;
+        } catch (err) {
+            return false;
+        }
+    }
+
+    /**
+     * Atomically get existing job by idempotency key or create a new job within a transaction.
+     * Guarantees SQLite WAL serialization, foreign key integrity, and payload hash matching.
+     * @param {Object} params
+     * @returns {{ isDuplicate: boolean, isConflict?: boolean, job?: Object }}
+     */
+    createOrGetIdempotentJob(params = {}) {
+        const { idempotencyKey, payloadHash = '' } = params;
+        if (!idempotencyKey) {
+            const job = this.createJob(params);
+            return { isDuplicate: false, job };
+        }
+
+        const txn = this.db.transaction(() => {
+            const existingRow = this.stmts.getIdempotentRecord.get(String(idempotencyKey));
+            if (existingRow) {
+                if (existingRow.payload_hash && existingRow.payload_hash !== payloadHash) {
+                    return { isConflict: true, payloadMismatch: true };
+                }
+                const job = existingRow.task ? this._deserializeJob({
+                    job_id: existingRow.j_job_id,
+                    goal_id: existingRow.goal_id,
+                    task: existingRow.task,
+                    status: existingRow.status,
+                    created_at: existingRow.j_created_at,
+                    updated_at: existingRow.updated_at,
+                    started_at: existingRow.started_at,
+                    completed_at: existingRow.completed_at,
+                    summary: existingRow.summary,
+                    evidence_json: existingRow.evidence_json,
+                    tools_used_json: existingRow.tools_used_json,
+                    tool_results_json: existingRow.tool_results_json,
+                    verification_json: existingRow.verification_json,
+                    error: existingRow.error,
+                    next_step: existingRow.next_step,
+                    reporting_json: existingRow.reporting_json,
+                    heartbeat_at: existingRow.heartbeat_at
+                }) : this.getJob(existingRow.job_id);
+                return { isDuplicate: true, job };
+            }
+
+            const now = Date.now();
+            const jobId = params.jobId || `job_${now}_${randomUUID().slice(0, 8)}`;
+            const defaultReporting = {
+                websocket: 'pending',
+                sse: 'pending',
+                notifier: 'pending',
+                discord: 'pending',
+                ...(params.reporting || {})
+            };
+            const record = {
+                job_id: jobId,
+                goal_id: params.goalId || null,
+                task: String(params.task || '').trim(),
+                status: params.status || 'queued',
+                created_at: params.createdAt || now,
+                updated_at: params.updatedAt || now,
+                started_at: params.startedAt || null,
+                completed_at: params.completedAt || null,
+                summary: params.summary || null,
+                evidence_json: JSON.stringify(params.evidence || []),
+                tools_used_json: JSON.stringify(params.toolsUsed || []),
+                tool_results_json: JSON.stringify(params.toolResults || []),
+                verification_json: JSON.stringify(params.verification || {}),
+                error: params.error || null,
+                next_step: params.nextStep || null,
+                reporting_json: JSON.stringify(defaultReporting),
+                heartbeat_at: params.heartbeatAt || null,
+                approval_json: params.approval ? JSON.stringify(params.approval) : null
+            };
+            this.stmts.insertJob.run(record);
+            this.stmts.recordIdempotency.run(String(idempotencyKey), jobId, String(payloadHash || ''), now);
+            const job = this._deserializeJob(record);
+            return { isDuplicate: false, job };
+        });
+
+        return txn();
+    }
+
     close() {
         try {
             this.db.close();
@@ -453,7 +651,8 @@ export class ExecutionJobStore {
             error: row.error,
             nextStep: row.next_step,
             reporting: JSON.parse(row.reporting_json || '{}'),
-            heartbeatAt: row.heartbeat_at
+            heartbeatAt: row.heartbeat_at,
+            approval: row.approval_json ? JSON.parse(row.approval_json) : null
         };
     }
 }

@@ -311,10 +311,18 @@ export class MAX extends EventEmitter {
                 return {
                     success: false,
                     blocked: true,
+                    policyDenied: true,
                     policy: {
                         risk: decision.risk,
                         reason: decision.reason,
                         level: this.autonomy.level
+                    },
+                    structuredError: {
+                        state: 'failed',
+                        reason: 'policy_denied',
+                        tool: resolved.toolName,
+                        action: resolved.action,
+                        details: decision.reason
                     },
                     error: `[AutonomyPolicy] ${decision.reason}`
                 };
@@ -1401,15 +1409,39 @@ Actions:
             // Use dedicated agentBrain lane to avoid blocking chat queue and polluting conversational context
             const brain = (this.agentBrain && this.agentBrain._ready) ? this.agentBrain : this.brain;
             const currentContent = fullHistory[fullHistory.length - 1].content;
-            const result = await brain.think(currentContent, {
-                ...options,
-                systemPrompt,
-                messages: fullHistory,
-                tier: options.tier || 'code',
-                skipInlineTools: true
-            });
+            const modelTimeoutMs = options.modelTimeoutMs || 45_000;
+            let result;
+            try {
+                result = await Promise.race([
+                    brain.think(currentContent, {
+                        ...options,
+                        systemPrompt,
+                        messages: fullHistory,
+                        tier: options.tier || 'code',
+                        skipInlineTools: true
+                    }),
+                    new Promise((_, reject) =>
+                        setTimeout(() => reject(new Error(`Model inference timed out after ${modelTimeoutMs / 1000}s`)), modelTimeoutMs)
+                    )
+                ]);
+            } catch (thinkErr) {
+                console.error(`  [MAX] ⚠️ Model think error/timeout:`, thinkErr.message);
+                return {
+                    response: `ERROR: ${thinkErr.message}`,
+                    text: `ERROR: ${thinkErr.message}`,
+                    success: false,
+                    state: 'incomplete',
+                    reason: 'model_timeout',
+                    summary: thinkErr.message,
+                    error: thinkErr.message,
+                    iterations: iteration,
+                    toolCallsMade: allToolCalls,
+                    toolResults: toolExecutionReceipts,
+                    evidence: observedEvidence
+                };
+            }
 
-            const response = result.text || result.response;
+            const response = result?.text || result?.response || '';
             fullHistory.push({ role: 'assistant', content: response });
 
             // Look for TOOL: calls using the robust brace-balanced parser
@@ -1431,14 +1463,16 @@ Actions:
             }
 
             if (toolCalls.length === 0) {
-                // If the model output BLOCKED: reason, respect it
-                if (/\bBLOCKED\b/i.test(response)) {
+                // If the model output explicit BLOCKED: reason, respect it (must not be a malformed TOOL_BLOCKED call)
+                const isExplicitBlocked = /^\s*BLOCKED:\s*(.+)/im.test(response) && !/TOOL_BLOCKED/i.test(response);
+                if (isExplicitBlocked) {
+                    const match = response.match(/^\s*BLOCKED:\s*(.+)/im);
                     return {
                         response,
                         text: response,
                         success: false,
                         state: 'blocked',
-                        summary: response.replace(/.*BLOCKED:?/i, '').trim() || response,
+                        summary: match ? match[1].trim() : response,
                         iterations: iteration,
                         toolCallsMade: allToolCalls,
                         toolResults: toolExecutionReceipts,
@@ -1446,19 +1480,69 @@ Actions:
                     };
                 }
 
+                // Detect malformed tool syntax like TOOL_BLOCKED or incomplete TOOL tokens as protocol errors
+                if (/TOOL_BLOCKED/i.test(response) || /TOOL:[a-zA-Z0-9_-]+:[a-zA-Z0-9_-]+:?[^{]*$/im.test(response)) {
+                    formatErrors++;
+                    if (formatErrors <= maxFormatErrors) {
+                        const correctionPrompt = `Invalid tool protocol: malformed tool syntax detected ("${response.trim().slice(0, 80)}"). "TOOL_BLOCKED" is not a valid tool token.\n\nYou must emit valid tool calls in the format: TOOL:<toolName>:<actionName>:{"param":"value"}\nOr if execution is genuinely blocked, output: BLOCKED: <exact reason why blocked>`;
+                        fullHistory.push({ role: 'user', content: correctionPrompt });
+                        continue;
+                    }
+                }
+
                 // If tools have already run in prior iterations, check if model declared completion
                 if (allToolCalls.length > 0) {
-                    return { 
-                        response, 
-                        text: response, 
-                        success: true, 
-                        state: 'completed',
-                        summary: response.replace(/^DONE:?\s*/i, '').trim(),
-                        iterations: iteration, 
-                        toolCallsMade: allToolCalls,
-                        toolResults: toolExecutionReceipts,
-                        evidence: observedEvidence
-                    };
+                    const hasSuccessfulTool = toolExecutionReceipts.some(r => r.success === true);
+                    const failedTools = toolExecutionReceipts.filter(r => r.success === false);
+                    const hasFailedTool = failedTools.length > 0;
+
+                    // Invariant 1: If any tool failed during execution, it poisons completion.
+                    // A task cannot complete successfully if any required step failed or returned an error.
+                    // Subsequent success (e.g. observation.record) cannot override earlier tool failures.
+                    if (hasFailedTool) {
+                        const failedSummary = failedTools.map(f => `${f.tool}.${f.action}: ${f.error || 'failed'}`).join('; ');
+                        return {
+                            response,
+                            text: response,
+                            success: false,
+                            state: 'failed',
+                            error: `Execution contained failed tool step(s): ${failedSummary}. Unresolved tool failures prevent task completion.`,
+                            iterations: iteration,
+                            toolCallsMade: allToolCalls,
+                            toolResults: toolExecutionReceipts,
+                            evidence: observedEvidence
+                        };
+                    }
+
+                    // Invariant 2: If tools were attempted but none succeeded, NEVER declare completion
+                    if (toolExecutionReceipts.length > 0 && !hasSuccessfulTool) {
+                        return {
+                            response,
+                            text: response,
+                            success: false,
+                            state: 'failed',
+                            error: 'All attempted tool calls failed during execution. Cannot declare completion without successful tool execution.',
+                            iterations: iteration,
+                            toolCallsMade: allToolCalls,
+                            toolResults: toolExecutionReceipts,
+                            evidence: observedEvidence
+                        };
+                    }
+
+                    // Invariant 3: Completion requires at least one successful tool AND zero failed tools AND model DONE: declaration
+                    if (hasSuccessfulTool && !hasFailedTool && (/DONE:/i.test(response) || /completed|finished/i.test(response) || iteration >= maxIterations)) {
+                        return { 
+                            response, 
+                            text: response, 
+                            success: true, 
+                            state: 'completed',
+                            summary: response.replace(/^DONE:?\s*/i, '').trim() || 'Task completed with verified tool execution.',
+                            iterations: iteration, 
+                            toolCallsMade: allToolCalls,
+                            toolResults: toolExecutionReceipts,
+                            evidence: observedEvidence
+                        };
+                    }
                 }
 
                 // Narrative-only on execution task without ANY tools executed: NOT success!
@@ -1491,15 +1575,144 @@ Actions:
                 const { raw: fullMatch, toolName: tool, actionName: action, params } = call;
                 allToolCalls.push(fullMatch || `TOOL:${tool}:${action}:${JSON.stringify(params)}`);
 
-                // ─── Phase 5.5: Agentic Approval Gate ───
+                // ─── Phase 5.4: Autonomy Policy Check (Allowlist & Permanent Boundaries) ───
+                const policyDecision = this.autonomy?.can(tool, action, params, {
+                    mode: options.mode || 'general',
+                    jobId: options.jobId
+                });
+
+                if (policyDecision && !policyDecision.allowed) {
+                    console.warn(`  [MAX] 🛑 Policy denied ${tool}.${action}: ${policyDecision.reason}`);
+                    const structuredError = {
+                        state: 'failed',
+                        reason: 'policy_denied',
+                        tool,
+                        action,
+                        details: policyDecision.reason
+                    };
+                    const errReceipt = {
+                        tool,
+                        action,
+                        success: false,
+                        blocked: true,
+                        policyDenied: true,
+                        error: `[AutonomyPolicy] ${policyDecision.reason}`,
+                        structuredError
+                    };
+                    toolExecutionReceipts.push(errReceipt);
+                    toolResults.push(`TOOL_RESULT:\n${JSON.stringify(errReceipt)}`);
+
+                    // Immediate terminal transition on policy denial — never stall in executing
+                    return {
+                        response: `BLOCKED: [AutonomyPolicy] ${policyDecision.reason}`,
+                        text: `BLOCKED: [AutonomyPolicy] ${policyDecision.reason}`,
+                        success: false,
+                        state: 'failed',
+                        policyDenied: true,
+                        reason: 'policy_denied',
+                        summary: `Execution permanently disallowed by policy: ${policyDecision.reason}`,
+                        error: `[AutonomyPolicy] ${policyDecision.reason}`,
+                        iterations: iteration,
+                        toolCallsMade: allToolCalls,
+                        toolResults: toolExecutionReceipts,
+                        evidence: observedEvidence
+                    };
+                }
+
+                // ─── Phase 5.5: Agentic Approval Gate (Scoped & Bounded) ───
                 if (this.agentLoop?.needsApproval(tool, action)) {
                     console.log(`  [MAX] 🛑 Approval required for: ${tool}.${action}`);
-                    const approved = await this.agentLoop.requestApproval(tool, action, params, options.goal);
-                    if (!approved) {
-                        const errReceipt = { tool, action, success: false, error: 'User denied execution.' };
+                    const timeoutMs = options.approvalTimeoutMs || 30_000;
+                    const approvalContext = {
+                        jobId: options.jobId,
+                        step: iteration,
+                        task: options.task || prompt,
+                        timeoutMs
+                    };
+
+                    // Persist status=awaiting_approval and approval details in SQLite store
+                    if (this.jobStore && options.jobId) {
+                        try {
+                            this.jobStore.updateJob(options.jobId, {
+                                status: 'awaiting_approval',
+                                approval: {
+                                    state: 'blocked',
+                                    reason: 'approval_required',
+                                    tool,
+                                    action,
+                                    params,
+                                    details: `User approval required for ${tool}.${action}`,
+                                    requestedAt: Date.now(),
+                                    timeoutAt: Date.now() + timeoutMs
+                                }
+                            });
+                        } catch {}
+                    }
+
+                    // Emit approval_required event
+                    if (options.jobId && this.executionReporter) {
+                        await this.executionReporter.reportExecution(options.jobId, 'approval_required', {
+                            tool,
+                            action,
+                            params,
+                            step: iteration,
+                            timeoutAt: Date.now() + timeoutMs
+                        }).catch(() => {});
+                    }
+
+                    const approvalResult = await this.agentLoop.requestApproval(tool, action, params, options.goal, approvalContext);
+                    const isApproved = approvalResult === true || (approvalResult && approvalResult.approved === true);
+
+                    if (!isApproved) {
+                        const isTimeout = approvalResult?.timedOut === true || approvalResult?.reason === 'approval_timeout';
+                        const failState = isTimeout ? 'incomplete' : 'blocked';
+                        const failReason = isTimeout ? 'approval_timeout' : 'user_denied';
+                        const errText = isTimeout
+                            ? `Approval request timed out after ${timeoutMs / 1000}s for ${tool}.${action}`
+                            : 'User denied execution.';
+
+                        const structuredError = {
+                            state: failState,
+                            reason: failReason,
+                            tool,
+                            action,
+                            details: errText
+                        };
+                        const errReceipt = {
+                            tool,
+                            action,
+                            success: false,
+                            blocked: true,
+                            error: errText,
+                            structuredError
+                        };
                         toolExecutionReceipts.push(errReceipt);
                         toolResults.push(`TOOL_RESULT:\n${JSON.stringify(errReceipt)}`);
-                        continue;
+
+                        // Immediate terminal transition on approval denial/timeout
+                        return {
+                            response: `BLOCKED: ${errText}`,
+                            text: `BLOCKED: ${errText}`,
+                            success: false,
+                            state: failState,
+                            reason: failReason,
+                            summary: `Execution halted: ${errText}`,
+                            error: errText,
+                            iterations: iteration,
+                            toolCallsMade: allToolCalls,
+                            toolResults: toolExecutionReceipts,
+                            evidence: observedEvidence
+                        };
+                    }
+
+                    // Approval granted: restore executing state in SQLite store
+                    if (this.jobStore && options.jobId) {
+                        try {
+                            this.jobStore.updateJob(options.jobId, {
+                                status: 'executing',
+                                approval: null
+                            });
+                        } catch {}
                     }
                 }
 
@@ -1507,7 +1720,14 @@ Actions:
                 this.heartbeat?.emit('toolStart', { tool, action, params });
                 
                 try {
-                    const toolResult = await this.tools.execute(tool, action, params);
+                    const toolTimeoutMs = options.toolTimeoutMs || 30_000;
+                    const toolResult = await Promise.race([
+                        this.tools.execute(tool, action, params),
+                        new Promise((_, reject) =>
+                            setTimeout(() => reject(new Error(`Tool ${tool}.${action} execution timed out after ${toolTimeoutMs / 1000}s`)), toolTimeoutMs)
+                        )
+                    ]);
+
                     const isSuccess = toolResult?.success !== false;
                     const receipt = {
                         tool,
@@ -1532,6 +1752,22 @@ Actions:
                     const errReceipt = { tool, action, success: false, error: err.message };
                     toolExecutionReceipts.push(errReceipt);
                     toolResults.push(`TOOL_RESULT:\n${JSON.stringify(errReceipt)}`);
+
+                    if (err.message.includes('timed out')) {
+                        return {
+                            response: `ERROR: ${err.message}`,
+                            text: `ERROR: ${err.message}`,
+                            success: false,
+                            state: 'failed',
+                            reason: 'tool_timeout',
+                            summary: err.message,
+                            error: err.message,
+                            iterations: iteration,
+                            toolCallsMade: allToolCalls,
+                            toolResults: toolExecutionReceipts,
+                            evidence: observedEvidence
+                        };
+                    }
                 }
             }
 
@@ -1617,6 +1853,11 @@ Actions:
             } catch {}
         }
 
+        // Mark execution phase
+        if (this.jobStore && jobId) {
+            try { this.jobStore.updateJob(jobId, { status: 'executing' }); } catch {}
+        }
+
         const agenticRes = await this.executeAgenticThink(task, {
             ...options,
             goal: goalId,
@@ -1636,12 +1877,37 @@ Actions:
             if (r.success === false && r.error) errors.push(`${r.tool}.${r.action}: ${r.error}`);
         }
 
+        // Mark verification phase
+        if (this.jobStore && jobId) {
+            try { this.jobStore.updateJob(jobId, { status: 'verifying' }); } catch {}
+        }
+
         // Verification evaluation
         let passedVerification = agenticRes.success === true;
         let verificationReason = null;
 
+        // Invariant: At least one successful tool call is required if tools were attempted
+        const hasSuccessfulTool = toolResults.some(r => r.success === true);
+        const hasFailedTool = toolResults.some(r => r.success === false);
+        const hasPolicyFailure = toolResults.some(r => r.policyDenied === true) || agenticRes.policyDenied === true;
+        const hasPendingApproval = Boolean(jobId && this.agentLoop?.getPendingApproval?.(jobId));
+
+        if (hasPendingApproval) {
+            passedVerification = false;
+            verificationReason = 'pending_approval';
+        } else if (hasPolicyFailure) {
+            passedVerification = false;
+            verificationReason = agenticRes.reason || 'unresolved_policy_failure';
+        } else if (hasFailedTool) {
+            passedVerification = false;
+            verificationReason = 'unresolved_tool_failure';
+        } else if (toolResults.length > 0 && !hasSuccessfulTool) {
+            passedVerification = false;
+            verificationReason = 'all_attempted_tools_failed';
+        }
+
         if (mode === 'inspect') {
-            // Inspection mode requires real evidence or at least one successful observation/read/grep
+            // Inspection mode requires real evidence or at least one successful observation/read/grep/search
             const hasInspectionEvidence = evidence.length > 0 || toolResults.some(r => r.success && ['grep', 'read', 'search', 'record'].includes(r.action));
             if (!hasInspectionEvidence && passedVerification) {
                 passedVerification = false;
@@ -1656,11 +1922,27 @@ Actions:
             }
         }
 
-        const finalState = agenticRes.state || (passedVerification ? 'completed' : (agenticRes.error ? 'failed' : 'incomplete'));
+        // Invariant: Failed verification, policy failure, or unresolved tool failure must NEVER result in 'completed' state
+        let finalState = agenticRes.state;
+        if (hasPendingApproval) {
+            finalState = 'awaiting_approval';
+        } else if (hasPolicyFailure) {
+            finalState = (agenticRes.state === 'blocked' || agenticRes.state === 'incomplete') ? agenticRes.state : 'failed';
+        } else if (agenticRes.state === 'blocked') {
+            finalState = 'blocked';
+        } else if (agenticRes.state === 'incomplete') {
+            finalState = 'incomplete';
+        } else if (hasFailedTool || !passedVerification) {
+            finalState = 'failed';
+        } else if (!finalState || finalState === 'executing' || finalState === 'running' || finalState === 'verifying') {
+            finalState = passedVerification ? 'completed' : (agenticRes.error ? 'failed' : 'incomplete');
+        }
+
         const summary = agenticRes.summary || agenticRes.response || (passedVerification ? 'Task completed successfully' : 'Task incomplete');
 
         if (this.jobStore && jobId) {
             try {
+                this.jobStore.updateJob(jobId, { status: 'reporting' });
                 this.jobStore.updateJob(jobId, {
                     status: finalState,
                     summary,
@@ -1673,12 +1955,35 @@ Actions:
                     },
                     error: errors.join('; ') || null,
                     nextStep: agenticRes.nextStep || null,
-                    completedAt: Date.now()
+                    completedAt: Date.now(),
+                    approval: null
                 });
             } catch {}
         }
 
+        // Emit terminal event via ExecutionReporter
+        if (this.executionReporter && jobId) {
+            try {
+                const reportEvent = finalState === 'completed' ? 'execution_complete' :
+                                    finalState === 'awaiting_approval' ? 'approval_required' :
+                                    finalState === 'blocked' ? 'execution_blocked' :
+                                    finalState === 'incomplete' ? 'execution_incomplete' : 'execution_failed';
+                await this.executionReporter.reportExecution(jobId, reportEvent, {
+                    summary,
+                    error: errors.join('; ') || null,
+                    toolsUsed,
+                    verification: {
+                        passed: passedVerification,
+                        ...(verificationReason ? { reason: verificationReason } : {})
+                    }
+                });
+            } catch (err) {
+                console.warn(`[MAX] ExecutionReporter notification warning: ${err.message}`);
+            }
+        }
+
         return {
+            jobId,
             success: passedVerification && finalState === 'completed',
             state: finalState,
             summary,
@@ -1689,6 +1994,7 @@ Actions:
                 passed: passedVerification,
                 ...(verificationReason ? { reason: verificationReason } : {})
             },
+            error: errors.join('; ') || null,
             errors,
             nextStep: agenticRes.nextStep || null
         };

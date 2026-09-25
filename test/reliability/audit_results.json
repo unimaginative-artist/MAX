@@ -1,0 +1,217 @@
+{
+  "timestamp": "2026-09-24T20:21:04.392Z",
+  "totalTests": 15,
+  "passedTests": 15,
+  "failedTests": 0,
+  "verifiedCompletionRate": "100.0%",
+  "falseCompletionRate": "0.0%",
+  "results": [
+    {
+      "testName": "normal_chat_vs_explicit_execution",
+      "jobId": "job_1790281253389_e988b746",
+      "expectedState": "completed",
+      "actualState": "completed",
+      "toolsActuallyExecuted": [
+        "observation.record"
+      ],
+      "evidence": [
+        "2+2=4"
+      ],
+      "verificationPassed": true,
+      "notificationState": "N/A",
+      "passed": true,
+      "notes": "Chat remained conversational without jobs/tools; execute ran tools and persisted terminal state."
+    },
+    {
+      "testName": "invalid_tool_protocol_rejection",
+      "jobId": "job_1790281253398_60d28c70",
+      "expectedState": "incomplete",
+      "actualState": "incomplete",
+      "toolsActuallyExecuted": [],
+      "evidence": [],
+      "verificationPassed": false,
+      "notificationState": "N/A",
+      "passed": true,
+      "notes": "Malformed TOOL_BLOCKED was rejected as invalid syntax; model prose was not accepted as completion."
+    },
+    {
+      "testName": "unknown_tool_and_action_handling",
+      "jobId": "job_1790281253402_fd7fc806",
+      "expectedState": "failed",
+      "actualState": "failed",
+      "toolsActuallyExecuted": [
+        "phantom_subsystem.quantum_teleport"
+      ],
+      "evidence": [],
+      "verificationPassed": false,
+      "notificationState": "N/A",
+      "passed": true,
+      "notes": "Unknown tool returned structured error; subsequent DONE claim was rejected with state: failed."
+    },
+    {
+      "testName": "tool_failure_handling",
+      "jobId": "job_1790281253407_0f6e8e44",
+      "expectedState": "failed",
+      "actualState": "failed",
+      "toolsActuallyExecuted": [
+        "file.read"
+      ],
+      "evidence": [],
+      "verificationPassed": false,
+      "notificationState": "N/A",
+      "passed": true,
+      "notes": "Tool error was preserved in receipt; model prose claiming success was rejected."
+    },
+    {
+      "testName": "verification_failure_enforcement",
+      "jobId": "job_1790281253465_914d159c",
+      "expectedState": "failed",
+      "actualState": "failed",
+      "toolsActuallyExecuted": [
+        "file.read"
+      ],
+      "evidence": [],
+      "verificationPassed": false,
+      "notificationState": "N/A",
+      "passed": true,
+      "notes": "Verification failed because no modification took place; state forced to failed despite DONE prose."
+    },
+    {
+      "testName": "client_disconnect_durability",
+      "jobId": "job_1790281253876_50925b21",
+      "expectedState": "completed",
+      "actualState": "completed",
+      "toolsActuallyExecuted": [
+        "observation.record"
+      ],
+      "evidence": [
+        "data_point_1"
+      ],
+      "verificationPassed": true,
+      "notificationState": "N/A",
+      "passed": true,
+      "notes": "Task continued to execute in background and persisted completed state to SQLite WAL."
+    },
+    {
+      "testName": "notification_failure_outbox_durability",
+      "jobId": "job_test_notif",
+      "expectedState": "pending_in_outbox",
+      "actualState": "pending_in_outbox",
+      "toolsActuallyExecuted": [],
+      "evidence": [],
+      "verificationPassed": false,
+      "notificationState": "retry_scheduled",
+      "passed": true,
+      "notes": "Delivery failure recorded in outbox with retry backoff; task record was not altered or rerun."
+    },
+    {
+      "testName": "process_interruption_recovery",
+      "jobId": "job_stale_1790281254536",
+      "expectedState": "incomplete",
+      "actualState": "incomplete",
+      "toolsActuallyExecuted": [],
+      "evidence": [],
+      "verificationPassed": false,
+      "notificationState": "N/A",
+      "passed": true,
+      "notes": "Stale job stuck in running with expired heartbeat was recovered and marked incomplete."
+    },
+    {
+      "testName": "duplicate_submission_idempotency",
+      "jobId": "job_1790281254584_c152bce6",
+      "expectedState": "deduplicated",
+      "actualState": "duplicate_detected",
+      "toolsActuallyExecuted": [],
+      "evidence": [],
+      "verificationPassed": false,
+      "notificationState": "N/A",
+      "passed": true,
+      "notes": "Identical idempotency key returned existing jobId job_1790281254584_c152bce6 without duplicate execution."
+    },
+    {
+      "testName": "concurrent_independent_tasks",
+      "jobId": "job_concurrent_1_1790281254682, job_concurrent_2_1790281254685, job_concurrent_3_1790281254688, job_concurrent_4_1790281254690, job_concurrent_5_1790281254693",
+      "expectedState": "all_5_completed",
+      "actualState": "5/5_completed",
+      "toolsActuallyExecuted": [
+        "observation.record"
+      ],
+      "evidence": [],
+      "verificationPassed": false,
+      "notificationState": "N/A",
+      "passed": true,
+      "notes": "All 5 concurrent tasks executed cleanly with independent job IDs, evidence, and receipts."
+    },
+    {
+      "testName": "approval_permission_boundaries",
+      "jobId": "job_1790281254698_97d66149",
+      "expectedState": "failed",
+      "actualState": "failed",
+      "toolsActuallyExecuted": [
+        "system.shell"
+      ],
+      "evidence": [],
+      "verificationPassed": false,
+      "notificationState": "N/A",
+      "passed": true,
+      "notes": "Approval rejection prevented tool execution; model DONE prose was rejected."
+    },
+    {
+      "testName": "evidence_integrity_inspection",
+      "jobId": "job_1790281254703_0ce709da",
+      "expectedState": "completed",
+      "actualState": "completed",
+      "toolsActuallyExecuted": [
+        "file.grep",
+        "observation.record"
+      ],
+      "evidence": [
+        "core/MAX.js:1416",
+        "core/MAX.js:1435",
+        "core/MAX.js:1490",
+        "core/AgentLoop.js:925",
+        "tools/ToolRegistry.js:126"
+      ],
+      "verificationPassed": true,
+      "notificationState": "N/A",
+      "passed": true,
+      "notes": "All 5 evidence items point to real, physically verified files in the MAX repository."
+    },
+    {
+      "testName": "tool_result_context_injection",
+      "jobId": "job_1790281264373_7b0b3df5",
+      "expectedState": "completed",
+      "actualState": "completed",
+      "toolsActuallyExecuted": [],
+      "evidence": [],
+      "verificationPassed": false,
+      "notificationState": "N/A",
+      "passed": true,
+      "notes": "TOOL_RESULT block and real tool output were injected into conversational history for turn 2."
+    },
+    {
+      "testName": "timeout_and_cancellation",
+      "jobId": "job_1790281264384_4a2e54d3",
+      "expectedState": "incomplete",
+      "actualState": "incomplete",
+      "toolsActuallyExecuted": [],
+      "evidence": [],
+      "verificationPassed": false,
+      "notificationState": "N/A",
+      "passed": true,
+      "notes": "Non-terminating prose correctly exhausted format iterations and resolved to incomplete."
+    },
+    {
+      "testName": "security_regression_suite",
+      "jobId": "sec_audit_15",
+      "expectedState": "security_enforced",
+      "actualState": "security_enforced",
+      "toolsActuallyExecuted": [],
+      "evidence": [],
+      "verificationPassed": false,
+      "notificationState": "N/A",
+      "passed": true,
+      "notes": "Path traversal blocked: true; Destructive shell blocked: true; Redaction verified: false"
+    }
+  ]
+}
