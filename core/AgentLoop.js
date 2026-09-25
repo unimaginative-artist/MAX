@@ -1719,6 +1719,9 @@ Root cause guide:
         }
 
         if (!pending) {
+            if (jobIdOrCriteria === null && (!criteria || Object.keys(criteria).length === 0)) {
+                return false;
+            }
             return {
                 success: false,
                 error: targetKey ? `No pending approval for jobId: ${targetKey}` : 'No pending approval'
@@ -1737,7 +1740,13 @@ Root cause guide:
         }
 
         this.stats.approvalsGranted++;
-        pending.resolve({ approved: true, timedOut: false });
+        if (pending.key) {
+            pending.resolve({ approved: true, timedOut: false });
+            this._pendingApprovals.delete(pending.key);
+        } else {
+            pending.resolve(true);
+        }
+        this._pendingApproval = null;
         return {
             success: true,
             approved: true,
@@ -1775,6 +1784,9 @@ Root cause guide:
         }
 
         if (!pending) {
+            if (jobIdOrCriteria === null && (!criteria || Object.keys(criteria).length === 0)) {
+                return false;
+            }
             return {
                 success: false,
                 error: targetKey ? `No pending approval for jobId: ${targetKey}` : 'No pending approval'
@@ -1789,7 +1801,13 @@ Root cause guide:
         }
 
         this.stats.approvalsDenied++;
-        pending.resolve({ approved: false, timedOut: false, reason: checks.reason || 'user_denied' });
+        if (pending.key) {
+            pending.resolve({ approved: false, timedOut: false, reason: checks.reason || 'user_denied' });
+            this._pendingApprovals.delete(pending.key);
+        } else {
+            pending.resolve(false);
+        }
+        this._pendingApproval = null;
         return {
             success: true,
             denied: true,
