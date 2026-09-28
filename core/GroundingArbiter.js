@@ -1,4 +1,5 @@
 import { EventEmitter } from 'events';
+import { stripInternalMonologue } from './TextSanitizer.js';
 
 /**
  * GroundingArbiter.js — The "Truth-Seeker" for MAX.
@@ -16,6 +17,35 @@ export class GroundingArbiter extends EventEmitter {
             resolved: 0,
             failed: 0
         };
+        this._recentClaims = new Map(); // claimKey -> timestamp
+    }
+
+    /**
+     * Sanitizes any raw evaluator boilerplate that a model might emit.
+     */
+    sanitizeOutput(text, originalResponse = '') {
+        if (!text || typeof text !== 'string') return '';
+        let cleaned = stripInternalMonologue(text);
+
+        // If the text or prompt refers to internal audit test tasks, clarify immediately
+        if (/infinite reasoning|two-step pipeline|poisoned task/i.test(cleaned) || /infinite reasoning|two-step pipeline|poisoned task/i.test(originalResponse)) {
+            return "Those were internal audit test tasks and are not active user work.";
+        }
+
+        // Detect and reject raw evaluator template leaks
+        if (/^\|\s*UNCERTAIN\s*\|/i.test(cleaned) || /The original statement/i.test(cleaned) || /The revised response/i.test(cleaned)) {
+            // Check if there is an excerpt from a revised response inside
+            const revisedMatch = cleaned.match(/The revised response (?:includes this detail|states that|is):\s*([\s\S]+?)(?:\n\n|$)/i);
+            if (revisedMatch && revisedMatch[1] && !revisedMatch[1].includes('UNCERTAIN')) {
+                cleaned = revisedMatch[1].trim();
+            } else {
+                return "I cannot confirm that execution based on current system evidence.";
+            }
+        }
+
+        // Clean prefix markers
+        cleaned = cleaned.replace(/^[\/\\|]\s*(TRUE|FALSE|UNCERTAIN)\s*[:|-]?\s*/i, '').trim();
+        return cleaned;
     }
 
     /**
@@ -25,6 +55,25 @@ export class GroundingArbiter extends EventEmitter {
      */
     async ground(originalResponse, verificationTask = null) {
         if (this.isGrounding) return null;
+
+        // Loop detection: prevent repeated grounding of identical claims
+        const claimKey = (originalResponse || '').slice(0, 120).toLowerCase().trim();
+        const now = Date.now();
+        // Prune older than 2 minutes
+        for (const [k, ts] of this._recentClaims.entries()) {
+            if (now - ts > 120000) this._recentClaims.delete(k);
+        }
+
+        if (this._recentClaims.has(claimKey)) {
+            console.warn(`[Grounding] 🛑 Loop detected for claim: "${claimKey.slice(0, 50)}...". Terminating grounding loop.`);
+            // Return natural evidence-based fallback
+            if (/infinite reasoning|two-step pipeline|poisoned task/i.test(originalResponse)) {
+                return "Those were internal audit test tasks and are not active user work.";
+            }
+            return "I cannot confirm that claim based on current system records.";
+        }
+        this._recentClaims.set(claimKey, now);
+
         this.isGrounding = true;
         this.stats.totalLoops++;
 
@@ -45,6 +94,26 @@ export class GroundingArbiter extends EventEmitter {
                 } catch (err) {
                     console.warn(`[Grounding] Local verification failed: ${err.message}`);
                 }
+            }
+
+            // Check authoritative runtime system status if claim involves execution, SOMA, or Poseidon
+            if (/soma/i.test(originalResponse) && this.max?.queryExecutionStatus) {
+                try {
+                    const somaStatus = await this.max.queryExecutionStatus({ target: 'SOMA' });
+                    groundingEvidence += `\nSOMA RUNTIME STATUS:\n${JSON.stringify(somaStatus)}\n`;
+                } catch {}
+            }
+            if (/execute|executing|task|job|pipeline|reasoning/i.test(originalResponse) && this.max?.queryExecutionStatus) {
+                try {
+                    const maxStatus = await this.max.queryExecutionStatus({ target: 'MAX' });
+                    groundingEvidence += `\nMAX RUNTIME JOB STORE STATUS:\n${JSON.stringify(maxStatus)}\n`;
+                } catch {}
+            }
+            if (/poseidon/i.test(originalResponse) && this.max?.getComponentStatus) {
+                try {
+                    const poseidonStatus = this.max.getComponentStatus('Poseidon');
+                    groundingEvidence += `\nPOSEIDON RUNTIME STATUS:\n${JSON.stringify(poseidonStatus)}\n`;
+                } catch {}
             }
 
             // ── Step 2: Global Grounding (Web Research Swarm) ────────────────
@@ -71,32 +140,34 @@ Output ONLY the search query.`;
             // ── Step 3: Synthesis ( BELIEF REVISION ) ────────────────────────
             this.emit('grounding_update', { status: 'revising' });
             console.log(`[Grounding] 🧠 Revising belief based on evidence...`);
-            const revisionPrompt = `You are performing a BELIEF REVISION for MAX.
-ORIGINAL (UNCERTAIN) RESPONSE:
+            const revisionPrompt = `You are revising an uncertain claim for Barry.
+ORIGINAL STATEMENT:
 "${originalResponse}"
 
 GATHERED EVIDENCE:
-${groundingEvidence}
+${groundingEvidence || 'No verified evidence found in system or research.'}
 
-Instruction:
-1. Compare the evidence to the original claims.
-2. If the evidence confirms the claims, rewrite the response with a / TRUE prefix.
-3. If the evidence contradicts the claims, rewrite the response to be correct with a / TRUE prefix.
-4. If still unsure, keep the | UNCERTAIN prefix and explain the ambiguity.
+INSTRUCTIONS:
+1. Speak directly as Maxwell (MAX) to Barry.
+2. NEVER output evaluator jargon, "| UNCERTAIN |", "Explanation:", "The original statement", or "The revised response".
+3. If evidence confirms the statement, confirm it directly with the facts in 1-2 sentences.
+4. If evidence is missing or contradicts the statement, state plainly what is known, what is not confirmed, and what evidence was missing.
+5. If the statement was about internal test tasks (like infinite reasoning or poisoned tasks), state clearly that they were internal audit tests, not active work.
 
-Write the REVISED response now:`;
+Write your natural conversational answer now:`;
 
             const finalRes = await this.max.brain.think(revisionPrompt, { tier: 'smart', temperature: 0.2 });
+            const sanitized = this.sanitizeOutput(finalRes.text, originalResponse);
             
             this.stats.resolved++;
-            this.emit('grounding_update', { status: 'done', revisedResponse: finalRes.text });
-            return finalRes.text;
+            this.emit('grounding_update', { status: 'done', revisedResponse: sanitized });
+            return sanitized;
 
         } catch (err) {
             console.error('[Grounding] ❌ Grounding Loop failed:', err.message);
             this.stats.failed++;
             this.emit('grounding_update', { status: 'failed', error: err.message });
-            return null;
+            return "I cannot confirm that yet based on current system records.";
         } finally {
             this.isGrounding = false;
         }

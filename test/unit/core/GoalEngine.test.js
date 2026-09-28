@@ -12,6 +12,16 @@ function makeEngine() {
 }
 
 describe('GoalEngine', () => {
+    test('legacy direct execution records are retained but never scheduled again', () => {
+        const engine = makeEngine();
+        const id = engine.addGoal({ title: 'Execution: Write a file', source: 'discord', priority: 1 });
+        expect(engine._active.has(id)).toBe(true);
+        expect(engine.getNext()).toBeNull();
+        expect(engine.listActive()).toEqual([]);
+        expect(engine.getStatus().legacyDirectJobs).toBe(1);
+        engine.addGoal({ title: 'Execution: User-authored project', source: 'user' });
+        expect(engine.getNext().source).toBe('user');
+    });
     describe('addGoal', () => {
         it('returns a string id starting with goal_', () => {
             const engine = makeEngine();

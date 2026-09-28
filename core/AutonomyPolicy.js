@@ -54,6 +54,14 @@ export class AutonomyPolicy {
         const rank = levelRank(this.level);
         const source = params?.__source || context?.source || 'agent';
 
+        if (context.mode === 'inspect' && (
+            (tool === 'file' && FILE_WRITE_ACTIONS.has(action))
+            || (tool === 'git' && !['status', 'diff', 'log', 'show'].includes(action))
+            || (['self_evolution', 'evolution', 'self_improve', 'hydra'].includes(tool) && ['commit', 'approve', 'optimize'].includes(action))
+        )) {
+            return this._block('Inspection tasks cannot modify repository files or deploy changes', 'high');
+        }
+
         if (this.level === 'off' && source !== 'ui') {
             return this._block('Autonomy is off; only direct UI actions are allowed', 'medium');
         }

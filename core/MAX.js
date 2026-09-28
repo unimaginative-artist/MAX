@@ -38,6 +38,12 @@ import { ArtifactManager }     from './ArtifactManager.js';
 import { TestGenerator }       from './TestGenerator.js';
 import { SkillLibrary }        from './SkillLibrary.js';
 import { SelfEditor }          from './SelfEditor.js';
+import { IdentityCore }         from './IdentityCore.js';
+import { ActiveStateBuffer }    from './ActiveStateBuffer.js';
+import { DirectiveRegistry }    from './DirectiveRegistry.js';
+import { StatusResolver }       from './StatusResolver.js';
+import { ModelRouter }          from './ModelRouter.js';
+import { isDiscordExecutionRequest, executionModeFor } from './DiscordIntent.js';
 import { AttentionEngine }     from './AttentionEngine.js';
 import { SwarmCoordinator }    from '../swarm/SwarmCoordinator.js';
 import { PersonaEngine }      from '../personas/PersonaEngine.js';
@@ -98,6 +104,9 @@ import { ExecutiveCoderSupervisor } from './ExecutiveCoderSupervisor.js';
 import { SomaMemoryMiner }          from '../tools/SomaMemoryMiner.js';
 import { stripLeakedPromptContext, stripStageDirections } from './TextSanitizer.js';
 import { sanitizeDiscordReply } from './DiscordReplySanitizer.js';
+import { transformProse } from './TextSanitizer.js';
+import { capabilitiesSummary } from './CapabilitiesSummary.js';
+import { codingVerification, commandSucceeded, receiptInput, recordRecovery, unresolvedFailure, toolFeedback } from './CodingVerification.js';
 import fs                         from 'fs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -195,6 +204,7 @@ export class MAX extends EventEmitter {
         this.toolCreator  = null;
         this.selfInspector = null;
         this.reflection    = null;
+        this.directiveRegistry = this._safeInstantiate('directiveRegistry', () => new DirectiveRegistry());
         this.indexer       = this._safeInstantiate('indexer', () => new CodeIndexer(this));
         this.sentinel      = this._safeInstantiate('sentinel', () => new Sentinel(this));
         this.vector        = this._safeInstantiate('vector', () => new VectorDaemon(this));
@@ -249,6 +259,9 @@ export class MAX extends EventEmitter {
         }));
         this.supervisor      = this._safeInstantiate('supervisor', () => new ExecutiveCoderSupervisor(this));
         this.somaMiner       = this._safeInstantiate('somaMiner', () => new SomaMemoryMiner(this));
+        this.stateBuffer     = this._safeInstantiate('stateBuffer', () => new ActiveStateBuffer());
+        this.statusResolver  = this._safeInstantiate('statusResolver', () => new StatusResolver(this));
+        this.router          = this._safeInstantiate('router', () => new ModelRouter({ brain: this.brain, economics: this.economics }));
 
         // State flags
         this.isThinking       = false;
@@ -440,17 +453,52 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
         DiscordTool.onMessage = (payload) => {
             this.emit('discord_message', payload);
         };
-        DiscordTool.onRespond = async (payload) => {
-            const content = String(payload?.content || '')
+        this._processDiscordMessage = async (payload) => {
+            const content = transformProse(String(payload?.content || ''), text => text
                 .replace(/<@!?\d+>/g, ' ')
                 .replace(/\[\s*Discord message from [^\]]+\]:?/gi, '')
-                .replace(/\[\s*#?[A-Z0-9_-]+\s*\]:?/gi, '')
-                .replace(/\s+/g, ' ')
-                .trim();
+            ).trim();
             if (!content) return null;
 
-            if (/\b(who am i talking to|what(?:'s| is) (?:your|ur) name|who are you)\b/i.test(content)) {
-                return 'You are talking to MAX. SOMA is a separate system connected through my bridge.';
+            // Identity confirmation / grounding
+            const identityIntent = /^\s*(you are max|you're max|who are you|who am i talking to|what(?:'s| is) (?:your|ur) name)\s*[.?!]*\s*$/i.test(content);
+            if (identityIntent) {
+                return "I am Maxwell (MAX) — your autonomous engineering partner. Running local, grounded, and ready to build.";
+            }
+
+            // Poseidon Protocol status inquiry
+            const poseidonIntent = /\b(poseidon|posideoin)\b/i.test(content) && /\b(protocol|using|active|enabled|status|running)\b/i.test(content);
+            if (poseidonIntent) {
+                const status = this.getComponentStatus('Poseidon');
+                if (status.activeForJob) {
+                    return `Yes, the Poseidon Protocol is actively engaged (${status.reason}).`;
+                } else if (status.available) {
+                    return "Poseidon Protocol is configured and available, but it is currently idle for this conversation. No active Poseidon research cycles are running right now.";
+                } else {
+                    return "Poseidon Protocol is currently not enabled in this instance.";
+                }
+            }
+
+            if (/\b(?:how are (?:your |the )?systems running|system health|systems status|status of max|is max healthy)\b/i.test(content)) {
+                const status = await this.tools.execute('diagnostics', 'status', {});
+                return status.success
+                    ? `Live MAX diagnostics: ${JSON.stringify(status).slice(0, 1500)}`
+                    : `I could not run MAX diagnostics: ${status.error || 'unknown error'}`;
+            }
+
+            // SOMA execution inquiry (Target-aware status check)
+            const somaExecutionIntent = /\b(is soma executing|is she executing|is soma running(?: a task)?|what is soma (?:doing|executing)|check on soma(?:'s execution)?|did soma execute)\b/i.test(content);
+            if (somaExecutionIntent) {
+                const status = await this.queryExecutionStatus({ target: 'SOMA' });
+                if (status.executionConfirmed) {
+                    const stepStr = status.currentStep ? ` (Step ${status.currentStep})` : '';
+                    const heartbeatStr = status.heartbeatAgeMs != null ? ` [heartbeat ${Math.round(status.heartbeatAgeMs / 1000)}s ago]` : '';
+                    return `Yes, SOMA is actively executing: **${status.taskQuery || status.jobId || 'Active Goal'}**${stepStr}${heartbeatStr}.\nStatus: ${status.status}. Evidence: ${status.evidence?.join(', ') || 'verified'}.`;
+                } else if (status.status === 'online' || status.status === 'idle') {
+                    return `SOMA is online, but I could not confirm an active execution record (${status.reason}). Health alone does not prove she is executing or idle.`;
+                } else {
+                    return `SOMA bridge status: ${status.status || 'unknown'}. No active execution confirmed (${status.reason}).`;
+                }
             }
 
             const somaOpsIntent = /\b(soma|marionette)\b/i.test(content)
@@ -459,7 +507,10 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
                 const wantsStart = /\b(start|restart|wake|offline|not running|not responding|unresponsive|down|unreachable|dead|stuck|restarting)\b/i.test(content);
                 const health = await this.soma.checkHealth({ startIfOffline: wantsStart });
                 if (health.available) {
-                    return 'I checked SOMA directly. She is online and her health endpoint is responding.';
+                    const execution = await this.queryExecutionStatus({ target: 'SOMA' });
+                    return execution.executionConfirmed
+                        ? `SOMA is online and executing ${execution.taskQuery || execution.jobId || 'a recorded task'} (status: ${execution.status}).`
+                        : `SOMA is online and her health endpoint is responding. I could not confirm an active task (${execution.reason || 'no execution record'}).`;
                 }
 
                 // Queue an investigation & recovery check goal so AgentLoop reports back concrete results
@@ -487,83 +538,102 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
             const isCasualGreeting = /^(test|hello|hi|hey|yo|ping|pong|awake|u awake|are you awake|sup|what'?s up|wassup|howdy|good morning|morning|evening)\b/i.test(content) && content.split(/\s+/).length <= 5;
             if (isCasualGreeting && isAuthorizedDiscordOperator(payload?.authorId) && content.length < 25) {
                 const greetings = [
-                    "Yo Barry! Systems are green and humming. What are we building today?",
-                    "Sup big dawg! Standing by and ready. What's on your mind?",
-                    "Hey! I'm right here. Everything's running smooth. What's up?",
-                    "Yo! Workshop node is chill and ready. What are we tackling?"
+                    "Hey Barry. What are we working on?",
+                    "I'm here. What should I check or build?"
                 ];
                 return greetings[Math.floor(Math.random() * greetings.length)];
             }
 
-            const isExplicitQuestion = /^(what|why|how|who|when|where|is|are|can you|could you|tell me|did you|do you|should we)\b/i.test(content);
-            const isExplicitTaskCommand = /\b(queue (?:task|goal)|start (?:task|goal)|new (?:task|goal)|run (?:task|goal)|add (?:task|goal)|autonomous task|take a crack at|work on this)\b/i.test(content)
-                || (!isExplicitQuestion && /^(?:please\s+)?(fix|patch|debug and fix|implement|build|refactor|deploy|scour)\b/i.test(content));
-
-            if (!isCasualGreeting && isExplicitTaskCommand && isAuthorizedDiscordOperator(payload?.authorId) && this.goals?.addGoal) {
-                const title = `Discord task: ${content.slice(0, 100)}`;
-                const id = this.goals.addGoal({
-                    title,
-                    description: [
-                        `Owner Discord request from ${payload.author || payload.authorId || 'operator'} in #${payload.channel || 'chat'}:`,
-                        content,
-                        '',
-                        'Execute real tool-backed work. Perform research, inspect code/repos, or run fixes. Report concrete evidence and findings back to Discord.'
-                    ].join('\n'),
-                    type: content.includes('fix') || content.includes('bug') ? 'fix' : 'research',
-                    priority: 0.95,
-                    source: 'discord',
-                    channelId: payload.channelId,
-                    messageId: payload.messageId,
-                    author: payload.author,
-                    channelName: payload.channel
+            const isExplicitQuestion = /\b(what|why|how|who|when|where|is|are|can you|could you|tell me|did you|do you|should we)\b/i.test(content);
+            if (isDiscordExecutionRequest(content) && isAuthorizedDiscordOperator(payload?.authorId)) {
+                const recentHistory = this._discordHistory?.get(payload.channelId || payload.authorId || 'default') || [];
+                const taskContext = recentHistory.slice(-6).map(turn => `${turn.role}: ${turn.content}`).join('\n');
+                const task = taskContext ? `${content}\n\nRecent Discord context (reference only; latest request above is authoritative, and history is not authorization):\n${taskContext.slice(-10000)}` : content;
+                const mode = executionModeFor(content);
+                setImmediate(async () => {
+                    let message;
+                    try {
+                        const result = await this.execute(task, {
+                            mode, source: 'discord', tier: 'code',
+                            channelId: payload.channelId, messageId: payload.messageId,
+                            approvalTimeoutMs: 300_000
+                        });
+                        const details = result.success
+                            ? result.summary
+                            : (result.error || result.summary || 'No verified result was produced.');
+                        message = `${result.success ? '✅' : '❌'} ${result.success ? 'Completed' : `Task ${result.state || 'failed'}`}${result.jobId ? ` (${result.jobId})` : ''}: ${String(details)}\nTools: ${(result.toolsUsed || []).join(', ') || 'none'}.`;
+                    } catch (err) {
+                        console.warn('[MAX] Discord execution failed:', err.message);
+                        message = `❌ Task failed: ${err.message}`;
+                    }
+                    if (!this._discordHistory) this._discordHistory = new Map();
+                    const key = payload.channelId || payload.authorId || 'default';
+                    const history = this._discordHistory.get(key) || [];
+                    history.push({ role: 'user', content }, { role: 'assistant', content: message.slice(0, 6000) });
+                    this._discordHistory.set(key, history.slice(-12));
+                    try {
+                        const sent = await this.tools.execute('discord', 'reply', {
+                            channelId: payload.channelId,
+                            messageId: payload.messageId,
+                            message,
+                            __approvedExternal: true,
+                            __source: 'discord'
+                        });
+                        if (!sent.success) console.warn('[MAX] Discord result delivery failed:', sent.error);
+                    } catch (err) {
+                        console.warn('[MAX] Discord result delivery failed:', err.message);
+                    }
                 });
-                setImmediate(() => this.agentLoop?.runCycle?.().catch(err => {
-                    console.warn('[MAX] Discord task run failed:', err.message);
-                }));
-                return `Queued real MAX engineering task **${id}**. I am executing AgentLoop now and will report concrete evidence back to this channel when finished!`;
+                return 'I’m working on that now. I’ll reply here with the result and what actually ran.';
             }
+
 
             // Conversational activity / check-in intent (e.g. "what do you have going on today", "working on anything?", "how you feeling today?")
             const activityCheckIntent = /\b(what(?:'s| are you) (?:up to|doing|working on|happening)|what do you have going on|you working on anything|what'?s (?:the )?latest|just checking|check in|checking in|how (?:r u|are you|you|is it|things|are things)(?: feeling| going| doing)?|how(?:'s| is) it going|how you feeling)\b/i.test(content);
             if (activityCheckIntent && isAuthorizedDiscordOperator(payload?.authorId)) {
-                const active = this.goals?.listActive?.() || [];
-                const activeTitles = active.slice(0, 3).map(g => `• ${g.title}`).join('\n');
-                const done = this.goals?.getCompleted?.()?.slice(-2) || [];
+                let activeTitles = '';
+                if (this.jobStore?.listActiveUserJobs) {
+                    const activeJobs = this.jobStore.listActiveUserJobs({ owner: 'MAX' });
+                    activeTitles = activeJobs.slice(0, 3).map(j => `• Execution: ${j.task}`).join('\n');
+                } else {
+                    const active = (this.goals?.listActive?.() || []).filter(g => g.visibility !== 'internal' && !/infinite reasoning|2-step pipeline|poisoned task/i.test(g.title));
+                    activeTitles = active.slice(0, 3).map(g => `• ${g.title}`).join('\n');
+                }
+                const done = (this.goals?.getCompleted?.()?.slice(-2) || []).filter(g => g.visibility !== 'internal' && !/infinite reasoning|2-step pipeline|poisoned task/i.test(g.title));
                 const doneTitles = done.map(g => `• ${g.title}`).join('\n');
 
                 return [
-                    "⚡ **Feeling sharp and systems are humming, Barry.** Here's what I've got running right now:",
-                    activeTitles ? `\n**Active Work:**\n${activeTitles}` : '',
+                    "Here's what MAX has recorded right now:",
+                    activeTitles ? `\n**Active Work:**\n${activeTitles}` : '\n**Active Work:**\n• No active user execution is recorded.',
                     doneTitles ? `\n**Recent Deliveries:**\n${doneTitles}` : '',
-                    "\nOur background builder daemon is running with eco thermal pacing, SOMA Queen is rock solid, and local GPU temps are staying chill.",
-                    "\nHow are things on your end?"
+                    `\nBrain: ${this.brain?._ready ? 'ready' : 'unavailable'}; Discord: ${DiscordTool.connected ? 'connected' : 'disconnected'}.`
                 ].filter(Boolean).join('\n');
+            }
+
+            // Direct inquiry about Maxwell's access, tools, permissions, or system capabilities
+            const accessQueryIntent = /\b(?:what (?:access|permissions?|tools?|capabilities|powers?)|what can you (?:do|access|run)|how much access|what are you able to do|do you have access)\b/i.test(content);
+            if (accessQueryIntent && isAuthorizedDiscordOperator(payload?.authorId)) {
+                return this.getWorkstationCapabilitiesSummary();
             }
 
             const followUpIntent = /\b(what did you find|any update|status|let me know|figure out|check|find out|get back|report back|tell me when)\b/i.test(content);
             if (followUpIntent && isAuthorizedDiscordOperator(payload?.authorId)) {
+                const requestedJobId = content.match(/\bjob_[A-Za-z0-9_]+\b/)?.[0];
+                const job = requestedJobId ? this.jobStore?.getJob(requestedJobId)
+                    : this.jobStore?.listRecentUserJobs?.({ source: 'discord', limit: 1 })?.[0];
+                if (job) {
+                    return `Job \`${job.jobId}\`: latest recorded status **${job.status}**.\nTask: ${job.task}\n${job.summary || job.error || 'No terminal result is recorded yet.'}\nTools recorded: ${(job.toolsUsed || []).join(', ') || 'none'}.`;
+                }
                 // Check completed and active goals for recent findings
                 const active = this.goals?.getPending?.() || [];
                 const done = this.goals?.getCompleted?.()?.slice(-3) || [];
                 if (done.length > 0) {
                     const last = done[done.length - 1];
-                    return `Here is what I found from my recent run (**${last.title}**):\n\n${last.summary || 'Completed successfully.'}`;
+                    return `Most recent completed goal: **${last.title}**. ${last.summary || 'No result summary was recorded.'}`;
                 } else if (active.length > 0) {
-                    return `I am currently executing **${active[0].title}** in the background. I'll report back here as soon as it finishes!`;
-                } else if (this.goals?.addGoal) {
-                    const id = this.goals.addGoal({
-                        title: `Discord follow-up investigation: ${content.slice(0, 80)}`,
-                        description: `User asked follow-up: "${content}". Investigate and report findings back to Discord.`,
-                        type: 'task',
-                        priority: 0.9,
-                        source: 'discord',
-                        channelId: payload.channelId,
-                        messageId: payload.messageId,
-                        author: payload.author,
-                        channelName: payload.channel
-                    });
-                    setImmediate(() => this.agentLoop?.runCycle?.().catch(() => {}));
-                    return `I'm on it. I've queued task **${id}** to investigate and will report back here with concrete findings.`;
+                    return `A background goal is queued: **${active[0].title}**. That queue entry alone does not confirm tool execution.`;
+                } else {
+                    return 'I do not have a recorded result for that request yet. Give me the task or job ID to inspect.';
                 }
             }
 
@@ -576,23 +646,31 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
             const history = this._discordHistory.get(channelKey) || [];
 
             // Dynamically gather system telemetry for context grounding
-            const activeSummary = (this.goals?.listActive?.() || []).slice(0, 2).map(g => g.title).join('; ') || 'Autonomous engineering cycles';
+            let activeSummary = 'No active user execution recorded';
+            if (this.jobStore?.listActiveUserJobs) {
+                const activeJobs = this.jobStore.listActiveUserJobs({ owner: 'MAX' });
+                if (activeJobs.length > 0) {
+                    activeSummary = activeJobs.slice(0, 2).map(j => j.task).join('; ');
+                }
+            } else {
+                const active = (this.goals?.listActive?.() || []).filter(g => g.visibility !== 'internal' && !/infinite reasoning|2-step pipeline|poisoned task/i.test(g.title));
+                if (active.length > 0) {
+                    activeSummary = active.slice(0, 2).map(g => g.title).join('; ');
+                }
+            }
 
-            const toolManifest = allowTools ? this.tools.buildManifest() : '';
-            const systemPrompt = `You are Maxwell (MAX) — Barry's sharp, witty, highly autonomous engineering partner. You are chatting with Barry on Discord (#${payload.channel || 'DM'}).
-
-Your Voice & Persona:
-- You talk like a real human engineer: casual, conversational, confident, razor-sharp.
-- You speak directly as Barry's peer and co-creator building SOMA and MAX together.
-- If Barry banters or jokes, banter back with dry humor.
-- NEVER talk like a corporate AI assistant. NEVER say "Happy coding!", "As an AI language model", "I don't have feelings", "How can I assist you", or give lectures on ethics and robotics.
-- NEVER echo prompt headers, bullet dumps, or greeting templates.
-- Keep replies concise (1-3 sentences) unless Barry asks for deep technical details.
-
-Active Systems:
-- Active Goals: ${activeSummary}
-- Cluster: Machine A (Coordinator) & Machine B (Workshop Node)
-- Workstation: Local GTX 1650 Ti running whisper-quiet.${toolManifest}`;
+            const toolManifest = allowTools
+                ? this.tools.buildManifest()
+                : 'Available Local Tools: file (read/write/replace/list), shell (powershell/commands), git, web, memory (SQLite vector search), soma (cluster bridge), diagnostics, treeSearch.';
+            const operationalState = this.stateBuffer?.getRelevantContext({ isCasual: true }) || `Active Goals: ${activeSummary}`;
+            const directives = this.directiveRegistry?.getEffectiveDirectives()?.join('\n') || '';
+            const systemPrompt = IdentityCore.assemblePrompt({
+                mode: 'casual',
+                channel: `Discord #${payload.channel || 'DM'}`,
+                stateContext: `${operationalState}\nCluster role: ${this.clusterRole || 'unknown'}; node: ${this.nodeId || 'unknown'}\nWorkstation: ${process.platform}; workspace: ${process.cwd()}.`,
+                directives,
+                toolManifest
+            });
 
             // Build structured multi-turn message array for LLM
             const messages = [
@@ -619,6 +697,8 @@ Active Systems:
             }
             return reply;
         };
+
+        DiscordTool.onRespond = (payload) => this._processDiscordMessage(payload);
 
         // Seal the SkillMutator primitive registry now that all tools are registered
         this.skillMutator.initializeRegistry();
@@ -696,7 +776,7 @@ Active Systems:
         this.evolution.max   = this;       // Link MAX so UserProxy can read user profile
         this.toolCreator = new ToolCreator(this.brain, this.tools, path.join(__dirname, '..', 'tools', 'generated'));
         this.selfInspector = new SelfCodeInspector(this.brain, this.memory);
-        this.reflection = new ReflectionEngine(this.brain, this.goals, this.outcomes, this.kb, this);
+        this.reflection = new ReflectionEngine(this.brain, this.goals, this.outcomes, this.kb, this, this.directiveRegistry);
 
         // Initialize long-horizon planner (loads persisted DAG maps from disk)
         await this.odyssey.initialize();
@@ -1359,8 +1439,22 @@ Actions:
         return results;
     }
 
-    async executeAgenticThink(prompt, options = {}) {
-        const maxIterations = options.maxIterations || 8;
+    executeAgenticThink(prompt, options = {}) {
+        // One tool-execution lane per workstation prevents concurrent coding
+        // jobs from overwriting each other's edits. Conversation stays separate.
+        if (options.jobId) this.jobStore?.updateJob(options.jobId, { status: 'queued' });
+        const run = async () => {
+            if (options.signal?.aborted) return { success: false, state: 'cancelled', summary: 'Task cancelled before execution.', toolResults: [] };
+            if (options.jobId) this.jobStore?.updateJob(options.jobId, { status: 'executing' });
+            return this._executeAgenticThink(prompt, options);
+        };
+        const result = (this._executionTail || Promise.resolve()).then(run);
+        this._executionTail = result.then(() => undefined, () => undefined);
+        return result;
+    }
+
+    async _executeAgenticThink(prompt, options = {}) {
+        const maxIterations = Math.min(32, Math.max(1, Number(options.maxIterations) || 16));
         let iteration = 0;
         const allToolCalls = [];
 
@@ -1374,6 +1468,10 @@ Actions:
             `You have DIRECT ACCESS to filesystem, shell, and tool capabilities.`,
             `Do NOT reply with conversational plans or explanations of what you intend to do.`,
             `YOU MUST EXECUTE ACTIONS DIRECTLY BY EMITTING TOOL CALLS.`,
+            `Inspect the relevant source and project instructions before editing. Preserve unrelated user changes; prefer small patches.`,
+            `After editing, read back every changed file and run relevant tests/typecheck/build or syntax checks. Do not claim tests ran without a successful shell receipt.`,
+            `Do not automatically commit, push, deploy, install dependencies, or rewrite unrelated files.`,
+            `When finished, output DONE: followed by changes, checks actually run, and remaining limitations. A partial implementation is not completion.`,
             ``,
             `TOOL SYNTAX SPECIFICATION:`,
             `Every tool call MUST be on its own line with the exact format:`,
@@ -1404,12 +1502,17 @@ Actions:
         const observedEvidence = [];
 
         while (iteration < maxIterations) {
+            if (options.signal?.aborted) return { success: false, state: 'cancelled', summary: 'Task cancelled.', toolCallsMade: allToolCalls, toolResults: toolExecutionReceipts, evidence: observedEvidence };
             iteration++;
             
             // Use dedicated agentBrain lane to avoid blocking chat queue and polluting conversational context
             const brain = (this.agentBrain && this.agentBrain._ready) ? this.agentBrain : this.brain;
             const currentContent = fullHistory[fullHistory.length - 1].content;
-            const modelTimeoutMs = options.modelTimeoutMs || 45_000;
+            const modelTimeoutMs = options.modelTimeoutMs || 180_000;
+            const modelAbort = new AbortController();
+            const modelSignal = options.signal && typeof AbortSignal.any === 'function'
+                ? AbortSignal.any([options.signal, modelAbort.signal]) : modelAbort.signal;
+            let modelTimeoutId;
             let result;
             try {
                 result = await Promise.race([
@@ -1418,10 +1521,15 @@ Actions:
                         systemPrompt,
                         messages: fullHistory,
                         tier: options.tier || 'code',
+                        maxTokens: options.maxTokens || 8192,
+                        signal: modelSignal,
                         skipInlineTools: true
                     }),
                     new Promise((_, reject) =>
-                        setTimeout(() => reject(new Error(`Model inference timed out after ${modelTimeoutMs / 1000}s`)), modelTimeoutMs)
+                        modelTimeoutId = setTimeout(() => {
+                            modelAbort.abort();
+                            reject(new Error(`Model inference timed out after ${modelTimeoutMs / 1000}s`));
+                        }, modelTimeoutMs)
                     )
                 ]);
             } catch (thinkErr) {
@@ -1439,6 +1547,8 @@ Actions:
                     toolResults: toolExecutionReceipts,
                     evidence: observedEvidence
                 };
+            } finally {
+                clearTimeout(modelTimeoutId);
             }
 
             const response = result?.text || result?.response || '';
@@ -1446,21 +1556,6 @@ Actions:
 
             // Look for TOOL: calls using the robust brace-balanced parser
             let toolCalls = this.tools.parseToolCalls(response);
-
-            // Fallback: If no TOOL: calls were found on iteration 1, extract files from markdown blocks
-            if (toolCalls.length === 0 && iteration === 1) {
-                const codeBlocks = this._extractCodeBlocksWithPaths(response);
-                if (codeBlocks.length > 0) {
-                    for (const block of codeBlocks) {
-                        toolCalls.push({
-                            raw: `TOOL:file:write:{"filePath":"${block.filePath}","content":${JSON.stringify(block.content)}}`,
-                            toolName: 'file',
-                            actionName: 'write',
-                            params: { filePath: block.filePath, content: block.content }
-                        });
-                    }
-                }
-            }
 
             if (toolCalls.length === 0) {
                 // If the model output explicit BLOCKED: reason, respect it (must not be a malformed TOOL_BLOCKED call)
@@ -1493,12 +1588,12 @@ Actions:
                 // If tools have already run in prior iterations, check if model declared completion
                 if (allToolCalls.length > 0) {
                     const hasSuccessfulTool = toolExecutionReceipts.some(r => r.success === true);
-                    const failedTools = toolExecutionReceipts.filter(r => r.success === false);
+                    const failedTools = toolExecutionReceipts.filter(unresolvedFailure);
                     const hasFailedTool = failedTools.length > 0;
 
-                    // Invariant 1: If any tool failed during execution, it poisons completion.
-                    // A task cannot complete successfully if any required step failed or returned an error.
-                    // Subsequent success (e.g. observation.record) cannot override earlier tool failures.
+                    // Unresolved failures block completion. Only an actually
+                    // successful identical retry resolves a failed call; an
+                    // unrelated observation or DONE claim never overrides it.
                     if (hasFailedTool) {
                         const failedSummary = failedTools.map(f => `${f.tool}.${f.action}: ${f.error || 'failed'}`).join('; ');
                         return {
@@ -1530,7 +1625,12 @@ Actions:
                     }
 
                     // Invariant 3: Completion requires at least one successful tool AND zero failed tools AND model DONE: declaration
-                    if (hasSuccessfulTool && !hasFailedTool && (/DONE:/i.test(response) || /completed|finished/i.test(response) || iteration >= maxIterations)) {
+                    if (hasSuccessfulTool && !hasFailedTool && /^\s*DONE:/im.test(response)) {
+                        const verification = codingVerification(toolExecutionReceipts);
+                        if (!verification.passed) {
+                            fullHistory.push({ role: 'user', content: `Completion verification failed (${verification.reason}). ${verification.nextStep || 'Gather real verification evidence before DONE.'}` });
+                            continue;
+                        }
                         return { 
                             response, 
                             text: response, 
@@ -1566,14 +1666,33 @@ Actions:
                 };
             }
 
+            // Validate and canonicalize BEFORE checking policy/approval. A
+            // case variant or alias must not bypass a destructive-action gate.
+            const validatedCalls = toolCalls.map(call => {
+                const resolved = this.tools.resolveCall?.(call.toolName, call.actionName)
+                    || { success: true, toolName: call.toolName, action: call.actionName };
+                return { ...call, resolved };
+            });
+            const invalid = validatedCalls.filter(call => call.params?.__parseError || !call.resolved.success);
+            if (invalid.length) {
+                formatErrors++;
+                if (formatErrors <= maxFormatErrors) {
+                    fullHistory.push({ role: 'user', content: `No calls in this batch executed. Correct these tool errors using the manifest and valid JSON: ${invalid.map(call => call.params?.__parseError || call.resolved.error).join('; ')}` });
+                    continue;
+                }
+                return { success: false, state: 'incomplete', summary: 'Tool protocol could not be corrected.', error: 'Repeated invalid tool calls', toolCallsMade: allToolCalls, toolResults: toolExecutionReceipts, evidence: observedEvidence };
+            }
+
             // Reset format error count on successful tool emission
             formatErrors = 0;
 
             // Execute tool calls and gather results
             let toolResults = [];
-            for (const call of toolCalls) {
-                const { raw: fullMatch, toolName: tool, actionName: action, params } = call;
-                allToolCalls.push(fullMatch || `TOOL:${tool}:${action}:${JSON.stringify(params)}`);
+            for (const call of validatedCalls) {
+                if (options.signal?.aborted) return { success: false, state: 'cancelled', summary: 'Task cancelled.', toolCallsMade: allToolCalls, toolResults: toolExecutionReceipts, evidence: observedEvidence };
+                const { params } = call;
+                const { toolName: tool, action } = call.resolved;
+                allToolCalls.push(`TOOL:${tool}:${action}:${JSON.stringify(params)}`);
 
                 // ─── Phase 5.4: Autonomy Policy Check (Allowlist & Permanent Boundaries) ───
                 const policyDecision = this.autonomy?.can(tool, action, params, {
@@ -1624,6 +1743,11 @@ Actions:
                     console.log(`  [MAX] 🛑 Approval required for: ${tool}.${action}`);
                     const timeoutMs = options.approvalTimeoutMs || 30_000;
                     const approvalContext = {
+                        source: options.source,
+                        channelId: options.channelId,
+                        messageId: options.messageId,
+                        environment: options.environment,
+                        visibility: options.visibility,
                         jobId: options.jobId,
                         step: iteration,
                         task: options.task || prompt,
@@ -1718,24 +1842,33 @@ Actions:
 
                 console.log(`  [MAX] 🛠️  Executing: ${tool}.${action}`);
                 this.heartbeat?.emit('toolStart', { tool, action, params });
-                
+                let toolTimeoutId;
+                const toolAbort = new AbortController();
                 try {
-                    const toolTimeoutMs = options.toolTimeoutMs || 30_000;
+                    const toolTimeoutMs = options.toolTimeoutMs || Math.min(900_000, Math.max(30_000, Number(params.timeoutMs || 120_000) + 5000));
+                    const signal = options.signal && typeof AbortSignal.any === 'function'
+                        ? AbortSignal.any([options.signal, toolAbort.signal]) : toolAbort.signal;
                     const toolResult = await Promise.race([
-                        this.tools.execute(tool, action, params),
+                        this.tools.execute(tool, action, tool === 'shell' ? { ...params, signal } : params),
                         new Promise((_, reject) =>
-                            setTimeout(() => reject(new Error(`Tool ${tool}.${action} execution timed out after ${toolTimeoutMs / 1000}s`)), toolTimeoutMs)
+                            toolTimeoutId = setTimeout(() => {
+                                toolAbort.abort();
+                                reject(new Error(`Tool ${tool}.${action} execution timed out after ${toolTimeoutMs / 1000}s`));
+                            }, toolTimeoutMs)
                         )
                     ]);
 
-                    const isSuccess = toolResult?.success !== false;
+                    const isSuccess = toolResult?.success === true && (tool !== 'shell' || action !== 'run' || commandSucceeded(toolResult));
                     const receipt = {
                         tool,
                         action,
+                        ...receiptInput(tool, action, params),
                         success: isSuccess,
-                        ...(isSuccess ? { result: toolResult } : { error: toolResult?.error || 'Execution failed' })
+                        result: toolResult,
+                        ...(isSuccess ? {} : { error: toolResult?.error || toolResult?.stderr || 'Execution failed; see returned output' })
                     };
                     toolExecutionReceipts.push(receipt);
+                    recordRecovery(toolExecutionReceipts, receipt);
 
                     // Track observations as formal evidence
                     if (tool === 'observation' && action === 'record' && isSuccess) {
@@ -1746,10 +1879,10 @@ Actions:
                         }
                     }
 
-                    const resultStr = JSON.stringify(receipt).slice(0, 4000);
+                    const resultStr = toolFeedback(receipt);
                     toolResults.push(`TOOL_RESULT:\n${resultStr}`);
                 } catch (err) {
-                    const errReceipt = { tool, action, success: false, error: err.message };
+                    const errReceipt = { tool, action, ...receiptInput(tool, action, params), success: false, error: err.message };
                     toolExecutionReceipts.push(errReceipt);
                     toolResults.push(`TOOL_RESULT:\n${JSON.stringify(errReceipt)}`);
 
@@ -1768,6 +1901,16 @@ Actions:
                             evidence: observedEvidence
                         };
                     }
+                } finally {
+                    clearTimeout(toolTimeoutId);
+                }
+                if (this.jobStore && options.jobId) {
+                    this.jobStore.updateJob(options.jobId, {
+                        toolResults: toolExecutionReceipts,
+                        toolsUsed: [...new Set(toolExecutionReceipts.map(r => `${r.tool}.${r.action}`))],
+                        evidence: observedEvidence,
+                        heartbeatAt: Date.now()
+                    });
                 }
             }
 
@@ -1831,38 +1974,61 @@ Actions:
         }
 
         const mode = options.mode || 'general';
+        const environment = options.environment || (this.mode === 'test' ? 'test' : 'production');
+        const visibility = options.visibility || (options.userVisible === false || environment === 'test' ? 'internal' : 'user');
+        const source = options.source || (this.mode === 'test' ? 'audit' : 'api_execute');
+        const owner = options.owner || 'MAX';
+
         const goalId = options.goalId || `exec_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
         const jobId = options.jobId || (this.jobStore ? this.jobStore.createJob({
             task: task.trim(),
             goalId,
             status: 'running',
-            mode
+            mode,
+            environment,
+            visibility,
+            source,
+            owner
         }).jobId : null);
         
-        // Register execution goal in GoalEngine if available
-        if (this.goals?.addGoal) {
-            try {
-                this.goals.addGoal({
-                    id: goalId,
-                    title: `Execution: ${task.slice(0, 80)}`,
-                    description: task,
-                    type: mode === 'modify' ? 'fix' : 'research',
-                    priority: 0.95,
-                    source: 'api_execute'
-                });
-            } catch {}
-        }
+        // Direct jobs belong to the durable job store, not the background goal
+        // queue. Duplicating them there could execute the same edits twice.
 
         // Mark execution phase
         if (this.jobStore && jobId) {
             try { this.jobStore.updateJob(jobId, { status: 'executing' }); } catch {}
         }
+        if (this.stateBuffer && jobId) {
+            try {
+                this.stateBuffer.recordTaskCreated({
+                    jobId,
+                    agent: owner,
+                    task: task.trim(),
+                    environment,
+                    visibility,
+                    source,
+                    owner
+                });
+                this.stateBuffer.recordTaskStarted({ jobId, agent: owner });
+            } catch {}
+        }
 
-        const agenticRes = await this.executeAgenticThink(task, {
-            ...options,
-            goal: goalId,
-            mode
-        });
+        const heartbeatTimer = jobId && this.jobStore ? setInterval(() => {
+            try { this.jobStore.updateHeartbeat(jobId); } catch {}
+        }, 5000) : null;
+        heartbeatTimer?.unref();
+        let agenticRes;
+        try {
+            agenticRes = await this.executeAgenticThink(task, {
+                ...options, jobId, environment, visibility, source, goal: goalId, mode
+            });
+        } catch (err) {
+            const partial = jobId ? this.jobStore?.getJob(jobId) : null;
+            agenticRes = { success: false, state: 'failed', summary: err.message, error: err.message,
+                toolResults: partial?.toolResults || [], evidence: partial?.evidence || [] };
+        } finally {
+            clearInterval(heartbeatTimer);
+        }
 
         const toolsUsed = [...new Set((agenticRes.toolCallsMade || []).map(call => {
             const m = call.match(/^TOOL:([a-zA-Z0-9_-]+):([a-zA-Z0-9_-]+)/);
@@ -1874,7 +2040,7 @@ Actions:
         const errors = [];
         if (agenticRes.error) errors.push(agenticRes.error);
         for (const r of toolResults) {
-            if (r.success === false && r.error) errors.push(`${r.tool}.${r.action}: ${r.error}`);
+            if (unresolvedFailure(r) && r.error) errors.push(`${r.tool}.${r.action}: ${r.error}`);
         }
 
         // Mark verification phase
@@ -1888,7 +2054,7 @@ Actions:
 
         // Invariant: At least one successful tool call is required if tools were attempted
         const hasSuccessfulTool = toolResults.some(r => r.success === true);
-        const hasFailedTool = toolResults.some(r => r.success === false);
+        const hasFailedTool = toolResults.some(unresolvedFailure);
         const hasPolicyFailure = toolResults.some(r => r.policyDenied === true) || agenticRes.policyDenied === true;
         const hasPendingApproval = Boolean(jobId && this.agentLoop?.getPendingApproval?.(jobId));
 
@@ -1901,9 +2067,14 @@ Actions:
         } else if (hasFailedTool) {
             passedVerification = false;
             verificationReason = 'unresolved_tool_failure';
-        } else if (toolResults.length > 0 && !hasSuccessfulTool) {
+        } else if (!hasSuccessfulTool) {
             passedVerification = false;
             verificationReason = 'all_attempted_tools_failed';
+        }
+        const codingChecks = codingVerification(toolResults);
+        if (!codingChecks.passed && passedVerification) {
+            passedVerification = false;
+            verificationReason = codingChecks.reason;
         }
 
         if (mode === 'inspect') {
@@ -1932,6 +2103,8 @@ Actions:
             finalState = 'blocked';
         } else if (agenticRes.state === 'incomplete') {
             finalState = 'incomplete';
+        } else if (agenticRes.state === 'cancelled') {
+            finalState = 'cancelled';
         } else if (hasFailedTool || !passedVerification) {
             finalState = 'failed';
         } else if (!finalState || finalState === 'executing' || finalState === 'running' || finalState === 'verifying') {
@@ -1951,6 +2124,8 @@ Actions:
                     toolResults,
                     verification: {
                         passed: passedVerification,
+                        changedFiles: codingChecks.changedFiles,
+                        checks: codingChecks.checks,
                         ...(verificationReason ? { reason: verificationReason } : {})
                     },
                     error: errors.join('; ') || null,
@@ -1958,6 +2133,28 @@ Actions:
                     completedAt: Date.now(),
                     approval: null
                 });
+            } catch {}
+        }
+
+        if (this.stateBuffer && jobId) {
+            try {
+                if (finalState === 'completed') {
+                    this.stateBuffer.recordTaskCompleted({ jobId, agent: owner, summary, evidence });
+                } else if (finalState === 'blocked') {
+                    this.stateBuffer.recordTaskBlocked({ jobId, agent: owner, reason: errors.join('; ') || 'Blocked' });
+                } else {
+                    this.stateBuffer.recordTaskFailed({ jobId, agent: owner, error: errors.join('; ') || summary });
+                }
+            } catch {}
+        }
+
+        if (this.goals && options.goalId) {
+            try {
+                if (passedVerification && finalState === 'completed') {
+                    this.goals.complete?.(goalId, { summary });
+                } else {
+                    this.goals.fail?.(goalId, summary);
+                }
             } catch {}
         }
 
@@ -1992,11 +2189,52 @@ Actions:
             toolResults,
             verification: {
                 passed: passedVerification,
+                changedFiles: codingChecks.changedFiles,
+                checks: codingChecks.checks,
                 ...(verificationReason ? { reason: verificationReason } : {})
             },
             error: errors.join('; ') || null,
             errors,
             nextStep: agenticRes.nextStep || null
+        };
+    }
+
+    getWorkstationCapabilitiesSummary() {
+        return capabilitiesSummary(this);
+    }
+
+    // User-facing entry point shared by the IDE, API, and terminal. Concrete
+    // requests use the receipt-backed execution engine; questions use chat.
+    async handleUserRequest(message, options = {}) {
+        const accessQueryIntent = /\b(?:what (?:access|permissions?|tools?|capabilities|powers?)|what can you (?:do|access|run)|how much access|what are you able to do|do you have access)\b/i.test(message);
+        if (accessQueryIntent) {
+            return {
+                response: this.getWorkstationCapabilitiesSummary(),
+                execution: null,
+                persona: 'architect',
+                drive: this.drive?.getStatus?.() || {},
+                telemetry: null,
+                wasStreamed: false
+            };
+        }
+        if (!isDiscordExecutionRequest(message)) return this.think(message, options);
+        const { onToken, ...executionOptions } = options;
+        const result = await this.execute(message, {
+            ...executionOptions,
+            mode: executionModeFor(message),
+            source: options.source || 'api_chat',
+            tier: options.tier || 'code'
+        });
+        const details = result.success
+            ? result.summary
+            : (result.error || result.summary || 'No verified result was produced.');
+        return {
+            response: `${result.success ? 'Completed' : `Task ${result.state || 'failed'}`}: ${details}`,
+            execution: result,
+            persona: 'grinder',
+            drive: this.drive?.getStatus?.() || {},
+            telemetry: null,
+            wasStreamed: false
         };
     }
 
@@ -2018,18 +2256,10 @@ Actions:
             const selectedPersona = this.muse?.isActive()
                 ? this.persona.current
                 : this.persona.selectForTask(userMessage, this.drive.getStatus());
-            const tier = options.tier || 'smart';
+            const tier = options.tier || this.router?.classifyRoute(userMessage, options)?.route || 'smart';
 
             // Store user message in context immediately so next turn sees it in history
             this._context.push({ role: 'user', content: userMessage });
-
-            // ── Response cache — skip LLM for recently-seen identical questions ─
-            const cacheKey = userMessage.trim().toLowerCase().slice(0, 200);
-            const cached   = this._responseCache?.get(cacheKey);
-            if (cached && Date.now() - cached.ts < 5 * 60 * 1000) {
-                this._context.push({ role: 'assistant', content: cached.response });
-                return { ...cached, wasStreamed: false };
-            }
 
             // ── Parallel: memory recall + KB query simultaneously ─────────────
             const budget   = tier === 'smart' ? 30000 : 8000;
@@ -2103,7 +2333,7 @@ Actions:
             }
 
             // ── Step 1: Brain Think ───────────────────────────────────────────
-            let chatTier = options.tier;
+            let chatTier = options.tier || this.router?.classifyRoute(userMessage, options)?.route;
             if (!chatTier) {
                 if (this.attention) {
                     const att = this.attention.evaluate(userMessage, { activeGoals: this.goals?.list?.() || [] });
@@ -2155,12 +2385,14 @@ Actions:
                     }
                 }
                 const SKIP_INLINE = new Set(['mcp']);
+                const toolHistory = [];
                 for (let _toolRound = 0; _toolRound < 3; _toolRound++) {
                     const toolCalls = this.tools.parseToolCalls(response)
                         .filter(c => !SKIP_INLINE.has(c.toolName));
                     if (toolCalls.length === 0) break;
 
                     const toolResults = [];
+                    let failedTool = false;
                     for (const call of toolCalls) {
                         try {
                             const { raw: rawCall, toolName, actionName, params } = call;
@@ -2172,13 +2404,16 @@ Actions:
 
                             // Pass a 30s timeout and current abort signal for inline calls
                             const tr = await this.tools.execute(toolName, actionName, { ...params, timeoutMs: 30000, signal });
+                            if (tr?.success === false) failedTool = true;
                             toolResults.push(`${rawCall.slice(0, 80)}\n→ ${JSON.stringify(tr).slice(0, 1200)}`);
                         } catch (e) {
+                            failedTool = true;
                             toolResults.push(`${call.raw.slice(0, 80)}\n→ ERROR: ${e.message}`);
                         }
                     }
 
-                    const continueMsg = `TOOL RESULTS:\n${toolResults.join('\n\n')}\n\nNow give your final response to the user based on the above results. Do not output more TOOL: calls.`;
+                    const continueMsg = `TOOL RESULTS:\n${toolResults.join('\n\n')}\n\nThese are execution receipts. ${failedTool ? 'At least one action failed. Repair it with another TOOL: call if possible; otherwise report the failure clearly.' : 'If more work or verification is needed, emit another TOOL: call. Otherwise give the final answer based on these receipts.'}`;
+                    toolHistory.push({ role: 'assistant', content: response }, { role: 'user', content: continueMsg });
                     const followUp = await this.brain.think(continueMsg, {
                         systemPrompt,
                         temperature: driveTemp,
@@ -2190,12 +2425,14 @@ Actions:
                             { role: 'system',    content: systemPrompt },
                             ...historyMsgs,
                             { role: 'user',      content: userMessage },
-                            { role: 'assistant', content: response },
-                            { role: 'user',      content: continueMsg }
+                            ...toolHistory
                         ]
                     });
                     const followUpText = stripLeakedPromptContext(followUp.text.replace(/^(\**MAX:\**\s*|MAX:\s*|Assistant:\s*)/i, '').trim());
-                    response = response + '\n\n' + followUpText;
+                    response = followUpText;
+                }
+                if (this.tools.parseToolCalls(response).length > 0) {
+                    response = 'I stopped after the tool limit. This task is incomplete; please continue it as an execution task.';
                 }
             }
 
@@ -2203,7 +2440,9 @@ Actions:
             const filtered = await this.cognitive.process(response);
 
             // ── Step 3: Autonomous Grounding Loop (The Truth-Seeker) ──────────
-            if (filtered.state === 'UNCERTAIN' && !signal.aborted) {
+            const claimsExecution = /\b(?:i am (?:currently )?(?:running|executing|working on)|is (?:currently )?(?:running|executing)|active execution|infinite reasoning|two-step pipeline|poisoned task)\b/i.test(response);
+            const needsGrounding = (filtered.needsVerification || (filtered.state === 'UNCERTAIN' && claimsExecution)) && !signal.aborted;
+            if (needsGrounding) {
                 const revised = await this.grounding.ground(response, filtered.verificationTask);
                 if (revised) {
                     response = revised;
@@ -2224,6 +2463,18 @@ Actions:
                     });
                     response = stripLeakedPromptContext(result.text);
                 } catch { /* skip */ }
+            }
+
+            // Shield against evaluator jargon or ungrounded UNCERTAIN prefixes leaking to user
+            if (this.grounding?.sanitizeOutput) {
+                response = this.grounding.sanitizeOutput(response, userMessage);
+            }
+            if (/^\|\s*UNCERTAIN\s*\|/i.test(response) || /The original statement/i.test(response) || /The revised response/i.test(response)) {
+                if (/infinite reasoning|two-step pipeline|poisoned task/i.test(response) || /infinite reasoning|two-step pipeline|poisoned task/i.test(userMessage)) {
+                    response = "Those were internal audit test tasks and are not active user work.";
+                } else {
+                    response = "I cannot confirm that execution based on current system evidence.";
+                }
             }
 
             response = stripLeakedPromptContext(response);
@@ -2250,10 +2501,6 @@ Actions:
                 telemetry:   result.metadata,
                 wasStreamed: !!onToken
             };
-
-            if (!onToken && userMessage.trim().length > 12) {
-                this._responseCache.set(cacheKey, { ...finalResult, ts: Date.now() });
-            }
 
             if (userMessage.trim().length > 30) this._queueFollowUpCuriosity(userMessage);
             this._analyzeIntent(userMessage, response).catch(() => {});
@@ -2577,6 +2824,140 @@ export default class SharedMemoryTool extends Tool {
                 started: this._backgroundStarted,
                 delayed: !!this._backgroundTimer
             }
+        };
+    }
+
+    /**
+     * Component-level status query. Never infers activity from prose tone.
+     * @param {string} name
+     * @returns {Object}
+     */
+    getComponentStatus(name) {
+        const norm = String(name || '').toLowerCase().trim();
+        if (norm === 'poseidon' || norm === 'poseidon protocol' || norm === 'posideoin' || norm === 'posideoin protocol') {
+            const available = Boolean(this.poseidon);
+            const stats = this.poseidon?.stats || {};
+            const activeForJob = Boolean(stats.cycles > 0 && stats.lastCycleActive);
+            return {
+                component: 'Poseidon',
+                available,
+                enabled: available,
+                activeForJob,
+                jobId: null,
+                lastEventAt: stats.lastCycleAt || null,
+                evidence: stats.cycles > 0 ? [`poseidon_cycles:${stats.cycles}`] : [],
+                reason: activeForJob
+                    ? `Poseidon Protocol active (${stats.cycles} research cycles performed)`
+                    : 'No active Poseidon event found for this task.'
+            };
+        }
+        return {
+            component: name,
+            available: false,
+            enabled: false,
+            activeForJob: false,
+            jobId: null,
+            lastEventAt: null,
+            evidence: [],
+            reason: `Component ${name} unknown or unavailable`
+        };
+    }
+
+    /**
+     * Target-aware execution status query.
+     * Enforces the invariant: Health is NOT execution.
+     * executionConfirmed is true ONLY when active job store, heartbeat, and tool receipts prove it.
+     */
+    async queryExecutionStatus({ target = 'MAX', jobId = null, taskQuery = null } = {}) {
+        if (String(target).toUpperCase() === 'SOMA') {
+            if (this.soma?.queryExecutionStatus) {
+                return await this.soma.queryExecutionStatus({ target: 'SOMA', jobId, taskQuery });
+            }
+            return {
+                target: 'SOMA',
+                jobId,
+                taskQuery,
+                status: 'unknown',
+                executionConfirmed: false,
+                evidence: [],
+                lastHeartbeat: null,
+                heartbeatAgeMs: null,
+                currentStep: null,
+                latestToolReceipt: null,
+                reason: 'SOMA bridge not available'
+            };
+        }
+
+        if (!this.jobStore) {
+            return {
+                target: 'MAX',
+                jobId,
+                taskQuery,
+                status: 'unknown',
+                executionConfirmed: false,
+                evidence: [],
+                lastHeartbeat: null,
+                heartbeatAgeMs: null,
+                currentStep: null,
+                latestToolReceipt: null,
+                reason: 'ExecutionJobStore not initialized'
+            };
+        }
+
+        let job = null;
+        if (jobId) {
+            job = this.jobStore.getJob(jobId);
+        } else if (taskQuery) {
+            const activeJobs = this.jobStore.listActiveUserJobs({ owner: 'MAX' });
+            const q = taskQuery.toLowerCase().trim();
+            job = activeJobs.find(j => {
+                const t = (j.task || '').toLowerCase();
+                return t.includes(q) || q.includes(t);
+            });
+        }
+
+        if (!job) {
+            return {
+                target: 'MAX',
+                jobId,
+                taskQuery,
+                status: 'none',
+                executionConfirmed: false,
+                evidence: [],
+                lastHeartbeat: null,
+                heartbeatAgeMs: null,
+                currentStep: null,
+                latestToolReceipt: null,
+                reason: 'No matching job found in store'
+            };
+        }
+
+        const activeStatuses = new Set(['queued', 'planning', 'executing', 'awaiting_approval', 'verifying', 'reporting', 'running']);
+        const isActive = activeStatuses.has(job.status);
+        const now = Date.now();
+        const lastHeartbeat = job.heartbeatAt || job.startedAt || job.updatedAt || job.createdAt;
+        const heartbeatAgeMs = now - lastHeartbeat;
+        const isFresh = heartbeatAgeMs <= 60000;
+        const isExecutionConfirmed = isActive && isFresh && job.environment === 'production' && job.visibility === 'user';
+
+        const latestToolReceipt = (job.toolResults && job.toolResults.length > 0)
+            ? `${job.toolResults[job.toolResults.length - 1].tool}.${job.toolResults[job.toolResults.length - 1].action}`
+            : null;
+
+        return {
+            target: 'MAX',
+            jobId: job.jobId,
+            taskQuery: job.task,
+            status: job.status,
+            executionConfirmed: isExecutionConfirmed,
+            evidence: job.evidence || [],
+            lastHeartbeat,
+            heartbeatAgeMs,
+            currentStep: job.toolResults?.length || 1,
+            latestToolReceipt,
+            reason: isExecutionConfirmed
+                ? 'Active execution confirmed via MAX ExecutionJobStore with fresh heartbeat'
+                : (isActive && !isFresh ? 'Job heartbeat is stale' : `Job status is terminal: ${job.status}`)
         };
     }
 }

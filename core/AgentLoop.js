@@ -14,6 +14,7 @@
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
 import { EventEmitter } from 'events';
+import { randomUUID } from 'node:crypto';
 import fs   from 'fs/promises';
 import path from 'path';
 import { LoopSelector }   from './LoopSelector.js';
@@ -23,6 +24,7 @@ import { ReflectLoop }    from './loops/ReflectLoop.js';
 import { SentinelLoop }   from './loops/SentinelLoop.js';
 import { DreamLoop }      from './loops/DreamLoop.js';
 import { VisionLoop }     from './loops/VisionLoop.js';
+import { commandSucceeded } from './CodingVerification.js';
 
 // Actions that require human approval before running
 const REQUIRES_APPROVAL = ['shell', 'git.commit', 'git.push', 'file.delete', 'file.write', 'file.replace', 'file.patch', 'self_evolution.commit'];
@@ -180,9 +182,9 @@ export class AgentLoop extends EventEmitter {
                 this._startProgressPing(goal, loop);
                 try {
                     const result = await loopHandler.run(goal, this.max, this);
-                    const goalSuccess = result?.success !== false;
+                    const goalSuccess = result?.success === true;
                     const goalSummary = result?.summary || goal.title;
-                    return await this._finalizeGoal(goal, goalSuccess, goalSummary, `agent_loop_${loop}`);
+                    return await this._finalizeGoal(goal, goalSuccess, goalSummary, `agent_loop_${loop}`, result?.toolResults || [], result?.verification);
                 } catch (err) {
                     this.emit('insight', {
                         source: 'agent',
@@ -200,7 +202,8 @@ export class AgentLoop extends EventEmitter {
             try {
                 const advResult = await this.max.swarm.adversarialRun(goal);
                 if (advResult?.synthesis) {
-                    return await this._finalizeGoal(goal, true, advResult.synthesis, 'adversarial_swarm');
+                    // Debate informs the plan; prose is not execution evidence.
+                    goal.context = `${goal.context || ''}\nAdversarial planning review:\n${advResult.synthesis}`;
                 }
             } catch (err) {
                 console.warn(`  [AgentLoop] ⚔️ Adversarial run failed: ${err.message}`);
@@ -260,21 +263,7 @@ export class AgentLoop extends EventEmitter {
 
         this.emit('goalStart', { goal });
 
-        // â”€â”€ 2.5 Swarm Delegation for complex tasks â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-        if (goal.steps.length >= 5 && this.max.swarm) {
-            console.log(`  [AgentLoop] ðŸ Goal is complex â€” delegating to SwarmCoordinator`);
-            try {
-                const swarmResult = await this.max.swarm.run({
-                    name: goal.title,
-                    subtasks: goal.steps.map(s => ({ id: `step_${s.step}`, prompt: s.action, tools: [{ tool: s.tool, action: s.action_name || 'run', params: s.params || {} }] }))
-                });
-                if (swarmResult?.synthesis) {
-                    return await this._finalizeGoal(goal, true, swarmResult.synthesis, 'swarm_coordinator');
-                }
-            } catch (err) {
-                console.warn(`  [AgentLoop] âš ï¸ Swarm delegation failed, falling back to serial execution: ${err.message}`);
-            }
-        }
+        // Execute steps with local receipt tracking and scoped approval gates.
 
         // â”€â”€ 3. Execute steps â€” with Pivot Loop â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
         // On step failure, re-decompose with error context and retry.
@@ -353,7 +342,7 @@ export class AgentLoop extends EventEmitter {
                             18_000,
                             'verify'
                         );
-                        const passed = verifyResult?.exitCode === 0 || verifyResult?.success !== false;
+                        const passed = commandSucceeded(verifyResult);
                         if (!passed) {
                             const errOut = (verifyResult?.stderr || verifyResult?.stdout || 'non-zero exit').slice(0, 200);
                             failed      = true;
@@ -365,7 +354,8 @@ export class AgentLoop extends EventEmitter {
                         }
                     } catch (verifyErr) {
                         console.warn(`  [AgentLoop] âš ï¸  Verify error (non-fatal): ${verifyErr.message}`);
-                        // Don't fail the goal on verify timeout/error â€” treat as passed
+                        failed = true;
+                        failReason = `verifyCommand did not complete: ${verifyErr.message}`;
                     }
                 }
 
@@ -374,8 +364,7 @@ export class AgentLoop extends EventEmitter {
                     goalSummary = stepResults.map(r => r.summary || '').filter(Boolean).join(' â†’ ');
                     // Encode the winning plan as a skill (fire-and-forget procedural memory)
                     this.max.skills?.encodeFromRun(goal, goal.steps, this.max.brain).catch(() => {});
-                    // Auto-commit any file changes made during this goal
-                    this._autoCommit(goal.title).catch(() => {});
+                    // Leave committing to an explicit user-approved workflow.
                     break;
                 }
                 // else: fall through with failed=true and failReason set from verifyCommand
@@ -561,7 +550,7 @@ export class AgentLoop extends EventEmitter {
         return await this._finalizeGoal(goal, goalSuccess, goalSummary, 'agent_loop', stepResults);
     }
 
-    async _finalizeGoal(goal, goalSuccess, goalSummary, source = 'agent_loop', stepResults = []) {
+    async _finalizeGoal(goal, goalSuccess, goalSummary, source = 'agent_loop', stepResults = [], verification = {}) {
         const goals   = this.max.goals;
         const profile = this.max.profile;
         const drive   = this.max.drive;
@@ -592,13 +581,13 @@ export class AgentLoop extends EventEmitter {
         if (this.max?.jobStore) {
             const jobId = goal.jobId || (goal.id ? `job_${goal.id}` : null);
             if (jobId) {
-                const toolsUsed = [...new Set((stepResults || []).map(s => s.tool ? `${s.tool}.${s.action_name || 'run'}` : s.step).filter(Boolean))];
+                const toolsUsed = [...new Set((stepResults || []).map(s => s.tool ? `${s.tool}.${s.action_name || s.action || 'run'}` : s.step).filter(Boolean))];
                 this.max.jobStore.updateJob(jobId, {
                     status: goalSuccess ? 'completed' : 'failed',
                     summary: goalSummary,
                     toolsUsed,
                     toolResults: stepResults || [],
-                    verification: { passed: goalSuccess },
+                    verification: { ...verification, passed: goalSuccess },
                     completedAt: Date.now()
                 });
             }
@@ -757,8 +746,14 @@ export class AgentLoop extends EventEmitter {
         const fullToolName = step.tool || 'brain';
 
         // Parse tool and action from step.tool (format: "tool" or "tool.action")
-        const [toolName, tDotAction] = fullToolName.includes('.') ? fullToolName.split('.') : [fullToolName, 'run'];
-        const action = step.action_name || tDotAction;
+        let [toolName, tDotAction] = fullToolName.includes('.') ? fullToolName.split('.') : [fullToolName, 'run'];
+        let action = step.action_name || tDotAction;
+        if (toolName !== 'brain' && this.max.tools?.resolveCall) {
+            const resolved = this.max.tools.resolveCall(toolName, action);
+            if (!resolved.success) return { step: step.step, success: false, error: resolved.error, summary: '' };
+            toolName = resolved.toolName;
+            action = resolved.action;
+        }
 
         // Only log step start for tool steps — brain steps are too noisy in chat
         if (toolName !== 'brain') {
@@ -1445,25 +1440,6 @@ Root cause guide:
         }
     }
 
-    // â”€â”€â”€ Auto-commit after successful goal â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-    // Only commits if there are staged changes in the working tree and
-    // autoApproveLevel is not 'read' (respects the user's permission config).
-    async _autoCommit(goalTitle) {
-        if (this.config.autoApproveLevel === 'read') return;  // user wants to control commits
-
-        try {
-            const cwd    = process.cwd();
-            const status = await this.max.tools.execute('git', 'status', { cwd });
-            if (!status?.success || !status.output) return;  // no changes or not a git repo
-
-            await this.max.tools.execute('git', 'add', { cwd, files: '.' });
-            const message = `AgentLoop: ${goalTitle.slice(0, 72)}`;
-            const commit  = await this.max.tools.execute('git', 'commit', { cwd, message });
-            if (commit?.success) {
-                console.log(`  [AgentLoop] ðŸ“¦ Committed: "${message}"`);
-            }
-        } catch { /* non-fatal â€” git not available or nothing to commit */ }
-    }
 
     // --- Git Checkpoint: Safe non-destructive checkpointing ---
     async _gitCheckpoint(goal) {
@@ -1608,6 +1584,7 @@ Root cause guide:
             // Gate only truly destructive/irreversible operations
             if (tool === 'file'  && action === 'delete')  return true;
             if (tool === 'git'   && (action === 'commit' || action === 'push')) return true;
+            if (tool === 'self_evolution' && action === 'commit') return true;
             return false;
         }
 
@@ -1633,9 +1610,9 @@ Root cause guide:
             auditReport = this.max.evolution.lastReport;
         }
 
-        const jobId = context.jobId || null;
+        const jobId = context.jobId || goal?.jobId || null;
         const key = jobId || 'global';
-        const timeoutMs = context.timeoutMs || 30_000;
+        const timeoutMs = context.timeoutMs || (context.source === 'discord' || goal?.source === 'discord' ? 300_000 : 30_000);
         const step = context.step || 1;
         const taskTitle = context.task || goal?.title || 'autonomous task';
 
@@ -1654,6 +1631,7 @@ Root cause guide:
             }, timeoutMs);
 
             const pendingRecord = {
+                requestId: randomUUID(),
                 key,
                 jobId,
                 step,
@@ -1686,6 +1664,13 @@ Root cause guide:
                 params,
                 auditReport,
                 goal,
+                requestedAt: pendingRecord.requestedAt,
+                requestId: pendingRecord.requestId,
+                source: context.source || goal?.source,
+                channelId: context.channelId || goal?.channelId,
+                messageId: context.messageId || goal?.messageId,
+                environment: context.environment,
+                visibility: context.visibility,
                 timeoutAt: pendingRecord.timeoutAt
             });
         });
@@ -1798,6 +1783,10 @@ Root cause guide:
         }
         if (checks.action && checks.action !== pending.action) {
             return { success: false, error: `Action mismatch: expected ${pending.action}, got ${checks.action}` };
+        }
+
+        if (checks.step && checks.step !== pending.step) {
+            return { success: false, error: `Step mismatch: expected ${pending.step}, got ${checks.step}` };
         }
 
         this.stats.approvalsDenied++;

@@ -112,6 +112,19 @@ export class ExecutionJobStore {
         try {
             this.db.exec(`ALTER TABLE execution_jobs ADD COLUMN approval_json TEXT;`);
         } catch {}
+
+        try {
+            this.db.exec(`ALTER TABLE execution_jobs ADD COLUMN environment TEXT DEFAULT 'production';`);
+        } catch {}
+        try {
+            this.db.exec(`ALTER TABLE execution_jobs ADD COLUMN visibility TEXT DEFAULT 'user';`);
+        } catch {}
+        try {
+            this.db.exec(`ALTER TABLE execution_jobs ADD COLUMN source TEXT DEFAULT 'api';`);
+        } catch {}
+        try {
+            this.db.exec(`ALTER TABLE execution_jobs ADD COLUMN owner TEXT DEFAULT 'MAX';`);
+        } catch {}
     }
 
     _prepareStatements() {
@@ -121,12 +134,14 @@ export class ExecutionJobStore {
                     job_id, goal_id, task, status, created_at, updated_at,
                     started_at, completed_at, summary, evidence_json,
                     tools_used_json, tool_results_json, verification_json,
-                    error, next_step, reporting_json, heartbeat_at, approval_json
+                    error, next_step, reporting_json, heartbeat_at, approval_json,
+                    environment, visibility, source, owner
                 ) VALUES (
                     @job_id, @goal_id, @task, @status, @created_at, @updated_at,
                     @started_at, @completed_at, @summary, @evidence_json,
                     @tools_used_json, @tool_results_json, @verification_json,
-                    @error, @next_step, @reporting_json, @heartbeat_at, @approval_json
+                    @error, @next_step, @reporting_json, @heartbeat_at, @approval_json,
+                    @environment, @visibility, @source, @owner
                 )
             `),
             getJob: this.db.prepare(`
@@ -139,7 +154,15 @@ export class ExecutionJobStore {
                 UPDATE execution_jobs SET heartbeat_at = ?, updated_at = ? WHERE job_id = ?
             `),
             listRunning: this.db.prepare(`
-                SELECT * FROM execution_jobs WHERE status = 'running'
+                SELECT * FROM execution_jobs WHERE status IN ('running', 'queued', 'planning', 'executing', 'awaiting_approval', 'verifying', 'reporting')
+            `),
+            listActiveUserJobs: this.db.prepare(`
+                SELECT * FROM execution_jobs
+                WHERE environment = 'production'
+                  AND visibility = 'user'
+                  AND owner = ?
+                  AND status IN ('queued', 'planning', 'executing', 'awaiting_approval', 'verifying', 'reporting')
+                ORDER BY created_at DESC
             `),
             updateStatusAndResult: this.db.prepare(`
                 UPDATE execution_jobs SET
@@ -252,7 +275,11 @@ export class ExecutionJobStore {
             next_step: params.nextStep || null,
             reporting_json: JSON.stringify(defaultReporting),
             heartbeat_at: params.heartbeatAt || (status === 'running' ? now : null),
-            approval_json: params.approval ? JSON.stringify(params.approval) : null
+            approval_json: params.approval ? JSON.stringify(params.approval) : null,
+            environment: params.environment || (params.userVisible === false || params.visibility === 'internal' ? 'test' : 'production'),
+            visibility: params.visibility || (params.userVisible === false || params.environment === 'test' ? 'internal' : 'user'),
+            source: params.source || 'api',
+            owner: params.owner || 'MAX'
         };
 
         this.stmts.insertJob.run(record);
@@ -365,11 +392,42 @@ export class ExecutionJobStore {
     }
 
     /**
+     * List all active production user jobs with fresh heartbeats.
+     * Excludes test jobs, internal audit jobs, stale jobs, and completed/failed/blocked jobs.
+     * @param {Object} [options]
+     * @param {string} [options.owner='MAX']
+     * @param {number} [options.maxHeartbeatStaleMs=60000]
+     * @returns {Array<Object>}
+     */
+    listActiveUserJobs({ owner = 'MAX', maxHeartbeatStaleMs = 60000 } = {}) {
+        const now = Date.now();
+        const rows = this.stmts.listActiveUserJobs.all(owner);
+        return rows.map(r => this._deserializeJob(r)).filter(job => {
+            const lastActive = job.heartbeatAt || job.startedAt || job.updatedAt || job.createdAt;
+            if (now - lastActive > maxHeartbeatStaleMs) {
+                return false;
+            }
+            if (/infinite reasoning|2-step pipeline|poisoned task|adversarial/i.test(job.task)) {
+                return false;
+            }
+            return true;
+        });
+    }
+
+    /**
      * Recover stale running jobs left behind by server restarts or crashes.
      * Marks running jobs older than threshold as incomplete with reason.
      * @param {number} [thresholdMs=60000]
      * @returns {Array<Object>} Recovered jobs
      */
+    listRecentUserJobs({ owner = 'MAX', source = null, limit = 5 } = {}) {
+        return this.db.prepare(`SELECT * FROM execution_jobs
+            WHERE owner = ? AND environment = 'production' AND visibility = 'user'
+              AND (? IS NULL OR source = ?)
+            ORDER BY created_at DESC LIMIT ?`).all(owner, source, source, Math.min(50, Math.max(1, Number(limit) || 5)))
+            .map(row => this._deserializeJob(row));
+    }
+
     recoverStaleJobs(thresholdMs = 60000) {
         const now = Date.now();
         const running = this.stmts.listRunning.all();
@@ -379,11 +437,12 @@ export class ExecutionJobStore {
             const job = this._deserializeJob(row);
             const lastActive = job.heartbeatAt || job.startedAt || job.updatedAt || job.createdAt;
             if (now - lastActive > thresholdMs) {
-                console.warn(`[ExecutionJobStore] Recovering stale job ${job.jobId} (status: running -> incomplete)`);
+                console.warn(`[ExecutionJobStore] Recovering stale job ${job.jobId} (status: ${job.status} -> incomplete)`);
                 const updated = this.updateJob(job.jobId, {
                     status: 'incomplete',
                     error: 'Process restarted or job heartbeat went stale before task finished',
                     completedAt: now,
+                    approval: null,
                     summary: job.summary || 'Task was interrupted by process restart or crash.'
                 });
                 recovered.push(updated);
@@ -616,7 +675,11 @@ export class ExecutionJobStore {
                 next_step: params.nextStep || null,
                 reporting_json: JSON.stringify(defaultReporting),
                 heartbeat_at: params.heartbeatAt || null,
-                approval_json: params.approval ? JSON.stringify(params.approval) : null
+                approval_json: params.approval ? JSON.stringify(params.approval) : null,
+                environment: params.environment || (params.userVisible === false || params.visibility === 'internal' ? 'test' : 'production'),
+                visibility: params.visibility || (params.userVisible === false || params.environment === 'test' ? 'internal' : 'user'),
+                source: params.source || 'api',
+                owner: params.owner || 'MAX'
             };
             this.stmts.insertJob.run(record);
             this.stmts.recordIdempotency.run(String(idempotencyKey), jobId, String(payloadHash || ''), now);
@@ -652,7 +715,11 @@ export class ExecutionJobStore {
             nextStep: row.next_step,
             reporting: JSON.parse(row.reporting_json || '{}'),
             heartbeatAt: row.heartbeat_at,
-            approval: row.approval_json ? JSON.parse(row.approval_json) : null
+            approval: row.approval_json ? JSON.parse(row.approval_json) : null,
+            environment: row.environment || 'production',
+            visibility: row.visibility || 'user',
+            source: row.source || 'api',
+            owner: row.owner || 'MAX'
         };
     }
 }

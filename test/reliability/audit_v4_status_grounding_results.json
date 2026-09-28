@@ -1,0 +1,181 @@
+{
+  "timestamp": "2026-09-28T11:16:50.490Z",
+  "total": 11,
+  "passed": 11,
+  "failed": 0,
+  "results": [
+    {
+      "testId": "TEST_A",
+      "testName": "Internal adversarial jobs hidden from listActiveUserJobs and Discord check-in",
+      "expected": {
+        "count": 1,
+        "hasAdversarial": false,
+        "hasProdJob": true,
+        "discordHasAdversarial": false,
+        "discordHasProdJob": true
+      },
+      "actual": {
+        "count": 1,
+        "hasAdversarial": false,
+        "hasProdJob": true,
+        "discordHasAdversarial": false,
+        "discordHasProdJob": true
+      },
+      "passed": true,
+      "notes": ""
+    },
+    {
+      "testId": "TEST_B",
+      "testName": "Online SOMA with 0 active jobs reports executionConfirmed=false and idle response",
+      "expected": {
+        "executionConfirmed": false,
+        "status": "online",
+        "idleMentioned": true
+      },
+      "actual": {
+        "executionConfirmed": false,
+        "status": "online",
+        "idleMentioned": true
+      },
+      "passed": true,
+      "notes": ""
+    },
+    {
+      "testId": "TEST_C",
+      "testName": "Real SOMA goal with heartbeat produces executionConfirmed=true and active Discord details",
+      "expected": {
+        "executionConfirmed": true,
+        "status": "executing",
+        "taskPresent": true,
+        "discordConfirmed": true
+      },
+      "actual": {
+        "executionConfirmed": true,
+        "status": "executing",
+        "taskPresent": true,
+        "discordConfirmed": true
+      },
+      "passed": true,
+      "notes": ""
+    },
+    {
+      "testId": "TEST_D",
+      "testName": "Terminal (completed) job is excluded from active jobs and reports executionConfirmed=false",
+      "expected": {
+        "activeCount": 0,
+        "executionConfirmed": false,
+        "status": "completed"
+      },
+      "actual": {
+        "activeCount": 0,
+        "executionConfirmed": false,
+        "status": "completed"
+      },
+      "passed": true,
+      "notes": ""
+    },
+    {
+      "testId": "TEST_E",
+      "testName": "Evaluator jargon stripped and replaced with conversational fallback across Grounding & Discord sanitizer",
+      "expected": {
+        "leaksJargonArbiter": false,
+        "leaksJargonDiscord": false,
+        "arbiterContainsFallback": true
+      },
+      "actual": {
+        "leaksJargonArbiter": false,
+        "leaksJargonDiscord": false,
+        "arbiterContainsFallback": true
+      },
+      "passed": true,
+      "notes": ""
+    },
+    {
+      "testId": "TEST_F",
+      "testName": "GroundingArbiter loop detector terminates repeated claim and returns evidence-based fallback",
+      "expected": {
+        "loopDetectedAndResolved": true,
+        "fallbackText": "Those were internal audit test tasks and are not active user work."
+      },
+      "actual": {
+        "loopDetectedAndResolved": true,
+        "fallbackText": "Those were internal audit test tasks and are not active user work."
+      },
+      "passed": true,
+      "notes": ""
+    },
+    {
+      "testId": "TEST_G",
+      "testName": "Subsequent turn does not repeat stale execution claim and resolves identity directly",
+      "expected": {
+        "mentionsInfinite": false,
+        "containsMaxwellIdentity": true
+      },
+      "actual": {
+        "mentionsInfinite": false,
+        "containsMaxwellIdentity": true,
+        "response": "I am Maxwell (MAX) — your autonomous engineering partner. Running local, grounded, and ready to build."
+      },
+      "passed": true,
+      "notes": ""
+    },
+    {
+      "testId": "TEST_H",
+      "testName": "Strict separation of target identity between Maxwell and SOMA",
+      "expected": {
+        "maxTarget": "MAX",
+        "somaTarget": "SOMA",
+        "maxDiscordIdentity": true
+      },
+      "actual": {
+        "maxTarget": "MAX",
+        "somaTarget": "SOMA",
+        "maxDiscordIdentity": true
+      },
+      "passed": true,
+      "notes": ""
+    },
+    {
+      "testId": "TEST_I",
+      "testName": "Poseidon Protocol status is strictly grounded on runtime cycle stats, not conversational tone",
+      "expected": {
+        "idleActive": false,
+        "activeActive": true,
+        "idleReasonValid": true,
+        "activeReasonValid": true
+      },
+      "actual": {
+        "idleActive": false,
+        "activeActive": true,
+        "idleReasonValid": true,
+        "activeReasonValid": true
+      },
+      "passed": true,
+      "notes": ""
+    },
+    {
+      "testId": "TEST_J",
+      "testName": "Invariant verification: Reachability alone CANNOT satisfy executionConfirmed",
+      "expected": {
+        "executionConfirmed": false
+      },
+      "actual": {
+        "executionConfirmed": false
+      },
+      "passed": true,
+      "notes": ""
+    },
+    {
+      "testId": "TEST_K",
+      "testName": "Audit test jobs are recognized and clarified as internal tests rather than confirmed work",
+      "expected": {
+        "isRecognizedAsTest": true
+      },
+      "actual": {
+        "isRecognizedAsTest": true
+      },
+      "passed": true,
+      "notes": ""
+    }
+  ]
+}

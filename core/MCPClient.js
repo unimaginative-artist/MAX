@@ -73,7 +73,9 @@ export class MCPClient extends EventEmitter {
 
         this._proc.on('error', (err) => {
             console.error(`[MCP] ❌ "${this.name}" spawn error: ${err.message}`);
-            this.emit('error', err);
+            if (this.listenerCount('error') > 0) {
+                this.emit('error', err);
+            }
         });
 
         // Read JSON-RPC messages line by line from stdout
@@ -194,6 +196,41 @@ export class MCPClient extends EventEmitter {
             return;
         }
 
+        // Server-initiated request (roots/list, ping, etc.)
+        if (msg.id !== undefined && msg.method) {
+            this._handleServerRequest(msg);
+            return;
+        }
+
         // Server-initiated notifications (tools/list changed etc.) — ignore for now
+    }
+
+    // ─── Internal: respond to server-initiated requests ──────────────────
+    _handleServerRequest(msg) {
+        try {
+            if (msg.method === 'roots/list') {
+                const roots = [
+                    { uri: 'file:///c:/Users/barry/Desktop/MAX', name: 'MAX' },
+                    { uri: 'file:///c:/Users/barry/Desktop', name: 'Desktop' }
+                ];
+                const resp = JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { roots } }) + '\n';
+                this._proc?.stdin?.write(resp);
+                return;
+            }
+            if (msg.method === 'ping') {
+                const resp = JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} }) + '\n';
+                this._proc?.stdin?.write(resp);
+                return;
+            }
+            // Method not implemented response
+            const errResp = JSON.stringify({
+                jsonrpc: '2.0',
+                id: msg.id,
+                error: { code: -32601, message: `Method ${msg.method} not implemented by client` }
+            }) + '\n';
+            this._proc?.stdin?.write(errResp);
+        } catch (err) {
+            console.warn(`[MCP] ⚠️ Failed to handle server request "${msg.method}": ${err.message}`);
+        }
     }
 }

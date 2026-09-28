@@ -8,6 +8,11 @@
 import fs   from 'fs';
 import path from 'path';
 
+// Legacy direct jobs were accidentally duplicated into this queue. Keep their
+// records for inspection, but never rerun them as autonomous background work.
+const directJobSources = new Set(['api_execute', 'api_chat', 'repl_chat', 'discord']);
+const isLegacyDirectJob = goal => /^Execution:\s/i.test(goal.title || '') && directJobSources.has(goal.source);
+
 export class GoalEngine {
     constructor(brain, outcomeTracker, memory = null, config = {}) {
         this.brain    = brain;
@@ -109,6 +114,7 @@ export class GoalEngine {
         }
 
         const candidates = [...this._active.values()].filter(g => {
+            if (isLegacyDirectJob(g)) return false;
             if (g.status !== 'pending') return false;
             // Skip if any dependency is still active/pending
             if (g.blockedBy?.length > 0) {
@@ -619,12 +625,13 @@ Return JSON array ONLY:
         } catch { /* start fresh */ }
     }
 
-    listActive()    { return [...this._active.values()].sort((a, b) => b.priority - a.priority); }
+    listActive()    { return [...this._active.values()].filter(g => !isLegacyDirectJob(g)).sort((a, b) => b.priority - a.priority); }
     listCompleted() { return this._completed; }
 
     getStatus() {
         return {
-            active:    this._active.size,
+            active:    this.listActive().length,
+            legacyDirectJobs: [...this._active.values()].filter(isLegacyDirectJob).length,
             completed: this._completed.length,
             failed:    this._failed.length,
             ...this.stats

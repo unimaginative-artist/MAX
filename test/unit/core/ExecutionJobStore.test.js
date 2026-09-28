@@ -115,6 +115,20 @@ describe('ExecutionJobStore', () => {
         expect(activeJob.status).toBe('running');
     });
 
+    test('also recovers abandoned executing and approval states without deleting receipts', () => {
+        for (const status of ['executing', 'awaiting_approval', 'verifying', 'queued']) {
+            store.createJob({ jobId: `stale_${status}`, task: status, status, heartbeatAt: Date.now() - 120000,
+                toolResults: [{ tool: 'file', action: 'read', success: true }], approval: { tool: 'git', action: 'push' } });
+        }
+        const recovered = store.recoverStaleJobs(60000);
+        expect(recovered).toHaveLength(4);
+        for (const job of recovered) {
+            expect(job.status).toBe('incomplete');
+            expect(job.approval).toBeNull();
+            expect(job.toolResults).toHaveLength(1);
+        }
+    });
+
     test('outbox enforces idempotency and handles failure backoff', () => {
         const jobId = 'job_outbox_test';
         store.createJob({ jobId, task: 'Report task' });

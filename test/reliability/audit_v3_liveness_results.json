@@ -5,7 +5,7 @@
     "expectedState": "failed",
     "actualState": "failed",
     "passed": true,
-    "notes": "Elapsed: 194ms (<5000ms: true); Not executing: true; verification.passed=false: true; Reason: policy_denied"
+    "notes": "Elapsed: 855ms (<5000ms: true); Not executing: true; verification.passed=false: true; Reason: policy_denied"
   },
   {
     "testName": "approval_lifecycle_matrix_and_scoping",
@@ -21,7 +21,7 @@
     "expectedState": "failed_or_incomplete",
     "actualState": "failed_or_incomplete",
     "passed": true,
-    "notes": "Model timeout (612ms): true; Tool timeout (620ms): true"
+    "notes": "Model timeout (665ms): true; Tool timeout (620ms): true"
   },
   {
     "testName": "clarified_completion_invariant_rules",

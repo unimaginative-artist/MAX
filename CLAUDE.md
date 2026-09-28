@@ -120,7 +120,7 @@ TOOL:goals:add:{"title": "Investigate memory leak", "priority": 0.9}
 
 ### autoApproveLevel
 - `read` — only file reads auto-approved, everything else gates
-- `write` — reads + writes auto-approved; only `git.commit`, `git.push`, `file.delete` require approval
+- `write` — reads + writes auto-approved; `git.commit`, `git.push`, `file.delete`, and `self_evolution.commit` require approval
 - `all` — fully autonomous, nothing requires approval
 
 Default is `write`. Set `MAX_AUTO_APPROVE=all` in `config/api-keys.env` for hands-off operation.

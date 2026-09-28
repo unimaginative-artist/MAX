@@ -1,6 +1,62 @@
 import os from 'os';
+import { existsSync, readFileSync, writeSync } from 'fs';
 import { MAX } from './core/MAX.js';
 import { createServer } from './server/server.js';
+
+// Process safety & crash resilience
+const origProcessExit = process.exit;
+process._allowExit = false;
+process.exit = function(code) {
+    const trace = new Error('process.exit trace').stack;
+    const msg = `\n[MAX Process] 🚨 process.exit(${code}) called! Stack trace:\n${trace}\n`;
+    try { writeSync(2, msg); } catch {}
+    if (process._allowExit) {
+        return origProcessExit.apply(this, arguments);
+    }
+    const guardMsg = `[MAX Process] 🛡️ Daemon Governor BLOCKED process.exit(${code}) to prevent daemon crash.\n`;
+    try { writeSync(2, guardMsg); } catch {}
+    return;
+};
+process.on('uncaughtException', (err) => {
+    const msg = `\n[MAX Process] 💥 Uncaught exception: ${err?.stack || err?.message || err}\n`;
+    try { writeSync(2, msg); } catch {}
+});
+process.on('unhandledRejection', (reason) => {
+    const msg = `\n[MAX Process] ⚠️ Unhandled rejection: ${reason?.stack || reason?.message || reason}\n`;
+    try { writeSync(2, msg); } catch {}
+});
+process.on('beforeExit', (code) => {
+    const msg = `\n[MAX Process] ⚠️ beforeExit event fired with code ${code}\n`;
+    try { writeSync(2, msg); } catch {}
+});
+process.on('exit', (code) => {
+    const msg = `\n[MAX Process] 🛑 exit event fired with code ${code}\n`;
+    try { writeSync(2, msg); } catch {}
+});
+process.on('SIGINT', () => {
+    const msg = '\n[MAX Process] 🛑 Received SIGINT. Shutting down gracefully...\n';
+    try { writeSync(2, msg); } catch {}
+    process._allowExit = true;
+    origProcessExit(0);
+});
+process.on('SIGTERM', () => {
+    const msg = '\n[MAX Process] 🛑 Received SIGTERM. Shutting down gracefully...\n';
+    try { writeSync(2, msg); } catch {}
+    process._allowExit = true;
+    origProcessExit(0);
+});
+
+// Brain loads provider credentials from config/api-keys.env. This launcher also
+// needs its own routing and coordinator settings from the workspace .env.
+if (existsSync('.env')) {
+    const launchKeys = new Set(['MAX_LOCAL_FIRST', 'MAX_PRIME_URL', 'MAX_PRIME_API_KEY', 'SOMA_URL', 'MAX_DAILY_BUDGET']);
+    for (const line of readFileSync('.env', 'utf8').split(/\r?\n/)) {
+        const match = line.match(/^\s*([A-Za-z_][A-Za-z_0-9]*)\s*=\s*(.*?)\s*$/);
+        if (!match || !launchKeys.has(match[1]) || process.env[match[1]] !== undefined) continue;
+        process.env[match[1]] = match[2].replace(/^(["'])(.*)\1$/, '$2');
+    }
+}
+process.env.LOCAL_FIRST = process.env.LOCAL_FIRST ?? process.env.MAX_LOCAL_FIRST ?? 'false';
 
 // Safe all-day autonomy configuration
 process.env.MAX_API_BACKGROUND = 'true';
@@ -8,12 +64,11 @@ process.env.MAX_AUTONOMOUS_GOALS = 'false';
 process.env.MAX_AUTONOMOUS_CI = 'false'; // Keep infinite CI test loops strictly off
 process.env.MAX_CLUSTER_ROLE = 'worker';
 process.env.MAX_NODE_ID = 'machine_b';
-process.env.MAX_AUTO_APPROVE = process.env.MAX_AUTO_APPROVE || 'read';
+process.env.MAX_AUTO_APPROVE = process.env.MAX_AUTO_APPROVE || 'write';
 process.env.MAX_ECO_MODE = 'true'; // Thermal governor: 45s pacing & unit-only test runs
 process.env.MAX_WORKER_ALLOW_CLOUD = 'true'; // Permit DeepSeek & SOMA cloud/LAN tiers when available
 process.env.MAX_DISCORD_ENABLED = 'true';
 process.env.MAX_EXTERNAL_SEND = 'true';
-process.env.LOCAL_FIRST = 'true';
 process.env.MAX_AUTONOMOUS_SELF_IMPROVE = 'true';
 process.env.MAX_DAILY_BUDGET = process.env.MAX_DAILY_BUDGET || '0.50';
 process.env.SOMA_URL = process.env.SOMA_URL || 'http://192.168.1.254:3001';
@@ -42,7 +97,7 @@ await createServer(max, { port, host: '0.0.0.0' });
 console.log(`✅ MAX REST API running at http://0.0.0.0:${port}`);
 
 // Announce worker readiness to Machine A coordinator
-const coordinatorUrl = process.env.MAX_COORDINATOR_URL || 'http://192.168.1.254:3100';
+const coordinatorUrl = process.env.MAX_COORDINATOR_URL || process.env.MAX_PRIME_URL || 'http://192.168.1.254:3100';
 const primeApiKey = process.env.MAX_PRIME_API_KEY || '';
 setTimeout(async () => {
     try {
@@ -64,4 +119,3 @@ setTimeout(async () => {
         console.warn(`[Cluster] ⚠️ Could not contact coordinator: ${err.message}`);
     }
 }, 3000);
-

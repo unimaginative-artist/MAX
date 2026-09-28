@@ -19,6 +19,7 @@ export const SomaTool = {
             }
         },
         status: { description: 'Check SOMA health and show its configured location.', params: {} },
+        execution_status: { description: 'Check authoritative SOMA execution status (not just health reachability).', params: { jobId: 'string', taskQuery: 'string' } },
         restart: {
             description: 'Stop SOMA, start it again, and wait for readiness.',
             params: {
@@ -50,6 +51,22 @@ export const SomaTool = {
         async status() {
             const healthy = await isSomaHealthy();
             return { success: true, healthy, ...await getSomaDiagnostics() };
+        },
+
+        async execution_status({ jobId = null, taskQuery = null } = {}, context = {}) {
+            const bridge = context.max?.soma;
+            if (bridge?.queryExecutionStatus) {
+                return await bridge.queryExecutionStatus({ jobId, taskQuery });
+            }
+            const healthy = await isSomaHealthy();
+            return {
+                target: 'SOMA',
+                jobId,
+                taskQuery,
+                status: healthy ? 'online' : 'offline',
+                executionConfirmed: false,
+                reason: healthy ? 'SOMA is online, but no active execution record was found' : 'SOMA is offline'
+            };
         },
 
         async restart({ timeoutMs = 45_000 } = {}) {

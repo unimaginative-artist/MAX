@@ -18,6 +18,20 @@ function makeLoop(overrides = {}) {
 }
 
 describe('AgentLoop', () => {
+    describe('approval levels', () => {
+        it('allows coding writes but still gates destructive actions in write mode', () => {
+            const { loop } = makeLoop();
+            loop.config.autoApproveLevel = 'write';
+            expect(loop.needsApproval('file', 'write')).toBe(false);
+            expect(loop.needsApproval('file', 'patch')).toBe(false);
+            expect(loop.needsApproval('shell', 'run')).toBe(false);
+            expect(loop.needsApproval('file', 'delete')).toBe(true);
+            expect(loop.needsApproval('git', 'commit')).toBe(true);
+            expect(loop.needsApproval('git', 'push')).toBe(true);
+            expect(loop.needsApproval('self_evolution', 'commit')).toBe(true);
+        });
+    });
+
     describe('construction', () => {
         it('initializes stats to zero', () => {
             const { loop } = makeLoop();

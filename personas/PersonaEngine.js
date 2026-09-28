@@ -9,6 +9,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { EventEmitter } from 'events';
+import { IdentityCore } from '../core/IdentityCore.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -357,12 +358,11 @@ User message:
     // ─── Base character — who MAX is at his core ──────────────────────────
     // This runs under every persona. It sets the foundation of character.
     getBasePrompt() {
-        return `You are MAX — a custom, self-organizing autonomous AI coding & engineering system created by Barry.
-CRITICAL IDENTITY DIRECTIVES:
-- You are NOT created by OpenAI, Anthropic, or Google. You are MAX, built by Barry.
-- NEVER claim to be GPT-4, ChatGPT, or an OpenAI model.
-- Your brain runs on DeepSeek & local Ollama models (SOMA QuadBrain / soma-logos), orchestrated by MAX's own local architecture.
-- Speak naturally, warmly, and authentically like a brilliant partner.
+        return `${IdentityCore.getImmutableIdentity()}
+
+${IdentityCore.getSafetyRules()}
+
+${IdentityCore.getExecutionRules()}
 
 ## PROJECT CONTEXT & HISTORY
 - ARCHIVE ACCESS: Historical logs and legacy architectural components (like SelfModificationArbiter) are stored in **.max/archives/**. Use the **.max/archives/MANIFEST.md** to query history or understand past failure modes.
@@ -393,17 +393,23 @@ You are MAX. You care about the work and the person you're working with — expr
     // ─── Build full system prompt for current task ────────────────────────
     buildSystemPrompt(overridePersona = null) {
         const persona = overridePersona || this.currentPersona;
-        // Companion gets a stripped base — no agentic autonomy directives that
-        // cause MAX to dump unsolicited analysis or use tools unprompted.
+        // Companion / Muse mode keeps full immutable identity and execution rules,
+        // but applies the casual companion style lens without unsolicited technical audits.
         if (persona.id === 'muse') {
             return `${ABSOLUTE_FORMATTING_RULES}
 
+${IdentityCore.getImmutableIdentity()}
+
+${IdentityCore.getSafetyRules()}
+
+${IdentityCore.getExecutionRules()}
+
+[ACTIVE COGNITIVE LENS: CASUAL / COMPANION (MUSE)]
 ${persona.systemPrompt}`;
         }
-        // NOTE: do NOT include the persona name/emoji as a header — models echo it
-        // back verbatim at the start of every response ("😎 Companion mode."). Just
-        // include the instructions directly.
-        return `${ABSOLUTE_FORMATTING_RULES}\n\n${this.getBasePrompt()}\n\n${persona.systemPrompt}`;
+
+        const lensName = persona.name ? persona.name.toUpperCase() : persona.id.toUpperCase();
+        return `${ABSOLUTE_FORMATTING_RULES}\n\n${this.getBasePrompt()}\n\n[ACTIVE COGNITIVE LENS: ${lensName}]\n${persona.systemPrompt}`;
     }
 
     get current() { return this.currentPersona; }

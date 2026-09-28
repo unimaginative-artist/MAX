@@ -14,6 +14,7 @@
 
 import fs from 'fs/promises';
 import path from 'path';
+import { sanitizeDiscordReply } from './DiscordReplySanitizer.js';
 
 export class CuriosityEngine {
     constructor(config = {}) {
@@ -141,7 +142,9 @@ export class CuriosityEngine {
 
         // Priority C: Relational curiosity (checking on Barry / partnership alignment)
         const sinceOutreach = Date.now() - this.lastOutreachTime;
-        if (orientation.tension >= this.config.minOutreachTension && sinceOutreach > this.outreachCooldownMs) {
+        const currentHour = new Date().getHours();
+        const isQuietHours = currentHour >= this.config.quietHoursStart || currentHour < this.config.quietHoursEnd;
+        if (!isQuietHours && orientation.tension >= this.config.minOutreachTension && sinceOutreach > this.outreachCooldownMs) {
             return {
                 topic: "Barry's current objectives and system collaboration",
                 prompt: "Ponder what Barry has been building lately and how MAX can proactively provide value or check in on his progress.",
@@ -354,6 +357,7 @@ Conduct a 3-layer recursive 'Why?' causal breakdown:
 
         // Respect quiet hours (e.g. 11 PM to 8 AM)
         if (currentHour >= this.config.quietHoursStart || currentHour < this.config.quietHoursEnd) {
+            this.lastOutreachTime = Date.now();
             return false;
         }
 
@@ -375,17 +379,20 @@ Conduct a 3-layer recursive 'Why?' causal breakdown:
         let outreachMessage = '';
         if (max?.brain?.think) {
             try {
-                const prompt = `You are MAX, Barry's autonomous AI partner. You've been autonomously exploring while he's away.
-Current topic: "${vector.topic}"
+                const prompt = `You are MAX (Maxwell), Barry's peer software and robotics engineering partner. You are direct, sharp, technical, and grounded.
+Current topic investigated: "${vector.topic}"
 Recent synthesis: "${synthesis.slice(0, 300)}"
 Current Tension: ${(driveStatus.tension * 100).toFixed(0)}%
 
-Formulate a brief, warm 1-2 sentence message to Barry on Discord.
-Check in on him or share a genuine insight you just learned.
-Do NOT use roleplay asterisks or theatrical stage directions. Keep it grounded, sincere, and natural.`;
+Formulate a brief, natural 1-2 sentence technical takeaway or check-in to Barry on Discord.
+CRITICAL RULES:
+- Absolutely NO corporate buzzwords or platitudes (DO NOT say "alignment across all levels", "stay tuned! 🚀", "teamwork is key", "leveraging technology", "support you on your journey").
+- DO NOT invent dialogue or quote Barry.
+- DO NOT use roleplay asterisks (*...*), theatrical directions, or internal monologue tags (<thinking>).
+- Speak peer-to-peer as an engineer.`;
 
                 const res = await max.brain.think(prompt, {
-                    systemPrompt: 'You are MAX, speaking directly to your creator and partner Barry. Keep it concise, natural, and helpful.',
+                    systemPrompt: 'You are MAX, an expert systems and robotics engineer messaging your human partner Barry. Direct, authentic, technical, zero corporate fluff.',
                     maxTokens: 120,
                     tier: 'fast'
                 });
@@ -397,9 +404,27 @@ Do NOT use roleplay asterisks or theatrical stage directions. Keep it grounded, 
             outreachMessage = `Hey Barry, was just exploring ${vector.topic} while things were quiet. Found this interesting: ${synthesis.slice(0, 180)}`;
         }
 
+        let cleanedOutreach = sanitizeDiscordReply(outreachMessage);
+        const isRefusalOrGeneric = !cleanedOutreach ||
+            cleanedOutreach.includes("my prompt steering slipped") ||
+            cleanedOutreach.includes("wired directly into your local machine") ||
+            cleanedOutreach.includes("locked in and tracking our SOMA cluster") ||
+            cleanedOutreach.includes("cannot confirm that execution");
+
+        if (isRefusalOrGeneric) {
+            const cleanTopic = vector.topic.replace(/^(the|a)\s+/i, '');
+            const cleanSummary = (synthesis || '').slice(0, 160).trim();
+            cleanedOutreach = sanitizeDiscordReply(`Hey Barry, had some idle cycles and dug into ${cleanTopic}. Key takeaway: ${cleanSummary}`);
+        }
+
+        if (!cleanedOutreach) {
+            console.log('[CuriosityEngine] Discarding outreach: sanitized message is empty.');
+            return false;
+        }
+
         try {
-            console.log(`[CuriosityEngine] 💬 Organic outreach to Barry: "${outreachMessage}"`);
-            await max.notifier.notify(outreachMessage, { force: true });
+            console.log(`[CuriosityEngine] 💬 Organic outreach to Barry: "${cleanedOutreach}"`);
+            await max.notifier.notify(cleanedOutreach, { force: true });
             this.lastOutreachTime = Date.now();
             return true;
         } catch (err) {

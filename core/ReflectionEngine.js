@@ -14,18 +14,20 @@
 
 import fs   from 'fs';
 import path from 'path';
+import { DirectiveRegistry, DIRECTIVE_PRIORITY } from './DirectiveRegistry.js';
 
 const SELF_MODEL_FILE  = path.join(process.cwd(), '.max', 'self_model.json');
 const REFLECT_EVERY_N  = 10;   // deep reflection every N conversation turns
 const MAX_RECENT_TURNS = 20;   // rolling window for pattern analysis
 
 export class ReflectionEngine {
-    constructor(brain, goalEngine, outcomeTracker, kb = null, max = null) {
+    constructor(brain, goalEngine, outcomeTracker, kb = null, max = null, directiveRegistry = null) {
         this.brain    = brain;
         this.goals    = goalEngine;
         this.outcomes = outcomeTracker;
         this.kb       = kb;
         this.max      = max;  // for self-improvement proposals
+        this.directiveRegistry = directiveRegistry;
 
         this._turnCount   = 0;
         this._recentTurns = [];  // rolling window
@@ -270,14 +272,17 @@ Return null for improvementGoal if no clear goal is identified.`;
     // Called from MAX.think() — adds a small block to every system prompt
     getSelfModelContext() {
         const { strengths = [], weaknesses = [], promptPatches = [], behaviorDirectives = [] } = this._selfModel;
-        const hasDirectives = behaviorDirectives.length > 0;
+        const effectiveDirectives = this.directiveRegistry
+            ? this.directiveRegistry.getEffectiveDirectives()
+            : behaviorDirectives;
+        const hasDirectives = effectiveDirectives.length > 0;
         const hasReflection = strengths.length > 0 || weaknesses.length > 0 || promptPatches.length > 0;
 
         if (!hasDirectives && !hasReflection) return '';
 
         let ctx = '';
         if (hasDirectives) {
-            ctx += `\n\nActive Style/Behavior Rules (Follow strictly):\n${behaviorDirectives.map(d => `- ${d}`).join('\n')}`;
+            ctx += `\n\nActive Style/Behavior Rules (Follow strictly):\n${effectiveDirectives.map(d => `- ${d}`).join('\n')}`;
         }
         if (hasReflection) {
             ctx += '\n\n## Self-model (learned from reflection)';
@@ -290,6 +295,14 @@ Return null for improvementGoal if no clear goal is identified.`;
 
     clearDirectives() {
         this._selfModel.behaviorDirectives = [];
+        if (this.directiveRegistry) {
+            for (const [id, d] of this.directiveRegistry.directives.entries()) {
+                if (d.priority < DIRECTIVE_PRIORITY.IMMUTABLE_SAFETY) {
+                    this.directiveRegistry.directives.delete(id);
+                }
+            }
+            this.directiveRegistry._save();
+        }
         this._save();
     }
 
@@ -308,10 +321,22 @@ Return null for improvementGoal if no clear goal is identified.`;
             }
 
             if (parsed && parsed.isCorrection && parsed.directive) {
+                const dir = String(parsed.directive).trim();
+                if (this.directiveRegistry) {
+                    const regResult = this.directiveRegistry.registerDirective({
+                        directive: dir,
+                        source: 'user_correction',
+                        priority: DIRECTIVE_PRIORITY.USER_PREFERENCE,
+                        approved: true
+                    });
+                    if (!regResult.success) {
+                        console.warn('[ReflectionEngine] Governed directive rejected by safety policy:', regResult.error);
+                        return;
+                    }
+                }
                 if (!Array.isArray(this._selfModel.behaviorDirectives)) {
                     this._selfModel.behaviorDirectives = [];
                 }
-                const dir = String(parsed.directive).trim();
                 if (!this._selfModel.behaviorDirectives.includes(dir)) {
                     this._selfModel.behaviorDirectives.push(dir);
                     if (this._selfModel.behaviorDirectives.length > 10) {

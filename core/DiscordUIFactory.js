@@ -28,15 +28,20 @@ export class DiscordUIFactory {
         const memPercent = (memUsed / memTotal) * 100;
 
         const uptimeHours = (process.uptime() / 3600).toFixed(1);
-        const nodeRole = max?.clusterRole || 'coordinator';
-        const nodeId = max?.nodeId || 'machine_b';
-        const budgetUsed = max?.economics?.getTodaySpend?.() || 0.00;
-        const budgetCap = max?.economics?.dailyBudget || 1.00;
+        const nodeRole = max?.clusterRole || 'standalone';
+        const nodeId = max?.nodeId || 'local';
+        const budgetUsed = max?.economics?.getTodaySpend?.() ?? 0;
+        const budgetCap = max?.economics?.dailyBudget ?? 0;
+        const fastModel = max?.brain?._fast?.ready ? max.brain._fast.ollamaModel : 'unavailable';
+        const smartModel = max?.brain?._smart?.ready
+            ? (max.brain._smart.backend === 'ollama' ? max.brain._smart.ollamaModel : max.brain._smart.deepseekModel)
+            : 'unavailable';
+        const chunkCount = max?.kb?.stats?.()?.chunks ?? max?.kb?.chunks?.length ?? 'unknown';
 
         const embed = new EmbedBuilder()
             .setColor(Colors.DarkGold)
             .setTitle(`⚡ MAX Sovereign Cluster Status — [${nodeId.toUpperCase()}]`)
-            .setDescription(`**Architecture:** Sovereign Multi-Node Neuro-Symbolic Agent\n**Role:** \`${nodeRole.toUpperCase()}\` | **Uptime:** \`${uptimeHours}h\``)
+            .setDescription(`**Role:** \`${nodeRole.toUpperCase()}\` | **Process uptime:** \`${uptimeHours}h\``)
             .addFields(
                 {
                     name: '💻 Machine Resources',
@@ -45,16 +50,16 @@ export class DiscordUIFactory {
                 },
                 {
                     name: '🧠 Active Neural Brain',
-                    value: `**Fast Tier:** \`max-coder:latest (Ollama GPU)\`\n**Smart Tier:** \`deepseek-chat / local fallback\`\n**Vectors:** \`${max?.knowledge?.vectors?.length || 45044} chunks\``,
+                    value: `**Fast Tier:** \`${fastModel}\`\n**Smart Tier:** \`${smartModel}\`\n**Knowledge chunks:** \`${chunkCount}\``,
                     inline: true
                 },
                 {
                     name: '💰 Cloud Guardrail',
-                    value: `**Spend Today:** \`$${budgetUsed.toFixed(2)} / $${budgetCap.toFixed(2)}\`\n${DiscordUIFactory.createProgressBar(budgetUsed, budgetCap, 6)}`,
+                    value: budgetCap > 0 ? `**Spend Today:** \`$${budgetUsed.toFixed(2)} / $${budgetCap.toFixed(2)}\`\n${DiscordUIFactory.createProgressBar(budgetUsed, budgetCap, 6)}` : 'Budget telemetry unavailable',
                     inline: true
                 }
             )
-            .setFooter({ text: 'MAX Sovereign Intelligence • QuadBrain Active' })
+            .setFooter({ text: 'MAX live process telemetry' })
             .setTimestamp();
 
         if (extra.somaUptimeHours) {
@@ -116,14 +121,14 @@ export class DiscordUIFactory {
         return new EmbedBuilder()
             .setColor(Colors.Blue)
             .setTitle(`🌅 Sovereign Morning Standup — ${new Date().toLocaleDateString()}`)
-            .setDescription('**Overnight Autonomous Engineering Summary & Health Digest**')
+            .setDescription('**Available process metrics**')
             .addFields(
-                { name: '🔬 Research Completed', value: `• **${digest.researchCount || 0}** new autonomous ASI entries added\n• **1,346+** total research lines in ledger`, inline: true },
-                { name: '🧪 Tests & Benchmarks', value: `• **${digest.testsRun || 21}** unit tests executed (100% Green)\n• **Zero** regressions detected`, inline: true },
-                { name: '🛡️ Supervisor Repairs', value: `• **${digest.repairsCount || 0}** syntax auto-corrections applied\n• **DPO Pairs:** 2,155 compiled`, inline: true },
-                { name: '🌐 Cluster Uptime', value: `• **Machine B (Worker):** 🟢 Online (Port 3100)\n• **SOMA Queen (Machine A):** 🟢 Healthy`, inline: false }
+                { name: '🔬 Research cycles recorded', value: String(digest.researchCount ?? 'unknown'), inline: true },
+                { name: '🧪 Tests in last recorded run', value: String(digest.testsRun ?? 'unknown'), inline: true },
+                { name: '🛡️ Supervisor repairs recorded', value: String(digest.repairsCount ?? 'unknown'), inline: true },
+                { name: '⏱️ MAX process uptime', value: `${digest.uptimeHours ?? (process.uptime() / 3600).toFixed(1)}h`, inline: false }
             )
-            .setFooter({ text: 'MAX 24/7 Sovereign Intelligence' })
+            .setFooter({ text: 'MAX available metrics' })
             .setTimestamp();
     }
 

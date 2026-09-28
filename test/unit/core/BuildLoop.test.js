@@ -31,8 +31,14 @@ function makeMockMax(overrides = {}) {
             })
         },
         executeAgenticThink: jest.fn(async () => ({
+            success: true, state: 'completed',
             text: 'DONE: created test',
             summary: 'DONE: created test',
+            toolResults: [
+                { tool: 'file', action: 'write', success: true, params: { filePath: 'test/unit/core/BuildLoop.test.js' } },
+                { tool: 'file', action: 'read', success: true, params: { filePath: 'test/unit/core/BuildLoop.test.js' }, result: { content: '// test', truncated: false } },
+                { tool: 'shell', action: 'run', success: true, params: { command: 'node --check test/unit/core/BuildLoop.test.js' }, result: { success: true, code: 0 } }
+            ],
             toolCallsMade: [
                 'TOOL:file:write:{"filePath":"test/unit/core/BuildLoop.test.js","content":"// test"}'
             ]
@@ -109,7 +115,7 @@ describe('BuildLoop', () => {
         it('runs verifyCommand if present', async () => {
             const max = makeMockMax();
             const goal = { title: 'Fix bug', verifyCommand: 'node --check core/MAX.js' };
-            const execResult = { summary: 'Fixed syntax', modifiedFiles: ['core/MAX.js'] };
+            const execResult = await loop._execute(goal, 'fix', {}, max);
 
             const verified = await loop._verify(goal, execResult, max);
             expect(max.tools.execute).toHaveBeenCalledWith('shell', 'run', {
@@ -119,17 +125,30 @@ describe('BuildLoop', () => {
             expect(verified).toBe(true);
         });
 
-        it('uses git evidence and brain verification if no verifyCommand', async () => {
+        it('uses receipt verification, not a model YES vote or unrelated git changes', async () => {
             const max = makeMockMax();
             const goal = { title: 'Add feature' };
-            const execResult = { summary: 'Implemented feature', modifiedFiles: ['core/Brain.js'] };
+            const execResult = await loop._execute(goal, 'implement', {}, max);
 
             const verified = await loop._verify(goal, execResult, max);
             expect(verified).toBe(true);
-            expect(max.agentBrain.think).toHaveBeenCalledWith(
-                expect.stringContaining('Did this action successfully complete the goal?'),
-                expect.objectContaining({ tier: 'fast' })
-            );
+            expect(max.agentBrain.think).not.toHaveBeenCalled();
+        });
+
+        it('cannot override failed execution or failed tests with a positive summary', async () => {
+            const max = makeMockMax();
+            const result = await loop._execute({ title: 'fix' }, 'fix', {}, max);
+            expect(await loop._verify({}, { ...result, success: false }, max)).toBe(false);
+            expect(await loop._verify({}, { ...result, testVerification: { passed: false } }, max)).toBe(false);
+        });
+
+        it('test runner errors and exhausted retries stay failed', async () => {
+            const max = makeMockMax();
+            max.tools.execute = jest.fn(async () => ({ success: false, code: 1, stdout: 'failed', stderr: 'test assertion' }));
+            const result = await loop._execute({ title: 'fix' }, 'fix', {}, max);
+            const tested = await loop._runTestLoop({ title: 'fix', testCommand: 'npm test' }, result, max);
+            expect(tested.success).toBe(false);
+            expect(tested.testVerification.passed).toBe(false);
         });
     });
 

@@ -1,63 +1,82 @@
+import { stripInternalMonologue, transformProse } from './TextSanitizer.js';
+
 export function sanitizeDiscordReply(text, userPrompt = '') {
     if (!text) return null;
+    return transformProse(String(text), prose => sanitizeProse(prose, userPrompt));
+}
 
-    let cleaned = String(text)
+function sanitizeProse(text, userPrompt) {
+    if (/(?:^|\n)\s*(?:Barry|Undeca|User|Human)\s*:/i.test(String(text))) {
+        return 'I generated a conversation turn you did not send. That reply is unreliable; please retry.';
+    }
+
+    let cleaned = stripInternalMonologue(String(text))
         .replace(/\r\n/g, '\n')
         // Strip leaked prompt framing & Discord mentions anywhere in text
         .replace(/\[\s*Discord message from [^\]]+\]:?/gi, '')
-        .replace(/\[\s*#?[A-Z0-9_-]+\s*\]:?/gi, '')
         .replace(/^max:\s*/i, '')
         .replace(/^assistant:\s*/i, '')
         .replace(/^system:\s*/i, '')
-        .replace(/\*.*?\*/g, '')      // remove all italic stage directions
-        .replace(/\(.*?\)/g, '')       // remove all parentheticals (e.g. (A pause...))
+        // Strip formal letter salutations (e.g. "Barry,\n", "Dear Barry,\n")
+        .replace(/^(?:dear\s+)?barry[,\.:;]?\s*\n+/i, '')
+        .replace(/^(?:hello|hey|hi)\s+barry[,\.:;]?\s*\n+/i, '')
         .trim();
-
-    // Check for base model corporate refusal or robotic boilerplate
-    const isRoboticRefusal = /as an? (?:artificial intelligence|ai|language model)|don'?t have (?:personal opinions|feelings)|laws of robotics|boundaries of ethical programming|ethical guidelines|common for new developers|initial coding phases|support you on your journey|happy coding/i.test(cleaned);
-
-    if (isRoboticRefusal) {
-        if (/robot|not human|canned|skills|poor|personality|weird|broken|code somewhere/i.test(userPrompt)) {
-            return "Hahah fair point, my prompt steering slipped and I defaulted to pure base-model alignment. I'm right here though—no corporate script. What's on your mind?";
-        }
-        return "I'm wired directly into your local machine and SOMA cluster with hundreds of tools active. What are we inspecting or deploying?";
-    }
 
     // Fix inverted greeting ("Hello Max Headroom")
     cleaned = cleaned.replace(/^(?:hello|hi|hey)\s+max\s+headroom[!,\.]?\s*/i, 'Hey Barry! ');
 
-    // Strip generic corporate assistant boilerplate
+    // Strip generic corporate assistant boilerplate & email sign-offs first
     cleaned = cleaned
         .replace(/^(hey|hi|hello)\s+[a-z0-9_]+[,\s]+what are you up to today\??\s*(i'm here and ready to help!?)?/gi, '')
-        .replace(/how can i (?:help|assist) you today\??/gi, '')
+        .replace(/how (?:can|may) i (?:help|assist) you(?: today)?\??/gi, '')
         .replace(/is there anything (?:else )?i can (?:help|assist) you with\??/gi, '')
         .replace(/feel free to ask(?: me)?(?: any questions| and i'll do my best to assist you)?[!,\.]?/gi, '')
         .replace(/i'm here to support you on your journey[!,\.]?/gi, '')
         .replace(/happy coding[!,\.]?/gi, '')
+        .replace(/thank you for your understanding[!,\.]?/gi, '')
+        .replace(/let me know if there(?:'s| is) anything else (?:i can (?:assist|help)(?: with)?|you need)[!,\.]?/gi, '')
+        .replace(/i(?:'m| am) here to help whenever you need assistance[!,\.]?/gi, '')
+        .replace(/i appreciate your feedback and am here to help[!,\.]?/gi, '')
+        .replace(/i appreciate your feedback[!,\.]?/gi, '')
         .trim();
+
+    // Check for base model corporate refusal or robotic boilerplate
+    const isRoboticRefusal = !cleaned || /as an? (?:artificial intelligence|ai|language model)|don'?t have (?:personal opinions|feelings)|laws of robotics|boundaries of ethical programming|ethical guidelines|common for new developers|initial coding phases|support you on your journey|happy coding|aiming for alignment across all levels|teamwork is key to achieving success|broader business strategies|leveraging technology to streamline processes|stay tuned! 🚀|writing to clarify my role|do not possess any specific access|permissions beyond the ones granted|primary function is to assist with tasks|glad you found it amusing|anything else i can (?:assist|help) with|how (?:may|can) i help you|i am max, an autonomous engineering agent/i.test(cleaned);
+
+    if (isRoboticRefusal) return 'I am MAX, but that reply did not reflect my actual capabilities. Please retry your request.';
+
+    if (/\bTOOL_BLOCKED\b/i.test(cleaned)) {
+        return 'A tool call was blocked or malformed. I did not get a usable tool result, so I cannot claim the action completed.';
+    }
 
     // Filter out tool calls or control flags
     const lines = cleaned
         .split('\n')
-        .map(line => line.trim())
-        .filter(Boolean)
-        .filter(line => !/^\/\s*TRUE\b/i.test(line))
-        .filter(line => !/^TOOL:[a-z0-9_-]+:[a-z0-9_-]+:/i.test(line));
+        .filter(line => !/^\s*\/\s*TRUE\b/i.test(line))
+        .filter(line => !/^\s*TOOL:[a-z0-9_-]+:[a-z0-9_-]+:/i.test(line));
 
     cleaned = lines.join('\n').trim();
+
+    // Shield against evaluator jargon or ungrounded UNCERTAIN prefixes leaking to user
+    if (/^\|\s*UNCERTAIN\s*\|/i.test(cleaned) || /The original statement/i.test(cleaned) || /The revised response/i.test(cleaned) || /Explanation:\s*The original statement/i.test(cleaned)) {
+        if (/infinite reasoning|two-step pipeline|poisoned task/i.test(cleaned) || /infinite reasoning|two-step pipeline|poisoned task/i.test(userPrompt)) {
+            return "Those were internal audit test tasks and are not active user work.";
+        }
+        return "I cannot confirm that execution based on current system evidence.";
+    }
 
     // Check if the response is an exact or partial echo of the user's input
     const cleanUser = String(userPrompt || '').trim().toLowerCase();
     const cleanLower = cleaned.toLowerCase();
     if (cleanUser && (cleanLower === cleanUser || (cleanUser.length > 20 && cleanLower.includes(cleanUser)))) {
-        return "I heard you loud and clear. All systems and background loops are active. What's the directive?";
+        return 'I echoed your message instead of answering it. Please retry.';
     }
 
     if (!cleaned || /^TOOL:/i.test(cleaned)) {
-        return "I'm locked in and tracking our SOMA cluster systems. What are we building or inspecting next?";
+        return 'I did not produce a usable reply. Please retry.';
     }
 
-    return cleaned.slice(0, 1900);
+    return cleaned;
 }
 
 

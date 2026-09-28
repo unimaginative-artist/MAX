@@ -46,6 +46,22 @@ describe('ExecutionEngine & Security Contracts', () => {
     });
 
     describe('MAX.execute() execution contract', () => {
+        it('routes a user coding request through receipt-backed execution', async () => {
+            const max = new MAX({ mode: 'test' });
+            max.execute = jest.fn(async () => ({
+                success: true, state: 'completed', summary: 'Changed one file', toolsUsed: ['file.write']
+            }));
+            max.think = jest.fn();
+
+            const response = await max.handleUserRequest('Can you build a small parser?', { source: 'api_chat' });
+
+            expect(max.execute).toHaveBeenCalledWith('Can you build a small parser?', expect.objectContaining({
+                mode: 'modify', source: 'api_chat', tier: 'code'
+            }));
+            expect(max.think).not.toHaveBeenCalled();
+            expect(response.response).toContain('Changed one file');
+        });
+
         it('returns canonical contract for inspection execution', async () => {
             const max = new MAX({ mode: 'chat' });
             let turn = 0;
@@ -60,7 +76,7 @@ describe('ExecutionEngine & Security Contracts', () => {
                     if (turn === 2) {
                         return { text: 'TOOL:observation:record:{"summary":"found execute method","evidence":["tools/ToolRegistry.js:102"]}' };
                     }
-                    return { text: 'Task completed. Found execute method in ToolRegistry.' };
+                    return { text: 'DONE: Found execute method in ToolRegistry.' };
                 })
             };
             max.agentBrain = max.brain;

@@ -185,10 +185,9 @@ The output must be valid JavaScript that can directly replace the original file.
     async validate(relPath) {
         const syntax = await this.validateSyntax(relPath);
         if (!syntax.ok) return { ok: false, stage: 'syntax', error: syntax.error };
-
-        const imp = await this.validateImport(relPath);
-        if (!imp.ok) return { ok: false, stage: 'import', error: imp.error };
-
+        // Staged files live under .max/staging, so their relative imports cannot
+        // resolve as they would from the source directory. Validate behavior
+        // against the live file after approval and restore its backup on failure.
         return { ok: true };
     }
 

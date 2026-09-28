@@ -274,7 +274,8 @@ async function chatMode(max, opts = {}) {
             const stop = tui.startSpinner('thinking');
             let streamStarted = false;
 
-            const res = await max.think(input, {
+            const res = await max.handleUserRequest(input, {
+                source: 'repl_chat',
                 onToken: (token) => {
                     if (!streamStarted) { 
                         stop(); 

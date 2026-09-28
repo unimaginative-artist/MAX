@@ -15,7 +15,7 @@ import path from 'path';
 
 export class SomaBridge {
     constructor(config = {}) {
-        this.baseUrl     = config.url || process.env.SOMA_URL || 'http://localhost:3001';
+        this.baseUrl     = config.url || config.baseUrl || config.somaUrl || process.env.SOMA_URL || 'http://localhost:3001';
         this._ready      = false;
         this._available  = false;
         this._lastCheck  = 0;
@@ -31,7 +31,7 @@ export class SomaBridge {
         this._signalHandlers      = new Map(); // topic → Set<Function>
         this._signalStopped       = false;
         this._signalReconnectTimer = null;
-        this._wsUrl               = this.baseUrl.replace(/^http/, 'ws') + '/ws';
+        this._wsUrl               = (config.wsUrl || this.baseUrl.replace(/^http/, 'ws')) + '/ws';
     }
 
     // ── Lifecycle ─────────────────────────────────────────────────────────
@@ -365,6 +365,80 @@ export class SomaBridge {
         } catch {
             return null;
         }
+    }
+
+    /**
+     * Target-aware SOMA execution status query.
+     * Enforces the invariant: Health/reachability is NEVER proof of task execution.
+     * executionConfirmed is true ONLY when active job/goal record and recent heartbeat/activity prove it.
+     */
+    async queryExecutionStatus({ target = 'SOMA', jobId = null, taskQuery = null } = {}) {
+        const isOnline = await this._probe({ autoStart: false });
+        if (!isOnline) {
+            return {
+                target,
+                jobId,
+                taskQuery,
+                status: 'offline',
+                executionConfirmed: false,
+                evidence: [],
+                lastHeartbeat: null,
+                heartbeatAgeMs: null,
+                currentStep: null,
+                latestToolReceipt: null,
+                reason: 'SOMA is offline and unreachable'
+            };
+        }
+
+        const goalsData = await this.getSomaGoals();
+        const activeGoals = Array.isArray(goalsData) ? goalsData : (goalsData?.goals || []);
+
+        let matching = null;
+        if (jobId) {
+            matching = activeGoals.find(g => g.id === jobId || g.jobId === jobId);
+        } else if (taskQuery && typeof taskQuery === 'string') {
+            const queryNorm = taskQuery.toLowerCase().trim();
+            matching = activeGoals.find(g => {
+                const titleNorm = String(g.title || g.task || '').toLowerCase();
+                const descNorm = String(g.description || '').toLowerCase();
+                return (titleNorm && queryNorm.includes(titleNorm)) || (titleNorm && titleNorm.includes(queryNorm)) || (descNorm && descNorm.includes(queryNorm));
+            });
+        } else if (activeGoals.length > 0) {
+            matching = activeGoals[0];
+        }
+
+        if (matching && matching.status !== 'completed' && matching.status !== 'failed') {
+            const now = Date.now();
+            const lastActive = matching.lastActive || matching.heartbeatAt || matching.updatedAt || matching.startedAt || now;
+            const ageMs = now - lastActive;
+            return {
+                target,
+                jobId: matching.id || matching.jobId || jobId,
+                taskQuery: matching.title || matching.task || matching.description || taskQuery,
+                status: matching.status || 'executing',
+                executionConfirmed: true,
+                evidence: matching.evidence || [`soma_goal:${matching.id || matching.jobId}`],
+                lastHeartbeat: lastActive,
+                heartbeatAgeMs: ageMs,
+                currentStep: matching.currentStep || matching.step || 1,
+                latestToolReceipt: matching.latestToolReceipt || matching.latestTool || null,
+                reason: 'Active execution confirmed via SOMA active goal store'
+            };
+        }
+
+        return {
+            target,
+            jobId,
+            taskQuery,
+            status: 'online',
+            executionConfirmed: false,
+            evidence: ['http_health:200'],
+            lastHeartbeat: null,
+            heartbeatAgeMs: null,
+            currentStep: null,
+            latestToolReceipt: null,
+            reason: 'SOMA is online, but no active execution record was found'
+        };
     }
 
     // ── Tool Proxy ───────────────────────────────────────────────────────

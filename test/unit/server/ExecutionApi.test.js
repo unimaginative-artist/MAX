@@ -102,6 +102,19 @@ describe('Execution API & Durable Lifecycle', () => {
         expect(record.task).toBe('Analyze server latency');
     });
 
+    test('internal verification jobs do not send Discord or notifier messages', async () => {
+        const job = jobStore.createJob({
+            task: 'Read-only internal verification',
+            status: 'completed',
+            environment: 'test',
+            visibility: 'internal'
+        });
+        const delivery = await reporter.reportExecution(job.jobId, 'execution_complete', { summary: 'Verified' });
+
+        expect(delivery.discord).toBe('skipped');
+        expect(delivery.notifier).toBe('skipped');
+    });
+
     test('GET /api/execute/:jobId returns 404 for unknown job', async () => {
         const res = await fetch(`http://127.0.0.1:${port}/api/execute/nonexistent_job_id`, {
             headers: { 'Authorization': `Bearer ${apiKey}` }

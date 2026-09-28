@@ -26,7 +26,7 @@ export class DiscordStandupScheduler {
             } catch {}
         }
 
-        const testsRun = 21;
+        const testsRun = this.max?.testGenerator?.lastRun?.testCount ?? null;
         const repairsCount = this.max?.supervisor?.repairHistory?.length || 0;
 
         return {

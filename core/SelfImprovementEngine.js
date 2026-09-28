@@ -24,9 +24,12 @@ import { exec }         from 'child_process';
 import { promisify }    from 'util';
 import crypto           from 'crypto';
 import fs               from 'fs/promises';
+import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs';
 import path             from 'path';
+import { parseReviewVerdict } from './ReviewVerdict.js';
 
 const execAsync = promisify(exec);
+const PROPOSALS_FILE = path.join(process.cwd(), '.max', 'pending_proposals.json');
 
 // Core files MAX can propose changes to — mapped to plain-language descriptions
 // so the brain knows what each file controls
@@ -53,6 +56,66 @@ export class SelfImprovementEngine extends EventEmitter {
         this._inFlight      = new Set();  // files currently being proposed (prevent duplicates)
         this._lastProposalAt = 0;         // ms timestamp — enforces cooldown between auto-proposals
         this.stats = { proposed: 0, approved: 0, denied: 0, reverted: 0, skillAnalyses: 0, skillsPromoted: 0 };
+        this._loadPersistedProposals();
+    }
+
+    _loadPersistedProposals() {
+        try {
+            if (existsSync(PROPOSALS_FILE)) {
+                const raw = readFileSync(PROPOSALS_FILE, 'utf8');
+                if (raw) {
+                    const list = JSON.parse(raw);
+                    if (Array.isArray(list)) {
+                        for (const prop of list) {
+                            if (prop && prop.id && prop.status === 'pending') {
+                                this._proposals.set(prop.id, prop);
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (err) {
+            console.warn('[SelfImprovement] Failed to load persisted proposals from disk:', err.message);
+        }
+    }
+
+    _savePersistedProposals() {
+        try {
+            const dir = path.dirname(PROPOSALS_FILE);
+            if (!existsSync(dir)) {
+                mkdirSync(dir, { recursive: true });
+            }
+            const data = [...this._proposals.values()].filter(p => p && p.status === 'pending');
+            writeFileSync(PROPOSALS_FILE, JSON.stringify(data, null, 2), 'utf8');
+        } catch (err) {
+            console.warn('[SelfImprovement] Failed to persist proposals to disk:', err.message);
+        }
+    }
+
+    _findProposal(id) {
+        if (!id) return null;
+        this._loadPersistedProposals();
+        const targetId = String(id).trim().toLowerCase();
+
+        if (this._proposals.has(targetId)) return this._proposals.get(targetId);
+
+        for (const [key, prop] of this._proposals.entries()) {
+            if (String(key).toLowerCase() === targetId || String(prop.id).toLowerCase() === targetId) {
+                return prop;
+            }
+        }
+
+        if (targetId.length >= 3) {
+            for (const [key, prop] of this._proposals.entries()) {
+                const kLower = String(key).toLowerCase();
+                const pIdLower = String(prop.id).toLowerCase();
+                if (kLower.startsWith(targetId) || pIdLower.startsWith(targetId)) {
+                    return prop;
+                }
+            }
+        }
+
+        return null;
     }
 
     // ─── Main entry: given a behavioral weakness, propose a code fix ──────
@@ -179,6 +242,7 @@ If the weakness is better fixed via prompt/config (not code), return confidence 
 
         // ── Step 6: Queue proposal for human approval ────────────────────
         const id = crypto.randomBytes(4).toString('hex');
+        const original = await selfEditor.readSource(file);
         const proposal = {
             id,
             file,
@@ -190,11 +254,13 @@ If the weakness is better fixed via prompt/config (not code), return confidence 
             diff:      diffResult.diff,
             changes:   diffResult.changes,
             newCode,
+            originalHash: crypto.createHash('sha256').update(original.code).digest('hex'),
             createdAt: new Date().toISOString(),
             status:    'pending'
         };
 
         this._proposals.set(id, proposal);
+        this._savePersistedProposals();
         this.stats.proposed++;
 
         // Broadcast to dashboard and terminal
@@ -214,6 +280,12 @@ If the weakness is better fixed via prompt/config (not code), return confidence 
         if (autoApprovalEnabled) {
             console.log(`[SelfImprovement] 🤖 Autonomous Mode: Barry is out-of-the-loop. Evaluating proposal ${id} via SOMA / MAX Swarm...`);
             const review = await this.evaluateProposalAutonomously(proposal);
+            if (review.unavailable) {
+                proposal.review = review;
+                this._savePersistedProposals();
+                console.warn(`[SelfImprovement] Proposal ${id} remains pending for human review: ${review.reason}`);
+                return proposal;
+            }
             if (review.approved) {
                 console.log(`[SelfImprovement] 👑 APPROVED by ${review.approver}: "${review.rationale}"`);
                 const applied = await this.approve(id);
@@ -252,9 +324,9 @@ Respond ONLY in JSON format:
                 const res = await this.max.soma.think(somaPrompt, { tier: 'smart', timeout: 8000 });
                 const jsonMatch = res.text.match(/\{[\s\S]*\}/);
                 if (jsonMatch) {
-                    const parsed = JSON.parse(jsonMatch[0]);
+                    const parsed = parseReviewVerdict(jsonMatch[0]);
                     return {
-                        approved: parsed.approved !== false,
+                        approved: parsed.approved === true,
                         approver: 'SOMA Queen (Machine A)',
                         rationale: parsed.rationale || 'SOMA Queen verified code integrity and safety.',
                         reason: parsed.reason || 'SOMA rejected modification.'
@@ -271,6 +343,7 @@ Respond ONLY in JSON format:
             const swarmReview = await this.adversarialReview(proposal);
             if (!swarmReview.approved) {
                 return {
+                    unavailable: swarmReview.unavailable === true,
                     approved: false,
                     approver: swarmReview.approver,
                     reason: swarmReview.reason
@@ -287,38 +360,48 @@ Respond ONLY in JSON format:
 
         // Default: If syntax & import tests already passed, approve under MAX Self-Model
         return {
-            approved: true,
-            approver: 'MAX Self-Model (Automated Validation Gate)',
-            rationale: 'Passed static syntax check, child-process import test, and diff bounds verification.'
+            approved: false,
+            unavailable: true,
+            approver: 'Review unavailable',
+            reason: 'No valid peer review was returned. Static checks alone do not authorize deployment; human approval is required.'
         };
     }
 
     // ─── Approve a proposal — backup, apply, verify ───────────────────────
     async approve(id) {
-        const proposal = this._proposals.get(id);
+        const proposal = this._findProposal(id);
         if (!proposal) return { success: false, error: `No proposal with id "${id}"` };
 
-        console.log(`\n[SelfImprovement] ✅ Approving proposal ${id} — applying ${proposal.file}`);
+        console.log(`\n[SelfImprovement] ✅ Approving proposal ${proposal.id} — applying ${proposal.file}`);
 
         try {
-            // Git checkpoint before applying
-            await this._gitCheckpoint(proposal.file, id);
+            if (proposal.originalHash) {
+                const current = await this.max.selfEditor.readSource(proposal.file);
+                const currentHash = crypto.createHash('sha256').update(current.code).digest('hex');
+                if (currentHash !== proposal.originalHash) {
+                    return { success: false, error: 'The source file changed after this proposal was created. Generate a fresh proposal before applying it.' };
+                }
+            }
+            // Re-stage code in selfEditor if not currently staged (e.g. after a process restart)
+            if (this.max?.selfEditor && proposal.newCode) {
+                const isStaged = this.max.selfEditor._staged && this.max.selfEditor._staged.has(proposal.file);
+                if (!isStaged) {
+                    await this.max.selfEditor.stage(proposal.file, proposal.newCode);
+                }
+            }
 
             // Commit via SelfEditor (backs up original, replaces file)
             const commitResult = await this.max.selfEditor.commit(proposal.file);
 
-            // Post-apply import validation — auto-revert if broken
-            const postCheck = await this.max.selfEditor.validateImport(proposal.file).catch(() => ({ ok: false, error: 'import check failed' }));
-
-            // Note: after commit, the staged file is gone. Re-stage to validate.
-            // Actually validateImport uses the staged path which is deleted after commit.
-            // So we do a quick node --check on the live file instead.
+            // Validate the live file; the staging file has been removed by commit.
             const liveCheck = await this._checkLiveFile(proposal.file);
             if (!liveCheck.ok) {
                 console.error(`[SelfImprovement] ❌ Post-apply check failed — reverting`);
                 await this._revert(proposal.file, commitResult.backup);
                 this.stats.reverted++;
                 proposal.status = 'reverted';
+                this._proposals.delete(proposal.id);
+                this._savePersistedProposals();
                 return { success: false, error: 'Post-apply validation failed — auto-reverted', backup: commitResult.backup };
             }
 
@@ -333,19 +416,24 @@ Respond ONLY in JSON format:
             if (testFile) {
                 console.log(`[SelfImprovement] 🧪 Running unit test post-apply: ${pathMod.relative(process.cwd(), testFile)}...`);
                 try {
-                    await execAsync(`node --experimental-vm-modules node_modules/jest/bin/jest.js "${testFile}"`);
+                    await execAsync(`node --experimental-vm-modules node_modules/jest/bin/jest.js --runInBand --forceExit "${testFile}"`, {
+                        cwd: process.cwd(), timeout: 120_000, windowsHide: true
+                    });
                     console.log(`[SelfImprovement] ✅ Unit test PASSED (GREEN) post-apply!`);
                 } catch (tErr) {
                     console.error(`[SelfImprovement] ❌ Unit test failed post-apply: ${tErr.message} — auto-reverting`);
                     await this._revert(proposal.file, commitResult.backup);
                     this.stats.reverted++;
                     proposal.status = 'reverted';
-                    return { success: false, error: 'Unit test failed post-apply — auto-reverted', backup: commitResult.backup };
+                    this._proposals.delete(proposal.id);
+                    this._savePersistedProposals();
+                    return { success: false, error: `Unit test failed post-apply — auto-reverted: ${String(tErr.stderr || tErr.message).slice(-1200)}`, backup: commitResult.backup };
                 }
             }
 
             proposal.status = 'approved';
-            this._proposals.delete(id);
+            this._proposals.delete(proposal.id);
+            this._savePersistedProposals();
             this.stats.approved++;
 
             // Store in KB
@@ -355,7 +443,7 @@ Respond ONLY in JSON format:
             ).catch(() => {});
 
             console.log(`[SelfImprovement] 🚀 Applied successfully: ${proposal.file}`);
-            this.emit('approved', { id, file: proposal.file });
+            this.emit('approved', { id: proposal.id, file: proposal.file });
             return { success: true, file: proposal.file, backup: commitResult.backup };
 
         } catch (err) {
@@ -367,21 +455,23 @@ Respond ONLY in JSON format:
 
     // ─── Deny a proposal — discard staged changes ─────────────────────────
     async deny(id) {
-        const proposal = this._proposals.get(id);
+        const proposal = this._findProposal(id);
         if (!proposal) return { success: false, error: `No proposal with id "${id}"` };
 
         await this.max.selfEditor.rollback(proposal.file).catch(() => {});
         proposal.status = 'denied';
-        this._proposals.delete(id);
+        this._proposals.delete(proposal.id);
+        this._savePersistedProposals();
         this.stats.denied++;
 
-        console.log(`[SelfImprovement] ❌ Proposal ${id} denied — ${proposal.file} unchanged`);
-        this.emit('denied', { id, file: proposal.file });
+        console.log(`[SelfImprovement] ❌ Proposal ${proposal.id} denied — ${proposal.file} unchanged`);
+        this.emit('denied', { id: proposal.id, file: proposal.file });
         return { success: true, file: proposal.file };
     }
 
     // ─── List pending proposals ───────────────────────────────────────────
     list() {
+        this._loadPersistedProposals();
         return [...this._proposals.values()].map(p => ({
             id:          p.id,
             file:        p.file,
@@ -441,19 +531,6 @@ Respond ONLY in JSON format:
     }
 
     // ─── Internal helpers ─────────────────────────────────────────────────
-
-    async _gitCheckpoint(file, proposalId) {
-        try {
-            await execAsync(`git add "${file}"`, { cwd: process.cwd(), windowsHide: true });
-            await execAsync(
-                `git commit -m "checkpoint: before self-improvement ${proposalId} (${file})" --allow-empty`,
-                { cwd: process.cwd(), windowsHide: true }
-            );
-            console.log(`[SelfImprovement] 📸 Git checkpoint created`);
-        } catch {
-            console.warn(`[SelfImprovement] Git checkpoint failed — continuing anyway`);
-        }
-    }
 
     async _checkLiveFile(file) {
         const { exec } = await import('child_process');
@@ -556,12 +633,15 @@ Respond ONLY in JSON format:
                         }
                     ]
                 };
+                for (const subtask of task.subtasks) {
+                    subtask.prompt += '\nRespond ONLY with JSON: {"approved":true,"riskSeverity":0.1,"rationale":"explain","reason":"if rejected"}';
+                }
                 const result = await this.max.swarm.run(task);
-                const securityResult = result?.results?.find(r => r.id === 'SecurityAuditor');
-                const risk = securityResult?.discoveries?.riskSeverity || 0;
-                if (risk > 0.7) {
-                    const reason = securityResult?.discoveries?.reason || 'Swarm Security Auditor flagged high risk';
-                    return { approved: false, approver: 'Swarm Security Auditor', reason, risk };
+                for (const subtask of task.subtasks) {
+                    const reviewer = result?.results?.find(r => r.id === subtask.id);
+                    if (!reviewer || reviewer.error) throw new Error(`Missing/failed review: ${subtask.id}`);
+                    const verdict = parseReviewVerdict(reviewer.result, true);
+                    if (!verdict.approved) return { approved: false, approver: subtask.id, reason: verdict.reason || verdict.rationale, risk: verdict.riskSeverity };
                 }
                 return { approved: true, approver: 'Adversarial Swarm (Architect + Security + UserProxy)', rationale: 'Passed 3-agent swarm consensus.' };
             } catch (swarmErr) {
@@ -594,18 +674,18 @@ Respond ONLY with valid JSON:
                 const res = await this.max.brain.think(prompt, { tier: 'code', temperature: 0.1, maxTokens: 400 });
                 const match = res.text.match(/\{[\s\S]*\}/);
                 if (match) {
-                    const parsed = JSON.parse(match[0]);
+                    const parsed = parseReviewVerdict(match[0], true);
                     if (parsed.riskSeverity > 0.7 || parsed.approved === false) {
                         return {
                             approved: false,
-                            approver: 'Tri-Perspective Review Board',
+                            approver: 'Single-model multi-perspective review',
                             reason: parsed.reason || 'High risk severity score',
                             risk: parsed.riskSeverity
                         };
                     }
                     return {
                         approved: true,
-                        approver: 'Tri-Perspective Review Board',
+                        approver: 'Single-model multi-perspective review',
                         rationale: parsed.rationale || 'Code passed multi-perspective review',
                         risk: parsed.riskSeverity || 0.1
                     };
@@ -615,7 +695,7 @@ Respond ONLY with valid JSON:
             }
         }
 
-        return { approved: true, approver: 'Automated Validation Gate', rationale: 'Static & structural validation passed' };
+        return { approved: false, unavailable: true, approver: 'Review unavailable', reason: 'No valid review verdict. Leave the proposal pending for human approval.' };
     }
 
     // ─── Skill Evolution & Winning Path Mining ───────────────────────────

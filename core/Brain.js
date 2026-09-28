@@ -189,13 +189,6 @@ export class Brain {
     async think(prompt, { systemPrompt = '', temperature = 0.7, maxTokens = 2048, tier = 'fast', onToken = null, messages = null, signal = null } = {}) {
         if (!this._ready) throw new Error('Brain not initialized — call initialize() first');
 
-        // Automatic Local-First Tier & Scratchpad Thinking Enhancement
-        const isCodingTask = /\b(function|class|export|import|const|let|async|await|bug|refactor|test|code|fix)\b/i.test(prompt);
-        if (isCodingTask && !systemPrompt.includes('<thinking>')) {
-            systemPrompt = (systemPrompt ? systemPrompt + '\n\n' : '') +
-                `CRITICAL REASONING PROTOCOL: Before writing code or tool calls, formulate your step-by-step logic and null/type invariants inside <thinking> ... </thinking>. Then provide clean, verifiable, production-ready code.`;
-        }
-
         // Hard token budget guard — prevents context overflow errors.
         // Rough estimate: 1 token ≈ 4 chars. Reserve maxTokens for completion.
         // If we're over budget, truncate prompt from the FRONT (drop oldest turns).
@@ -286,8 +279,12 @@ export class Brain {
             console.warn(`[Brain] 💰 Local model unavailable and ${reason}.`);
             return { text: `[Local model unavailable; ${reason}]`, metadata: { model: 'cloud_blocked', tokens: 0, latency: 0, backend: 'none' } };
         }
-        // Ollama down/disabled — fall back to DeepSeek with a cost-capped token limit
-        return this._runSmart(prompt, systemPrompt, temperature, Math.min(maxTokens, 1024), onToken, messages, signal);
+        // Ollama down/disabled — call cloud directly so a failed smart tier
+        // cannot recurse back into fast forever.
+        if (!this._validKey(this._smart.deepseekKey)) {
+            throw new Error('Fast model unavailable and no DeepSeek key is configured');
+        }
+        return this._deepseek(prompt, systemPrompt, temperature, Math.min(maxTokens, 1024), this._smart.deepseekModel, onToken, messages, this.smartTimeout, signal);
     }
 
     // ─── Code tier — deepseek-reasoner, SOMA QuadBrain, or local code model ──

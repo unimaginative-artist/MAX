@@ -15,6 +15,8 @@ import { DiscordUIFactory }        from '../core/DiscordUIFactory.js';
 import { DiscordCodeEvaluator }    from '../core/DiscordCodeEvaluator.js';
 import { DiscordDPOHarvester }     from '../core/DiscordDPOHarvester.js';
 import { DiscordStandupScheduler } from '../core/DiscordStandupScheduler.js';
+import { discordMessagePayload } from '../core/DiscordMessagePayload.js';
+import { DiscordApprovalBridge } from '../core/DiscordApprovalBridge.js';
 
 const _dpoHarvester = new DiscordDPOHarvester();
 const CREDS_FILE = path.join(process.cwd(), '.max', 'integrations.json');
@@ -49,6 +51,7 @@ let _lastConnectedAt = null;
 let _reconnectAttempts = 0;
 let _maxInstance = null;
 let _selfImprovementWired = false;
+let _approvalBridge = null;
 
 // Channels where MAX auto-reads and replies { channelId -> { guildName, channelName } }
 const _monitored = new Map();
@@ -69,7 +72,6 @@ export function isAuthorizedDiscordOperator(userId, creds = loadCreds()) {
             .map(id => String(id).trim())
             .filter(id => /^\d{17,20}$/.test(id))
     );
-    if (allowed.size === 0) return true;
     return allowed.has(String(userId || ''));
 }
 
@@ -91,7 +93,7 @@ export function canProcessDiscordMessage({ authorId, guildId, channelId, mention
             .map(id => String(id).trim())
             .filter(id => /^\d{17,20}$/.test(id))
     );
-    return allowed.size === 0 || isOwner || allowed.has(String(authorId || ''));
+    return isOwner || allowed.has(String(authorId || ''));
 }
 
 // Discord's MessageContent is a PRIVILEGED intent — it must be toggled ON per-bot
@@ -159,14 +161,28 @@ async function connectClient(token) {
                 if (!interaction.isButton()) return;
                 const [action, targetId] = interaction.customId.split(':');
                 try {
-                    if (action === 'btn_refresh_status') {
-                        const embed = DiscordUIFactory.createStatusEmbed(null);
+                    if (action === 'maxapprove') {
+                        const decision = interaction.customId.split(':')[2];
+                        const result = _approvalBridge?.resolve(targetId, decision, interaction.user?.id);
+                        if (result?.success) {
+                            await interaction.update({ content: `${decision === 'allow' ? 'Approved' : 'Denied'} ${result.tool}.${result.action} for \`${result.jobId}\`.`, components: [] });
+                        } else {
+                            await interaction.reply({ content: result?.error || 'Approval handler is unavailable.', ephemeral: true });
+                        }
+                    } else if (action === 'btn_refresh_status') {
+                        const embed = DiscordUIFactory.createStatusEmbed(_maxInstance);
                         const row = DiscordUIFactory.createProposalActionRow(targetId);
                         await interaction.update({ embeds: [embed], components: [row] });
+                    } else if (!isAuthorizedDiscordOperator(interaction.user?.id)) {
+                        await interaction.reply({ content: 'Only a configured MAX operator can use this control.', ephemeral: true });
                     } else if (action === 'btn_deploy_soma') {
-                        await interaction.reply({ content: '🚀 SOMA deployment signal emitted over LAN bridge!', ephemeral: true });
+                        await interaction.reply({ content: 'SOMA deployment is not wired to this button yet.', ephemeral: true });
                     } else if (action === 'btn_run_tests') {
-                        await interaction.reply({ content: '🧪 Executing local regression test suite...', ephemeral: true });
+                        await interaction.deferReply({ ephemeral: true });
+                        const result = await _maxInstance?.tools?.execute?.('shell', 'run', { command: 'npm run test:unit', timeoutMs: 120000 });
+                        await interaction.editReply({ content: result?.success
+                            ? `✅ Unit tests finished. ${String(result.stdout || '').slice(-1500)}`
+                            : `❌ Unit tests failed: ${String(result?.stderr || result?.error || 'MAX shell is unavailable').slice(-1500)}` });
                     } else if (action === 'btn_approve_proposal') {
                         await interaction.deferReply({ ephemeral: false });
                         if (!_maxInstance?.selfImprovement) {
@@ -237,11 +253,12 @@ async function connectClient(token) {
                 }
 
                 // 1. Status Command Handler (/status or @Max status)
-                if (/\b(\/status|status|cluster status)\b/i.test(msg.content.trim())) {
+                const commandContent = msg.content.replace(/<@!?\d+>/g, '').trim();
+                const isOperator = isAuthorizedDiscordOperator(msg.author.id);
+                if (/^\/?(?:cluster\s+)?status\s*[?!.]*$/i.test(commandContent)) {
                     try {
-                        const embed = DiscordUIFactory.createStatusEmbed(null);
-                        const row = DiscordUIFactory.createProposalActionRow('live');
-                        await msg.reply({ embeds: [embed], components: [row] });
+                        const embed = DiscordUIFactory.createStatusEmbed(_maxInstance);
+                        await msg.reply({ embeds: [embed] });
                         return;
                     } catch (err) {
                         console.warn('[Discord] Status embed error:', err.message);
@@ -249,9 +266,9 @@ async function connectClient(token) {
                 }
 
                 // 2. Standup Command Handler (/standup or @Max standup)
-                if (/\b(\/standup|standup|morning standup)\b/i.test(msg.content.trim())) {
+                if (/^\/?(?:morning\s+)?standup\s*[?!.]*$/i.test(commandContent)) {
                     try {
-                        const standupScheduler = new DiscordStandupScheduler(null);
+                        const standupScheduler = new DiscordStandupScheduler(_maxInstance);
                         const embed = standupScheduler.buildStandupEmbed();
                         await msg.reply({ embeds: [embed] });
                         return;
@@ -261,7 +278,7 @@ async function connectClient(token) {
                 }
 
                 // 2. Sandboxed Code Evaluation Handler (@Max run <code> or @Max eval <code>)
-                if (/\b(run|eval|execute)\b/i.test(msg.content) && /```/i.test(msg.content)) {
+                if (isOperator && /^(?:run|eval|execute)\b/i.test(commandContent) && /```/i.test(commandContent)) {
                     const code = DiscordCodeEvaluator.extractCode(msg.content);
                     if (code) {
                         msg.channel?.sendTyping?.().catch(() => {});
@@ -272,14 +289,14 @@ async function connectClient(token) {
                             evalRes.stdout ? `\n**Console Output:**\n\`\`\`\n${evalRes.stdout}\n\`\`\`` : '',
                             evalRes.success ? `**Result:** \`${evalRes.result}\`` : `**Error:** \`${evalRes.error}\``
                         ].filter(Boolean).join('\n');
-                        await msg.reply(reply);
+                        await msg.reply(discordMessagePayload(reply));
                         return;
                     }
                 }
 
                 // 3. Self-Improvement Command Handlers (DeepSeek Flash Powered)
                 // 3a. List Proposals
-                if (/^(?:\/|@Max\s+)?proposals\b/i.test(msg.content.trim())) {
+                if (isOperator && /^(?:\/|@Max\s+)?proposals\b/i.test(commandContent)) {
                     if (!_maxInstance?.selfImprovement) {
                         await msg.reply('❌ Self-improvement engine is not initialized.');
                         return;
@@ -295,7 +312,7 @@ async function connectClient(token) {
                 }
 
                 // 3b. Approve Proposal
-                const approveMatch = msg.content.trim().match(/^(?:\/|@Max\s+)?approve\s+([a-f0-9]+)/i);
+                const approveMatch = isOperator && commandContent.match(/^(?:\/|@Max\s+)?approve\s+([a-f0-9]+)/i);
                 if (approveMatch) {
                     if (!_maxInstance?.selfImprovement) {
                         await msg.reply('❌ Self-improvement engine is not initialized.');
@@ -313,7 +330,7 @@ async function connectClient(token) {
                 }
 
                 // 3c. Deny Proposal
-                const denyMatch = msg.content.trim().match(/^(?:\/|@Max\s+)?deny\s+([a-f0-9]+)/i);
+                const denyMatch = isOperator && commandContent.match(/^(?:\/|@Max\s+)?deny\s+([a-f0-9]+)/i);
                 if (denyMatch) {
                     if (!_maxInstance?.selfImprovement) {
                         await msg.reply('❌ Self-improvement engine is not initialized.');
@@ -330,7 +347,7 @@ async function connectClient(token) {
                 }
 
                 // 3d. Direct Surgical Self-Modification (@Max self-mod <file> <instruction>)
-                const selfModMatch = msg.content.trim().match(/^(?:\/|@Max\s+)?(?:self-mod|mod)\s+([^\s]+)\s+([\s\S]+)/i);
+                const selfModMatch = isOperator && commandContent.match(/^(?:\/|@Max\s+)?(?:self-mod|mod)\s+([^\s]+)\s+([\s\S]+)/i);
                 if (selfModMatch) {
                     if (!_maxInstance?.selfImprovement) {
                         await msg.reply('❌ Self-improvement engine is not initialized.');
@@ -362,7 +379,7 @@ async function connectClient(token) {
                 }
 
                 // 3e. Architectural Improvement Proposal (@Max improve <weakness>)
-                const improveMatch = msg.content.trim().match(/^(?:\/|@Max\s+)?(?:improve|self-improve)\s+([\s\S]+)/i);
+                const improveMatch = isOperator && commandContent.match(/^(?:\/|@Max\s+)?(?:improve|self-improve)\s+([\s\S]+)/i);
                 if (improveMatch) {
                     if (!_maxInstance?.selfImprovement) {
                         await msg.reply('❌ Self-improvement engine is not initialized.');
@@ -419,7 +436,7 @@ async function connectClient(token) {
                         console.log(`[Discord] 🧠 Generating reply for ${msg.author.username}...`);
                         const reply = await DiscordTool.onRespond(payload);
                         if (reply) {
-                            await msg.reply(reply);
+                            await msg.reply(discordMessagePayload(reply));
                             console.log(`[Discord] 📤 Sent reply to ${msg.author.username} (${reply.length} chars)`);
                         } else {
                             console.log(`[Discord] ⚠️ onRespond returned empty reply for ${msg.author.username}`);
@@ -453,7 +470,7 @@ async function connectClient(token) {
             scheduleReconnect(5_000);
         });
 
-        _client.once('error', (err) => {
+        _client.on('error', (err) => {
             _connected = false;
             _lastError = err.message;
             if (!settled) fail(err);
@@ -549,7 +566,7 @@ Actions:
             if (!message) return { success: false, error: 'message required' };
             try {
                 const ch = await resolveChannel(channelId, channelName);
-                const sent = await ch.send(message);
+                const sent = await ch.send(discordMessagePayload(message));
                 return { success: true, messageId: sent.id, channel: ch.name };
             } catch (err) {
                 return { success: false, error: err.message };
@@ -563,7 +580,7 @@ Actions:
             try {
                 const ch  = await resolveChannel(channelId, channelName);
                 const msg = await ch.messages.fetch(messageId);
-                const sent = await msg.reply(message);
+                const sent = await msg.reply(discordMessagePayload(message));
                 return { success: true, messageId: sent.id, channel: ch.name };
             } catch (err) {
                 return { success: false, error: err.message };
@@ -772,6 +789,13 @@ export async function autoConnectDiscord(max) {
     try {
         await connectClient(creds.discord.token);
         if (max?.notifier) max.notifier.setDiscordTool(DiscordTool);
+        if (max?.agentLoop && _approvalBridge?.max !== max) {
+            _approvalBridge?.dispose();
+            _approvalBridge = new DiscordApprovalBridge(max, async (channelId, message) => {
+                const channel = await resolveChannel(channelId);
+                return channel.send(message);
+            }, isAuthorizedDiscordOperator);
+        }
 
         // Wire autonomous self-improvement proposals to Discord broadcast
         if (max?.selfImprovement && !_selfImprovementWired) {

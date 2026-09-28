@@ -12,6 +12,7 @@
 
 import fs   from 'fs/promises';
 import path from 'path';
+import { codingVerification, commandSucceeded } from '../CodingVerification.js';
 
 // Where SOMA lives — override with SOMA_ROOT env var if you move it
 const SOMA_ROOT = process.env.SOMA_ROOT
@@ -124,7 +125,7 @@ export class BuildLoop {
         }
 
         // ── Phase 7: Promotion Gate (Workshop-to-Production Pipeline) ────────
-        if (verified && max.soma?.available && execResult.modifiedFiles?.length > 0) {
+        if (verified && goal.promoteToSoma === true && max.soma?.available && execResult.modifiedFiles?.length > 0) {
             const somaFiles = execResult.modifiedFiles.filter(f => f.toLowerCase().includes('soma'));
             for (const sf of somaFiles) {
                 try {
@@ -146,7 +147,8 @@ export class BuildLoop {
             }
         }
 
-        return { goal: goal.title, success: verified, summary: execResult.summary };
+        return { goal: goal.title, success: verified, summary: execResult.summary, toolResults: execResult.toolResults || [],
+            verification: { ...(execResult.testVerification || {}), passed: verified } };
     }
 
     // ── Phase 1: Research — grep + read relevant files ────────────────────
@@ -268,7 +270,11 @@ export class BuildLoop {
         console.log(`  [BuildLoop] 🤖 Executing via agentic think loop...`);
         const isEco = process.env.MAX_ECO_MODE === 'true' || process.env.MAX_CLUSTER_ROLE === 'worker';
         const maxTokens = isEco ? 2048 : 4096;
-        const result = await max.executeAgenticThink(prompt, { temperature: 0.15, maxTokens, tier: 'code', goal });
+        const result = await max.executeAgenticThink(prompt, {
+            temperature: 0.15, maxTokens, tier: 'code', goal, jobId: goal.jobId,
+            source: goal.source, channelId: goal.channelId, messageId: goal.messageId,
+            approvalTimeoutMs: goal.source === 'discord' ? 300_000 : 30_000
+        });
 
         // Extract which files were modified from tool calls
         const toolCallsMade = Array.isArray(result.toolCallsMade) ? result.toolCallsMade : [];
@@ -288,7 +294,8 @@ export class BuildLoop {
             }
         }
 
-        return { summary: result.text || result.response || '', modifiedFiles };
+        return { success: result.success === true, state: result.state, summary: result.text || result.response || '', modifiedFiles,
+            toolResults: result.toolResults || [], evidence: result.evidence || [] };
     }
 
     // ── Test-driven iteration — detect test cmd, run, fix failures, repeat ─
@@ -312,12 +319,12 @@ export class BuildLoop {
         for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
             console.log(`  [BuildLoop] 🧪 Test run ${attempt}/${MAX_RETRIES}: ${testCmd}`);
             const testRun = await this._runChecked(testCmd, max).catch(() => null);
-            if (!testRun) return lastExec;
+            if (!testRun) return { ...lastExec, success: false, testVerification: { passed: false, command: testCmd, error: 'Test runner returned no result' } };
 
-            const passed = testRun.success || testRun.code === 0;
+            const passed = commandSucceeded(testRun);
             if (passed) {
                 console.log(`  [BuildLoop] ✅ Tests passed on attempt ${attempt}`);
-                return lastExec;
+                return { ...lastExec, testVerification: { passed: true, command: testCmd, exitCode: testRun.code ?? testRun.exitCode } };
             }
 
             const failures = (testRun.stdout + '\n' + testRun.stderr).slice(0, 2000);
@@ -335,7 +342,7 @@ export class BuildLoop {
         }
 
         console.log(`  [BuildLoop] ⚠️  Tests still failing after ${MAX_RETRIES} attempts`);
-        return lastExec;
+        return { ...lastExec, success: false, testVerification: { passed: false, command: testCmd, error: 'Tests still failing after bounded retries' } };
     }
 
     async _detectTestCommand(goal, execResult, max) {
@@ -362,6 +369,9 @@ export class BuildLoop {
 
     // ── Phase 6: Verify — check git diff + optional verifyCommand ─────────
     async _verify(goal, execResult, max) {
+        if (execResult.success !== true || execResult.testVerification?.passed === false) return false;
+        if (!codingVerification(execResult.toolResults || []).passed) return false;
+        if (!execResult.toolResults?.some(r => r.success === true)) return false;
         // Nothing modified → fail fast (unless summary says it was already correct)
         if (execResult.modifiedFiles?.length === 0) {
             const alreadyDone = /already|no change|nothing to|up.to.date/i.test(execResult.summary || '');
@@ -371,28 +381,12 @@ export class BuildLoop {
         // If goal has an explicit shell verify command, run it
         if (goal.verifyCommand) {
             const r = await this._runChecked(goal.verifyCommand, max);
-            if (r !== null) return r.success;
+            return commandSucceeded(r);
         }
 
-        // Git diff & status — real evidence of what actually changed
-        let diffEvidence = '';
-        try {
-            const r = await max.tools.execute('shell', 'run', { command: 'git diff --stat HEAD', timeoutMs: 10_000 });
-            if (r?.stdout) diffEvidence = r.stdout.slice(0, 400);
-            const status = await max.tools.execute('shell', 'run', { command: 'git status --short', timeoutMs: 5000 });
-            if (status?.stdout) diffEvidence = (diffEvidence ? diffEvidence + '\n' : '') + status.stdout.slice(0, 300);
-        } catch { /* non-fatal */ }
-
-        const brain = max.agentBrain || max.brain;
-        const result = await brain.think(
-            `Did this action successfully complete the goal?\n\n` +
-            `GOAL: ${goal.title}\n` +
-            `ACTION TAKEN: ${(execResult.summary || '').slice(0, 600)}\n` +
-            (diffEvidence ? `GIT DIFF:\n${diffEvidence}\n` : '') +
-            `\nReply with only YES or NO.`,
-            { temperature: 0.0, maxTokens: 10, tier: 'fast' }
-        );
-        return result.text.trim().toUpperCase().startsWith('Y');
+        // Completion is grounded in receipts, never a model's YES vote or
+        // unrelated pre-existing dirty files in git status.
+        return true;
     }
 
     // Shell policy is enforced centrally by MAX's ToolRegistry wrapper.

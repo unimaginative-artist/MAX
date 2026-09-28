@@ -109,6 +109,17 @@ export class ExecutionReporter {
             return deliveryResult;
         }
 
+        // Internal verification runs should remain observable through the
+        // job store and UI without posting test traffic into Discord.
+        if (job.environment === 'test' || job.visibility === 'internal'
+            || ['api_chat', 'repl_chat', 'discord'].includes(job.source)) {
+            this.jobStore.updateJob(jobId, {
+                reporting: { websocket: deliveryResult.websocket, sse: deliveryResult.sse,
+                    notifier: 'skipped', discord: 'skipped' }
+            });
+            return deliveryResult;
+        }
+
         const isSuccess = event === 'execution_complete';
         const summaryText = job.summary || details.summary || (isSuccess ? 'Task completed successfully' : 'Task failed');
         const formattedMessage = this._formatReportMessage(job, isSuccess, summaryText);

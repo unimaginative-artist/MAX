@@ -1,6 +1,13 @@
 import { AutonomyPolicy } from '../../../core/AutonomyPolicy.js';
 
 describe('AutonomyPolicy', () => {
+    test('inspection mode permits reads but cannot mutate repository files', () => {
+        const policy = new AutonomyPolicy({ level: 'self_edit' });
+        expect(policy.can('file', 'read', {}, { mode: 'inspect' }).allowed).toBe(true);
+        expect(policy.can('file', 'write', { filePath: 'scratch/example.js' }, { mode: 'inspect' }).allowed).toBe(false);
+        expect(policy.can('git', 'push', {}, { mode: 'inspect' }).allowed).toBe(false);
+        expect(policy.can('self_evolution', 'commit', {}, { mode: 'inspect' }).allowed).toBe(false);
+    });
     describe('read actions', () => {
         it('allows file.read at every level except off', () => {
             for (const level of ['observe', 'suggest', 'act', 'self_edit']) {

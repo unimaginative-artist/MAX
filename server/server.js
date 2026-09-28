@@ -242,8 +242,9 @@ export async function createServer(max, portOrOptions = 3100) {
                     }
 
                     // ── Full smart-tier response ──────────────────────────────────────
-                    max.think(message, {
+                    (max.handleUserRequest || max.think).call(max, message, {
                         tier,
+                        source: 'api_chat',
                         onToken: sendToken
                     }).then(result => {
                         ws.send(JSON.stringify({ type: 'done', requestId: msg.requestId, ...result }));
@@ -1257,10 +1258,11 @@ Reply ONLY with JSON: {"verdict":"approve"|"deny"|"escalate","confidence":0.0-1.
         const sendAll = (obj) => { send(obj); broadcast(obj); };
 
         try {
-            const result = await max.think(message, {
+            const result = await (max.handleUserRequest || max.think).call(max, message, {
                 temperature,
                 maxTokens,
                 tier: tier || undefined,
+                source: 'api_chat',
                 onToken: (token) => sendAll({ type: 'token', text: token })
             });
 
@@ -1297,7 +1299,13 @@ Reply ONLY with JSON: {"verdict":"approve"|"deny"|"escalate","confidence":0.0-1.
 
         const idempotencyKey = req.headers['idempotency-key'] || req.body?.idempotencyKey;
         const cleanTask = task.trim();
-        const requestPayload = JSON.stringify({ task: cleanTask, mode });
+        const executionScope = {
+            environment: options.environment || 'production',
+            visibility: options.visibility || (options.environment === 'test' ? 'internal' : 'user'),
+            source: options.source || 'api',
+            owner: options.owner || 'MAX'
+        };
+        const requestPayload = JSON.stringify({ task: cleanTask, mode, ...executionScope });
         const payloadHash = createHash('sha256').update(requestPayload).digest('hex');
 
         let jobRecord;
@@ -1308,7 +1316,8 @@ Reply ONLY with JSON: {"verdict":"approve"|"deny"|"escalate","confidence":0.0-1.
                 jobId: `job_${Date.now()}_${randomBytes(4).toString('hex')}`,
                 task: cleanTask,
                 status: 'queued',
-                mode
+                mode,
+                ...executionScope
             });
 
             if (idempotencyResult.isConflict) {
@@ -1337,7 +1346,8 @@ Reply ONLY with JSON: {"verdict":"approve"|"deny"|"escalate","confidence":0.0-1.
                 jobId: fallbackJobId,
                 task: cleanTask,
                 status: 'queued',
-                mode
+                mode,
+                ...executionScope
             }) : { jobId: fallbackJobId, status: 'queued' };
         }
 

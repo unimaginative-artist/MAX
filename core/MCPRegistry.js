@@ -48,6 +48,10 @@ export class MCPRegistry {
         const client = new MCPClient(cfg);
         this._clients.set(cfg.name, client);
 
+        client.on('error', (err) => {
+            console.warn(`[MCPRegistry] ⚠️ MCP "${cfg.name}" error:`, err?.message || err);
+        });
+
         try {
             const tools = await client.connect();
             this._registerTools(client, tools);
