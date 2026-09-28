@@ -178,6 +178,24 @@ describe('CuriosityEngine', () => {
         expect(engine.lastOutreachTime).toBeGreaterThan(0);
     });
 
+    test('evaluateOutreach() discards corporate consultant platitudes ("customer satisfaction", "improve opera")', async () => {
+        const vector = { topic: 'Corporate Strategy', targetType: 'web' };
+        const synthesis = 'Discovered critical need to improve operational efficiency and customer satisfaction.';
+
+        const delivered = await engine.evaluateOutreach(mockMax, vector, synthesis);
+        expect(delivered).toBe(false);
+        expect(mockMax.notifier.notify).not.toHaveBeenCalled();
+    });
+
+    test('evaluateOutreach() rejects spontaneous outreach for relational vectors', async () => {
+        const vector = { topic: "Barry's current objectives", targetType: 'relational' };
+        const synthesis = 'Discovered critical insight on system collaboration.';
+
+        const delivered = await engine.evaluateOutreach(mockMax, vector, synthesis);
+        expect(delivered).toBe(false);
+        expect(mockMax.notifier.notify).not.toHaveBeenCalled();
+    });
+
     test('signalsGoal() correctly identifies action-worthy discoveries', () => {
         expect(engine.signalsGoal('We found a critical vulnerability that should be fixed immediately.')).toBe(true);
         expect(engine.signalsGoal('The system is completely normal and no action is required.')).toBe(false);

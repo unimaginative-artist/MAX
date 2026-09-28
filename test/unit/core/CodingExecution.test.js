@@ -85,7 +85,7 @@ describe('coding execution lifecycle', () => {
             getPendingApproval: () => null
         };
         const result = await max.execute('Push', { maxIterations: 2 });
-        expect(max.agentLoop.needsApproval).toHaveBeenCalledWith('git', 'push');
+        expect(max.agentLoop.needsApproval).toHaveBeenCalledWith('git', 'push', {});
         expect(result.success).toBe(false);
         expect(push).not.toHaveBeenCalled();
     });

@@ -58,6 +58,12 @@ const BLOCKED_PATTERNS = [
 // Script extensions that must exist on disk before we allow execution
 const SCRIPT_EXTENSIONS = /\.(py|js|mjs|cjs|ts|ps1|sh|bat|cmd)$/i;
 
+// Shell spelling must not bypass the approval required by the corresponding
+// git/file tools. This is a conservative gate, not a shell sandbox.
+export function requiresOperatorApproval(command = '') {
+    return /\bgit\b[\s\S]*\b(?:commit|push|reset|clean|restore|checkout|switch|pull)\b|\b(?:Remove-Item|del|erase|rmdir|rm)\b/i.test(String(command));
+}
+
 export class CommandPolicyEngine {
     /**
      * Validate a shell command against MAX's security policy.

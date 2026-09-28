@@ -140,19 +140,21 @@ export class CuriosityEngine {
             };
         }
 
-        // Priority C: Relational curiosity (checking on Barry / partnership alignment)
+        // Priority C: Engineering progress exploration (grounded in recent git commits)
         const sinceOutreach = Date.now() - this.lastOutreachTime;
         const currentHour = new Date().getHours();
         const isQuietHours = currentHour >= this.config.quietHoursStart || currentHour < this.config.quietHoursEnd;
         if (!isQuietHours && orientation.tension >= this.config.minOutreachTension && sinceOutreach > this.outreachCooldownMs) {
-            return {
-                topic: "Barry's current objectives and system collaboration",
-                prompt: "Ponder what Barry has been building lately and how MAX can proactively provide value or check in on his progress.",
-                targetType: 'relational',
-                targetQuery: 'Barry',
-                priority: 0.6,
-                createdAt: Date.now()
-            };
+            if (orientation.recentCommits && orientation.recentCommits.length > 0) {
+                return {
+                    topic: "Recent repository commits and engineering progress",
+                    prompt: "Inspect recent git commits to understand recent engineering accomplishments and identify any architectural follow-ups.",
+                    targetType: 'git',
+                    targetQuery: 'recent_commits',
+                    priority: 0.6,
+                    createdAt: Date.now()
+                };
+            }
         }
 
         // Priority D: Codebase & Git Environment inspection
@@ -298,7 +300,7 @@ ${investigation.observationText.slice(0, 2000)}
 Conduct a 3-layer recursive 'Why?' causal breakdown:
 1. [Observation]: What is the concrete technical or behavioral reality observed?
 2. [Root Cause - Why 1]: Why is it built, structured, or behaving this way at the causal layer?
-3. [Purpose & Alignment - Why 2 & 3]: Why does this matter to Barry and our broader mission? Why is this significant?
+3. [Engineering Impact - Why 2 & 3]: Why does this matter for software architecture, system reliability, or hardware control?
 4. [Synthesis]: In 2-3 sentences, what is the definitive truth or lesson learned?`;
 
         try {
@@ -367,11 +369,22 @@ Conduct a 3-layer recursive 'Why?' causal breakdown:
         }
 
         const driveStatus = max?.drive?.getStatus?.() || { tension: 0 };
-        const isRelational = vector.targetType === 'relational';
         const isHighTension = driveStatus.tension >= this.config.minOutreachTension;
         const isActionWorthy = this.signalsGoal(synthesis);
 
-        if (!isRelational && !isHighTension && !isActionWorthy) {
+        // Never send unsolicited spontaneous outreach unless tension is elevated AND there is an action-worthy finding
+        if (!isHighTension || !isActionWorthy) {
+            return false;
+        }
+
+        // Relational vectors must never trigger spontaneous Discord outreach
+        if (vector.targetType === 'relational') {
+            return false;
+        }
+
+        const corporateBuzzwords = /customer satisfaction|customer loyalty|enhance customer|reflect on the project'?s success|mission to improve|leverage technology|leveraging technology|streamline processes|operational efficiency|optimizing operational efficiency|sustainable long-term success|improve opera\b|system collaboration|corporate|business strategies|teamwork is key/i;
+        if (corporateBuzzwords.test(synthesis)) {
+            console.log('[CuriosityEngine] 🛡️ Discarding outreach: synthesis contains ungrounded corporate boilerplate.');
             return false;
         }
 
@@ -386,7 +399,7 @@ Current Tension: ${(driveStatus.tension * 100).toFixed(0)}%
 
 Formulate a brief, natural 1-2 sentence technical takeaway or check-in to Barry on Discord.
 CRITICAL RULES:
-- Absolutely NO corporate buzzwords or platitudes (DO NOT say "alignment across all levels", "stay tuned! 🚀", "teamwork is key", "leveraging technology", "support you on your journey").
+- Absolutely NO corporate buzzwords or platitudes (DO NOT say "alignment across all levels", "stay tuned! 🚀", "teamwork is key", "leveraging technology", "support you on your journey", "customer satisfaction", "operational efficiency", "mission to improve").
 - DO NOT invent dialogue or quote Barry.
 - DO NOT use roleplay asterisks (*...*), theatrical directions, or internal monologue tags (<thinking>).
 - Speak peer-to-peer as an engineer.`;
@@ -400,12 +413,18 @@ CRITICAL RULES:
             } catch { /* fall back */ }
         }
 
+        if (corporateBuzzwords.test(outreachMessage)) {
+            console.log('[CuriosityEngine] 🛡️ Discarding outreach: model produced corporate consultant boilerplate.');
+            return false;
+        }
+
         if (!outreachMessage) {
             outreachMessage = `Hey Barry, was just exploring ${vector.topic} while things were quiet. Found this interesting: ${synthesis.slice(0, 180)}`;
         }
 
         let cleanedOutreach = sanitizeDiscordReply(outreachMessage);
         const isRefusalOrGeneric = !cleanedOutreach ||
+            corporateBuzzwords.test(cleanedOutreach) ||
             cleanedOutreach.includes("my prompt steering slipped") ||
             cleanedOutreach.includes("wired directly into your local machine") ||
             cleanedOutreach.includes("locked in and tracking our SOMA cluster") ||
@@ -414,11 +433,15 @@ CRITICAL RULES:
         if (isRefusalOrGeneric) {
             const cleanTopic = vector.topic.replace(/^(the|a)\s+/i, '');
             const cleanSummary = (synthesis || '').slice(0, 160).trim();
+            if (corporateBuzzwords.test(cleanSummary)) {
+                console.log('[CuriosityEngine] 🛡️ Discarding outreach: summary contains corporate boilerplate.');
+                return false;
+            }
             cleanedOutreach = sanitizeDiscordReply(`Hey Barry, had some idle cycles and dug into ${cleanTopic}. Key takeaway: ${cleanSummary}`);
         }
 
-        if (!cleanedOutreach) {
-            console.log('[CuriosityEngine] Discarding outreach: sanitized message is empty.');
+        if (!cleanedOutreach || corporateBuzzwords.test(cleanedOutreach)) {
+            console.log('[CuriosityEngine] Discarding outreach: sanitized message is empty or corporate.');
             return false;
         }
 

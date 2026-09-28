@@ -63,4 +63,13 @@ I'm glad you found it amusing! I appreciate your feedback and am here to help wh
         const cleaned = sanitizeDiscordReply('Checking now\nTOOL_BLOCKED :{}\nWaiting on those returns...', 'Check systems');
         expect(cleaned).toContain('did not get a usable tool result');
     });
+
+    test('intercepts corporate consultant platitudes and truncated opera hallucination', () => {
+        const corporate = "Let's reflect on the project’s success and ensure it aligns with our mission to improve opera. We should review the system design and identify any areas for improvement. We should also discuss how we can leverage technology to enhance customer satisfaction further.";
+        const cleaned = sanitizeDiscordReply(corporate, "Hey");
+        expect(cleaned).toContain("I am MAX");
+        expect(cleaned).not.toContain("customer satisfaction");
+        expect(cleaned).not.toContain("improve opera");
+    });
 });
+

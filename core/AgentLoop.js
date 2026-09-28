@@ -25,6 +25,7 @@ import { SentinelLoop }   from './loops/SentinelLoop.js';
 import { DreamLoop }      from './loops/DreamLoop.js';
 import { VisionLoop }     from './loops/VisionLoop.js';
 import { commandSucceeded } from './CodingVerification.js';
+import { requiresOperatorApproval } from './CommandPolicyEngine.js';
 
 // Actions that require human approval before running
 const REQUIRES_APPROVAL = ['shell', 'git.commit', 'git.push', 'file.delete', 'file.write', 'file.replace', 'file.patch', 'self_evolution.commit'];
@@ -768,7 +769,7 @@ export class AgentLoop extends EventEmitter {
             .join('\n');
 
         // ── Approval gate ──────────────────────────────────────────────────
-        if (this.config.requireApproval && this.needsApproval(toolName, action)) {
+        if (this.config.requireApproval && this.needsApproval(toolName, action, step.params || {})) {
             const approvalRes = await this.requestApproval(toolName, action, step.params || {}, goal, { step: step.step });
             const isApproved = approvalRes === true || (approvalRes && approvalRes.approved === true);
             if (!isApproved) {
@@ -1577,10 +1578,11 @@ Root cause guide:
     //   'read'  â€” only reads are auto-approved; shell/write/git all need approval
     //   'write' â€” reads + writes auto-approved; only git.push, git.commit, file.delete gated
     //   'all'   â€” nothing requires approval (fully autonomous)
-    needsApproval(tool, action) {
+    needsApproval(tool, action, params = {}) {
         if (this.config.autoApproveLevel === 'all') return false;
 
         if (this.config.autoApproveLevel === 'write') {
+            if (tool === 'shell' && action === 'run' && requiresOperatorApproval(params.command)) return true;
             // Gate only truly destructive/irreversible operations
             if (tool === 'file'  && action === 'delete')  return true;
             if (tool === 'git'   && (action === 'commit' || action === 'push')) return true;

@@ -25,6 +25,9 @@ describe('AgentLoop', () => {
             expect(loop.needsApproval('file', 'write')).toBe(false);
             expect(loop.needsApproval('file', 'patch')).toBe(false);
             expect(loop.needsApproval('shell', 'run')).toBe(false);
+            expect(loop.needsApproval('shell', 'run', { command: 'git -C scratch commit -m fix' })).toBe(true);
+            expect(loop.needsApproval('shell', 'run', { command: 'powershell -Command Remove-Item scratch/example.txt' })).toBe(true);
+            expect(loop.needsApproval('shell', 'run', { command: 'npm run test:unit' })).toBe(false);
             expect(loop.needsApproval('file', 'delete')).toBe(true);
             expect(loop.needsApproval('git', 'commit')).toBe(true);
             expect(loop.needsApproval('git', 'push')).toBe(true);

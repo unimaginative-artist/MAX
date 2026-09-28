@@ -1,5 +1,5 @@
 # 📜 THE GRIMOIRE (v5.0)
-## Current Session State: LEVEL 64.2 (DAEMON LIFECYCLE STABILITY, MCP JSON-RPC ROOTS PROTOCOL, WORKSTATION GROUNDING & GROUNDING LOOP SCOPING)
+## Current Session State: LEVEL 64.3 (CURIOSITY ENGINE RELATIONAL GROUNDING, ANTI-CORPORATE SHIELD & OUTREACH GOVERNANCE)
 
 ### 🔱 Physical Reality (Port & Host Mappings)
 - **Machine B Worker Node (Port 3100)**: Dedicated local-first cluster worker daemon (`192.168.1.250:3100`, `MAX_NODE_ID=machine_b`, `MAX_CLUSTER_ROLE=worker`, `MAX_AUTO_APPROVE=all`, `protocolVersion: 2`). Verified live with full REST & WebSocket API, persistent MCP servers (Playwright, Filesystem, Memory), and active Discord integration.
@@ -33,6 +33,13 @@
 19. **MCP Bidirectional JSON-RPC Protocol (`core/MCPClient.js` & `core/MCPRegistry.js`)**: Server-initiated request routing (`roots/list`, `ping`), safe error EventEmitter gating (`listenerCount('error')`), and graceful server reconnection.
 
 ### 🛠️ Active Technical Hurdles
+- [x] **Curiosity Engine Relational Grounding, Anti-Corporate Shield & Outreach Governance (Level 64.3)**:
+  1. Traced 11:59 AM Discord message anomaly: `CuriosityEngine` autonomous background cycle triggered `Priority C: Relational curiosity` (`"Barry's current objectives and system collaboration"`), prompting the local 1.5B coder model (`max-coder:v2`, `tier: 'fast'`) with pure imagination (`"Ponder what Barry has been building lately"`).
+  2. Model hallucinated generic enterprise IT consulting training text: *"improve operational efficiency... customer satisfaction... customer loyalty and retention... integrate various systems within the company"*, which truncated mid-phrase to *"improve opera"* and was posted to Discord via `max.notifier.notify`.
+  3. Relational Vector Physical Grounding (`core/CuriosityEngine.js`): Replaced ungrounded relational pondering with physical git commit inspection (`topic: "Recent repository commits and engineering progress"`, `targetType: 'git'`). Socratic reasoning prompt re-anchored to concrete engineering impact (architecture, reliability, hardware control) instead of vague "broader mission" prompts.
+  4. Spontaneous Outreach Governance (`core/CuriosityEngine.js`): Gated Discord outreach behind strict twin requirements: elevated drive tension (`>= 0.50`) AND verified action-worthy technical discoveries (`signalsGoal(synthesis)`). Barred relational vectors from triggering unsolicited Discord outreach.
+  5. Anti-Corporate Consultant Shield (`core/DiscordReplySanitizer.js` & `core/CuriosityEngine.js`): Expanded `isRoboticRefusal` and outreach filters to detect and discard corporate consultant platitudes (`customer satisfaction`, `customer loyalty`, `enhance customer`, `reflect on the project's success`, `mission to improve`, `leverage technology`, `operational efficiency`, `improve opera`, `sustainable long-term success`).
+  6. Verification: 58/58 unit test suites passed (458/458 tests green), 11/11 status grounding audit tests verified green, live daemon restarted on port 3100.
 - [x] **Daemon Lifecycle Stability, MCP Protocol Handshake & Grounding Scope Tuning (Level 64.2)**:
   1. MCP Server-Initiated Request Handling (`core/MCPClient.js`): Added `_handleServerRequest(msg)` responding to JSON-RPC requests like `roots/list` and `ping`, preventing `@modelcontextprotocol/server-filesystem` from timing out after 45s.
   2. MCP EventEmitter Safety (`core/MCPClient.js` & `core/MCPRegistry.js`): Gated `client.emit('error', err)` behind `listenerCount('error') > 0` and attached error listeners in `MCPRegistry`, eliminating unhandled EventEmitter crashes on child process errors.

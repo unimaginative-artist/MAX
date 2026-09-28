@@ -10,8 +10,13 @@ the API, and the terminal. Conversation remains separate from tool execution.
 - Tool names/actions are canonicalized before policy and approval checks.
 - Invalid tool batches are corrected before any side effects.
 - Workstation tool jobs run serially to avoid concurrent editing races.
+- Conversational inline tools are read-only. Mutations and shell execution must
+  enter a scoped task job. Shell spellings of git commits/pushes and deletions
+  receive an approval gate too; these checks are not an OS security sandbox.
 - Direct jobs live in the execution job store, not the background goal queue.
   Legacy duplicate `Execution:` goals are retained but excluded from scheduling.
+- Stale nonterminal jobs become incomplete after restart, with receipts retained
+  and obsolete approval requests cleared. This is recovery reporting, not resume.
 - Completion requires actual successful tool receipts and an explicit `DONE:`.
 - File edits require complete read-back. Code edits also require a successful
   post-edit test, build, typecheck, or syntax-check command. A syntax check is
@@ -49,6 +54,14 @@ Explicitly human-approved changes still use backups and post-apply validation.
 Run `npm run test:unit` and `npm run test:integration`. Regression tests cover
 Discord message integrity, approval authorization/replay, truthful capabilities,
 reviewer failure, coding receipts, bounded retries, and job ownership.
+
+Validation on 2026-09-28: 455 unit tests and 23 integration tests passed. A live
+authenticated coding job created a module and test file, read both back, and
+passed nine tests; an independent rerun also passed all nine. A separate live
+delete job paused until its exact job/step approval, then completed. Temporary
+smoke files were removed; durable job receipts remain. The Discord bridge was
+tested with simulated interactions, not a live human button click. Jest still
+reports a worker teardown/open-handle issue despite passing assertions.
 
 The configured paid-model budget is unchanged. Broad requests still depend on
 model quality, task clarity, working tools, and available context. This work does

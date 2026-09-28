@@ -414,12 +414,7 @@ export class ExecutionJobStore {
         });
     }
 
-    /**
-     * Recover stale running jobs left behind by server restarts or crashes.
-     * Marks running jobs older than threshold as incomplete with reason.
-     * @param {number} [thresholdMs=60000]
-     * @returns {Array<Object>} Recovered jobs
-     */
+    /** Recent user work, excluding internal test traffic. */
     listRecentUserJobs({ owner = 'MAX', source = null, limit = 5 } = {}) {
         return this.db.prepare(`SELECT * FROM execution_jobs
             WHERE owner = ? AND environment = 'production' AND visibility = 'user'
@@ -428,6 +423,7 @@ export class ExecutionJobStore {
             .map(row => this._deserializeJob(row));
     }
 
+    /** Mark abandoned non-terminal jobs incomplete, retaining their evidence. */
     recoverStaleJobs(thresholdMs = 60000) {
         const now = Date.now();
         const running = this.stmts.listRunning.all();

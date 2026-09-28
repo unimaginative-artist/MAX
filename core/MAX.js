@@ -107,6 +107,7 @@ import { sanitizeDiscordReply } from './DiscordReplySanitizer.js';
 import { transformProse } from './TextSanitizer.js';
 import { capabilitiesSummary } from './CapabilitiesSummary.js';
 import { codingVerification, commandSucceeded, receiptInput, recordRecovery, unresolvedFailure, toolFeedback } from './CodingVerification.js';
+import { canRunInlineTool } from './ExecutionSafety.js';
 import fs                         from 'fs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1739,7 +1740,7 @@ Actions:
                 }
 
                 // ─── Phase 5.5: Agentic Approval Gate (Scoped & Bounded) ───
-                if (this.agentLoop?.needsApproval(tool, action)) {
+                if (this.agentLoop?.needsApproval(tool, action, params)) {
                     console.log(`  [MAX] 🛑 Approval required for: ${tool}.${action}`);
                     const timeoutMs = options.approvalTimeoutMs || 30_000;
                     const approvalContext = {
@@ -2367,7 +2368,7 @@ Actions:
 
             // ── Fix 1: Inline tool execution loop ────────────────────────────
             // Execute any TOOL: calls MAX emitted, feed results back, get a real answer.
-            // mcp is meta — skip. goals ARE executed inline so MAX can queue work from chat.
+            // Only factual read tools run in chat. Mutations require scoped jobs.
             if (!signal.aborted && !options.skipInlineTools) {
                 // Cognitive pre-tool gating: Block hallucinated/uncertain tool calls
                 if (this.cognitive && response.includes('TOOL:')) {
@@ -2396,14 +2397,19 @@ Actions:
                     for (const call of toolCalls) {
                         try {
                             const { raw: rawCall, toolName, actionName, params } = call;
+                            const resolved = this.tools.resolveCall(toolName, actionName);
+                            const permitted = resolved.success && canRunInlineTool(resolved.toolName, resolved.action);
 
                             // Stream execution status to the UI so the user knows what MAX is running
-                            if (onToken) {
+                            if (onToken && permitted) {
                                 onToken(`\n*[MAX is running tool: ${toolName}.${actionName}...]*\n`);
                             }
 
                             // Pass a 30s timeout and current abort signal for inline calls
-                            const tr = await this.tools.execute(toolName, actionName, { ...params, timeoutMs: 30000, signal });
+                            const tr = !resolved.success ? { success: false, error: resolved.error }
+                                : !canRunInlineTool(resolved.toolName, resolved.action)
+                                    ? { success: false, error: 'Mutating tools and shell execution require a scoped task job. Ask MAX explicitly to run, build, or fix the task.' }
+                                    : await this.tools.execute(resolved.toolName, resolved.action, { ...params, timeoutMs: 30000, signal });
                             if (tr?.success === false) failedTool = true;
                             toolResults.push(`${rawCall.slice(0, 80)}\n→ ${JSON.stringify(tr).slice(0, 1200)}`);
                         } catch (e) {

@@ -1,5 +1,5 @@
 import path from 'path';
-import { commandPolicy } from './CommandPolicyEngine.js';
+import { commandPolicy, requiresOperatorApproval } from './CommandPolicyEngine.js';
 
 const LEVELS = ['off', 'observe', 'suggest', 'act', 'self_edit'];
 const READ_ACTIONS = new Set(['read', 'list', 'grep', 'status', 'which', 'ps', 'search', 'fetch', 'quick']);
@@ -56,6 +56,7 @@ export class AutonomyPolicy {
 
         if (context.mode === 'inspect' && (
             (tool === 'file' && FILE_WRITE_ACTIONS.has(action))
+            || (tool === 'shell' && requiresOperatorApproval(params.command))
             || (tool === 'git' && !['status', 'diff', 'log', 'show'].includes(action))
             || (['self_evolution', 'evolution', 'self_improve', 'hydra'].includes(tool) && ['commit', 'approve', 'optimize'].includes(action))
         )) {
