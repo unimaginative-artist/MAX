@@ -40,10 +40,10 @@ pip install --no-deps trl peft loralib sentencepiece bitsandbytes transformers d
 
 ## 🚀 Phase 3: Run the Fine-Tuning Script
 
-Upload your compiled `compiled_sharegpt.json` dataset and the Python training script `scratch/finetune_unsloth.py` to your GPU instance.
+Upload your compiled `trajectories_sharegpt.json` (or `compiled_sharegpt.json`) dataset and the Python training script `scripts/finetune_unsloth.py` to your GPU instance.
 
 ### 1. Fine-Tuning Configuration
-The `finetune_unsloth.py` script automatically configures:
+The `scripts/finetune_unsloth.py` script automatically configures:
 *   **Base Model**: `Qwen/Qwen2.5-Coder-7B-Instruct`
 *   **QLoRA (4-bit)**: Compresses the base model to save GPU memory.
 *   **Rank (r=16, alpha=16)**: Fine-tunes attention queries and projection matrices.
@@ -53,7 +53,7 @@ The `finetune_unsloth.py` script automatically configures:
 ### 2. Run Training
 Execute the training process:
 ```bash
-python finetune_unsloth.py
+python scripts/finetune_unsloth.py --dataset .max/dataset/trajectories_sharegpt.json
 ```
 
 ---

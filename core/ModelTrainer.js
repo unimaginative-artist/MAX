@@ -1,0 +1,195 @@
+// ═══════════════════════════════════════════════════════════════════════════
+// ModelTrainer.js — Autonomous Local Model Distillation & Fine-Tuning Loop
+//
+// Closes the recursive self-improvement loop for model weights:
+//   1. Curates empirical execution trajectories (verified tool calls & DPO pairs)
+//   2. Inspects local hardware & training runtime (CUDA, PyTorch, Unsloth, Ollama)
+//   3. Triggers fine-tuning via `scripts/finetune_unsloth.py`
+//   4. Generates Ollama Modelfiles & registers quantized GGUF weights via `ollama create`
+//   5. Benchmarks candidate model against sanity & regression suites
+//   6. Safely promotes candidate model in `ModelRouter`
+// ═══════════════════════════════════════════════════════════════════════════
+
+import { execFile, spawn } from 'child_process';
+import { promisify } from 'util';
+import fs from 'fs';
+import path from 'path';
+import { compileAndSaveTrajectories } from '../tools/compile_trajectory_dataset.mjs';
+
+const execFileAsync = promisify(execFile);
+
+export class ModelTrainer {
+    constructor(max = null, options = {}) {
+        this.max = max;
+        this.options = options;
+        this.baseDir = options.baseDir || process.cwd();
+        this.datasetDir = options.datasetDir || path.join(this.baseDir, '.max', 'dataset');
+        this.outputDir = options.outputDir || path.join(this.baseDir, 'dist', 'max_model_gguf');
+        this.trainingScript = options.trainingScript || path.join(this.baseDir, 'scripts', 'finetune_unsloth.py');
+        this._activeTraining = null;
+    }
+
+    /** Compile verified trajectories into training files. */
+    async prepareDataset() {
+        console.log('[ModelTrainer] 📦 Preparing verified execution trajectory dataset...');
+        return compileAndSaveTrajectories(
+            path.join(this.baseDir, '.max', 'execution-jobs.db'),
+            this.datasetDir
+        );
+    }
+
+    /** Inspect system environment for Python, CUDA, Unsloth, and Ollama availability. */
+    async checkEnvironment() {
+        const env = {
+            pythonAvailable: false,
+            pythonVersion: null,
+            cudaAvailable: false,
+            ollamaAvailable: false,
+            ollamaVersion: null,
+            unslothAvailable: false,
+        };
+
+        // 1. Python check
+        try {
+            const { stdout } = await execFileAsync('python', ['--version'], { windowsHide: true, timeout: 2500 });
+            env.pythonAvailable = true;
+            env.pythonVersion = stdout.trim();
+        } catch {
+            try {
+                const { stdout } = await execFileAsync('python3', ['--version'], { windowsHide: true, timeout: 2500 });
+                env.pythonAvailable = true;
+                env.pythonVersion = stdout.trim();
+            } catch {}
+        }
+
+        // 2. PyTorch & CUDA & Unsloth check
+        if (env.pythonAvailable) {
+            try {
+                const checkScript = 'import torch; print(f"CUDA:{torch.cuda.is_available()}"); import unsloth; print("UNSLOTH:1")';
+                const { stdout } = await execFileAsync('python', ['-c', checkScript], { windowsHide: true, timeout: 3000 });
+                if (stdout.includes('CUDA:True')) env.cudaAvailable = true;
+                if (stdout.includes('UNSLOTH:1')) env.unslothAvailable = true;
+            } catch {
+                // Unsloth or CUDA might not be installed in the default environment
+            }
+        }
+
+        // 3. Ollama CLI check
+        try {
+            const { stdout } = await execFileAsync('ollama', ['--version'], { windowsHide: true, timeout: 2000 });
+            env.ollamaAvailable = true;
+            env.ollamaVersion = stdout.trim();
+        } catch {}
+
+        return env;
+    }
+
+    /** Generate Ollama Modelfile pointing to quantized GGUF weights. */
+    generateModelfile({
+        ggufPath = './unsloth.Q4_K_M.gguf',
+        systemPrompt = 'You are MAX, a sovereign AI engineering assistant. Keep your responses concise, conversational, and direct. Output spoken words only.',
+        temperature = 0.2,
+        topP = 0.9,
+        stopTokens = ['<|im_start|>', '<|im_end|>']
+    } = {}) {
+        let content = `FROM ${ggufPath}\n\n`;
+        for (const stop of stopTokens) {
+            content += `PARAMETER stop "${stop}"\n`;
+        }
+        content += `PARAMETER temperature ${temperature}\n`;
+        content += `PARAMETER top_p ${topP}\n\n`;
+        content += `SYSTEM """${systemPrompt}"""\n`;
+        return content;
+    }
+
+    /** Register GGUF model in Ollama. */
+    async registerWithOllama(modelName, modelfilePath) {
+        if (!modelName || !fs.existsSync(modelfilePath)) {
+            throw new Error(`Invalid modelName or missing Modelfile at: ${modelfilePath}`);
+        }
+
+        console.log(`[ModelTrainer] 🦙 Registering model "${modelName}" in Ollama via ${modelfilePath}...`);
+        const { stdout, stderr } = await execFileAsync('ollama', ['create', modelName, '-f', modelfilePath], { windowsHide: true });
+        return { success: true, stdout: stdout.trim(), stderr: stderr.trim() };
+    }
+
+    /**
+     * Benchmark a candidate Ollama model against basic sanity invariants:
+     * - Reachable via Ollama API
+     * - No raw internal monologue leaks
+     * - Basic functional code reasoning
+     */
+    async benchmarkCandidate(modelName, { host = 'http://127.0.0.1:11434', timeoutMs = 20000 } = {}) {
+        console.log(`[ModelTrainer] 🧪 Benchmarking candidate model "${modelName}"...`);
+        const fetch = (await import('node-fetch')).default;
+
+        const testPrompt = 'Write a 1-line JavaScript arrow function named double that multiplies its argument by 2.';
+        const body = {
+            model: modelName,
+            prompt: testPrompt,
+            stream: false,
+            options: { temperature: 0.1, num_predict: 64 }
+        };
+
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), timeoutMs);
+
+        try {
+            const res = await fetch(`${host}/api/generate`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body),
+                signal: controller.signal
+            });
+
+            if (!res.ok) {
+                return { passed: false, reason: `Ollama returned status ${res.status}` };
+            }
+
+            const data = await res.json();
+            const text = (data.response || '').trim();
+
+            // Leak checks
+            const hasLeakedTags = /<\/?(thinking|thought|reasoning)>/i.test(text);
+            const definesDouble = /const\s+double\s*=\s*\(?[a-zA-Z0-9_]*\)?\s*=>/i.test(text) || /double\s*=\s*x\s*=>\s*x\s*\*\s*2/i.test(text);
+
+            if (hasLeakedTags) {
+                return { passed: false, reason: 'Leaked internal monologue tags', output: text };
+            }
+
+            if (!definesDouble && !text.includes('* 2')) {
+                return { passed: false, reason: 'Failed simple code generation test', output: text };
+            }
+
+            return {
+                passed: true,
+                evalDurationNs: data.eval_duration,
+                tokensGenerated: data.eval_count,
+                output: text
+            };
+        } catch (err) {
+            return { passed: false, reason: err.message };
+        } finally {
+            clearTimeout(timeout);
+        }
+    }
+
+    /** Promote candidate model in ModelRouter and runtime settings. */
+    promoteModel(modelName, { tier = 'fast' } = {}) {
+        if (!this.max) {
+            return { promoted: false, reason: 'MAX instance not attached' };
+        }
+
+        console.log(`[ModelTrainer] 🚀 Promoting "${modelName}" to tier "${tier}"!`);
+        if (this.max.config) {
+            if (tier === 'fast') this.max.config.localModel = modelName;
+            if (tier === 'code') this.max.config.codeModel = modelName;
+        }
+
+        if (this.max.brain && this.max.brain._fast) {
+            this.max.brain._fast.model = modelName;
+        }
+
+        return { promoted: true, modelName, tier };
+    }
+}

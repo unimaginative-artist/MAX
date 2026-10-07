@@ -198,6 +198,17 @@ Make them specific and technical. Avoid generic advice. Draw on real knowledge.`
     }
 
     // ── Export stats ──────────────────────────────────────────────────────
+    async curateFromExecutionJobs() {
+        try {
+            const { compileAndSaveTrajectories } = await import('../tools/compile_trajectory_dataset.mjs');
+            const result = compileAndSaveTrajectories();
+            return { success: true, ...result };
+        } catch (err) {
+            console.warn('[DatasetCurator] Trajectory curation failed:', err.message);
+            return { success: false, error: err.message };
+        }
+    }
+
     getExportInfo() {
         const lines = fs.existsSync(CONVOS_FILE)
             ? fs.readFileSync(CONVOS_FILE, 'utf8').split('\n').filter(Boolean).length
