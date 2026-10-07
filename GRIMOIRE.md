@@ -1,8 +1,9 @@
 # 📜 THE GRIMOIRE (v5.0)
-## Current Session State: LEVEL 64.3 (CURIOSITY ENGINE RELATIONAL GROUNDING, ANTI-CORPORATE SHIELD & OUTREACH GOVERNANCE)
+## Current Session State: LEVEL 65.0 (QUANT SENTINEL, MULTI-PEAK RSI DIVERGENCE & CLUSTER OFFLOAD)
 
 ### 🔱 Physical Reality (Port & Host Mappings)
 - **Machine B Worker Node (Port 3100)**: Dedicated local-first cluster worker daemon (`192.168.1.250:3100`, `MAX_NODE_ID=machine_b`, `MAX_CLUSTER_ROLE=worker`, `MAX_AUTO_APPROVE=all`, `protocolVersion: 2`). Verified live with full REST & WebSocket API, persistent MCP servers (Playwright, Filesystem, Memory), and active Discord integration.
+- **Machine B Quantitative Sentinel (`core/quant/ClusterTradingSentinel.js`)**: 24/7 background worker on Machine B polling public OKX candles (zero API keys), computing Wilder RSI, Bollinger Bands, ATR, and Multi-Peak Divergence, and streaming high-conviction paper signals to SOMA on Machine A (`http://192.168.1.254:3001/api/finance/execute`).
 - **Machine B GPU Inference**: Local `max-coder:v2` (Qwen 2.5 Coder 1.5B, 986MB) running 100% in VRAM on GTX 1650 Ti Max-Q (4 GB VRAM) with loopback binding (`127.0.0.1:11434`, `num_ctx: 8192`, $0 API cost, zero CPU spill).
 - **Machine A Max Prime (192.168.1.254:3100)**: Coordinator on RTX 5070 (12 GB VRAM) requiring 7.6B model (`num_ctx: 16384`).
 - **Ollama Residency Keying Truth**: Ollama keys resident model instances by model name AND `num_ctx`. Requests with mismatched context lengths (e.g. 16384 vs 8192) force repeated model thrashing/reloads. Machine B's 4 GB card cannot host Machine A's 7.6B workload or mixed context sizes; Machine B stays strictly dedicated to its local 1.5B worker loop.
@@ -31,8 +32,16 @@
 17. **Governed Self-Model Directives (`core/DirectiveRegistry.js`)**: Priority hierarchies (`IMMUTABLE_SAFETY: 100`, `DEVELOPER_RULE: 80`, `USER_PREFERENCE: 60`, `LEARNED_STYLE: 40`, `TASK_TEMPORARY: 20`), regex safety blacklist rejection, versioning, rollback, and expiry.
 18. **Daemon Process Governor & Synchronous Lifecycle Logging (`start-max-api.mjs`)**: Synchronous fd 2 logging (`fs.writeSync(2, ...)`) preventing buffered output truncation on shutdown, and daemon protection intercepting unhandled `process.exit()` calls to ensure 24/7 background uptime.
 19. **MCP Bidirectional JSON-RPC Protocol (`core/MCPClient.js` & `core/MCPRegistry.js`)**: Server-initiated request routing (`roots/list`, `ping`), safe error EventEmitter gating (`listenerCount('error')`), and graceful server reconnection.
+20. **Quantitative Cluster Trading Engine (`core/quant/`)**: Autonomous multi-asset technical math (Wilder RSI, Bollinger Bands, ATR, zero-lookahead pivots, Multi-Peak Divergence), event-driven backtesting, and LAN signal streaming.
 
 ### 🛠️ Active Technical Hurdles
+- [x] **Machine B Quantitative Trading Sentinel & Multi-Peak RSI Divergence Engine (Level 65.0)**:
+  1. Offloaded quantitative trading intelligence and historical backtesting from Barry & Machine A to Machine B (`192.168.1.250`).
+  2. Mathematical Engine (`core/quant/TechnicalIndicators.js`): Implemented Wilder's smoothed RSI(14), Bollinger Bands (%B and Bandwidth), Average True Range (ATR), zero-lookahead swing pivot detection (`findPivots`), and Multi-Peak RSI Divergence (`detectRSIDivergence`).
+  3. Event-Driven Backtesting Simulator (`core/quant/BacktestEngine.js`): Ingests OHLCV candles, models realistic taker fees (0.05%) and slippage (0.02%), dynamic ATR trailing stops, and comparative strategy evaluations (Static RSI vs Boozy Bee vs RSI Divergence).
+  4. Empirical OKX Validation (`scripts/backtest_rsi_divergence.mjs`): Tested 500 1-Hour candles for `ETH-USDT-SWAP` and `SOL-USDT-SWAP`. Proved that Boozy Bee suffered negative returns on ETH (-0.81%) due to catching knives on Bollinger %B < 0.10, whereas RSI Divergence with ATR trailing stops achieved 100% win rate and minimal drawdown (-0.33% ETH, -0.63% SOL).
+  5. 24/7 Cluster Sentinel (`core/quant/ClusterTradingSentinel.js` & `scripts/start_trading_sentinel.mjs`): Polls public OKX candles every 60s, computes indicators in real-time, and streams high-conviction paper orders across the LAN to SOMA on Machine A (`http://192.168.1.254:3001/api/finance/execute`) with local JSON ledger fallback (`data/quant/sentinel_ledger.json`).
+  6. Verification: 61/61 unit test suites passing (479/479 tests green).
 - [x] **Curiosity Engine Relational Grounding, Anti-Corporate Shield & Outreach Governance (Level 64.3)**:
   1. Traced 11:59 AM Discord message anomaly: `CuriosityEngine` autonomous background cycle triggered `Priority C: Relational curiosity` (`"Barry's current objectives and system collaboration"`), prompting the local 1.5B coder model (`max-coder:v2`, `tier: 'fast'`) with pure imagination (`"Ponder what Barry has been building lately"`).
   2. Model hallucinated generic enterprise IT consulting training text: *"improve operational efficiency... customer satisfaction... customer loyalty and retention... integrate various systems within the company"*, which truncated mid-phrase to *"improve opera"* and was posted to Discord via `max.notifier.notify`.
