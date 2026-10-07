@@ -368,7 +368,7 @@ Respond ONLY in JSON format:
     }
 
     // ─── Approve a proposal — backup, apply, verify ───────────────────────
-    async approve(id) {
+    async approve(id, { skipEval = false } = {}) {
         const proposal = this._findProposal(id);
         if (!proposal) return { success: false, error: `No proposal with id "${id}"` };
 
@@ -381,6 +381,29 @@ Respond ONLY in JSON format:
                 if (currentHash !== proposal.originalHash) {
                     return { success: false, error: 'The source file changed after this proposal was created. Generate a fresh proposal before applying it.' };
                 }
+            }
+            // ── Objective fitness gate: score the candidate in an isolated worktree
+            // against the cached baseline. No regressions, no score drop.
+            const gate = this.max?.evalGate;
+            if (gate?.enabled && !skipEval && proposal.newCode) {
+                console.log(`[SelfImprovement] 📏 Eval gate: scoring ${proposal.file} in sandbox...`);
+                const verdict = await gate.evaluate({
+                    files: { [proposal.file.split(path.sep).join('/')]: proposal.newCode },
+                    label: `selfmod-${proposal.id}`,
+                    source: proposal.source || 'self_improvement'
+                });
+                proposal.eval = {
+                    accept: verdict.accept, reason: verdict.reason, delta: verdict.delta,
+                    regressions: (verdict.regressions || []).slice(0, 10),
+                    baselineScore: verdict.baseline?.score, candidateScore: verdict.candidate?.score
+                };
+                if (!verdict.accept) {
+                    this.stats.evalRejected = (this.stats.evalRejected || 0) + 1;
+                    console.warn(`[SelfImprovement] 📉 Eval gate REJECTED ${proposal.id}: ${verdict.reason}`);
+                    this.emit('eval_rejected', { id: proposal.id, file: proposal.file, verdict: proposal.eval });
+                    return { success: false, error: `Eval gate rejected candidate: ${verdict.reason}`, eval: proposal.eval };
+                }
+                console.log(`[SelfImprovement] 📈 Eval gate PASSED (Δ=${verdict.delta}, ${verdict.improvements?.length || 0} improvements)`);
             }
             // Re-stage code in selfEditor if not currently staged (e.g. after a process restart)
             if (this.max?.selfEditor && proposal.newCode) {

@@ -17,6 +17,25 @@ import { EventEmitter } from 'events';
  *   swap     — replace a random step's tool with a primitive
  *   truncate — drop the tail of the step chain
  */
+
+// Tools whose every action has external side effects.
+const SIDE_EFFECT_TOOLS = new Set(['shell', 'email', 'discord', 'git_push', 'deploy', 'self_improve', 'self_evolution', 'office', 'game_code']);
+// Actions considered pure observation.
+const READ_ONLY_ACTION = /^(read|list|ls|search|grep|find|status|get|query|fetch|inspect|stat|exists|diff|log|show|describe|recall|lookup|health|summar(y|ize))(_|$)/i;
+
+/** Return "tool.action" labels for every step that is not safe to run against the live system. */
+export function unsafeLiveSteps(steps = []) {
+    const unsafe = [];
+    for (const s of steps || []) {
+        const tool = String(s?.tool || '').toLowerCase();
+        const action = String(s?.action || '').toLowerCase();
+        if (!tool || SIDE_EFFECT_TOOLS.has(tool) || !READ_ONLY_ACTION.test(action)) {
+            unsafe.push(`${tool || '?'}.${action || '?'}`);
+        }
+    }
+    return unsafe;
+}
+
 export class SkillMutatorArbiter extends EventEmitter {
     constructor(max) {
         super();
@@ -143,9 +162,20 @@ export class SkillMutatorArbiter extends EventEmitter {
         if (this._running || !this._testQueue.length) return;
         if (!this.max.agentLoop || !this.max.brain?._ready) return;
 
-        this._running = true;
         const { variant, testPrompt } = this._testQueue.shift();
 
+        // Mutated variants run against the LIVE agent loop. Random mutation can
+        // splice side-effecting steps (shell, writes, deploys) into a chain, so
+        // only chains made entirely of observation steps may execute here.
+        const unsafe = unsafeLiveSteps(variant.steps);
+        if (unsafe.length) {
+            this.stats.skippedUnsafe = (this.stats.skippedUnsafe || 0) + 1;
+            console.warn(`[SkillMutator] ⛔ Skipping "${variant.name}": side-effecting steps not allowed in live tests (${unsafe.join(', ')})`);
+            this.emit('evolution_update', { status: 'skipped_unsafe', variant: variant.name, steps: unsafe });
+            return;
+        }
+
+        this._running = true;
         console.log(`[SkillMutator] 🧪 Testing variant: "${variant.name}" (${variant.mutation})`);
         this.emit('evolution_update', { status: 'testing', variant: variant.name });
 
@@ -179,7 +209,7 @@ export class SkillMutatorArbiter extends EventEmitter {
                 }
             }
             success = stepsPassed === variant.steps.length;
-            outputDiversity = Object.values(stepResultMap)
+            outputDiversity = [...stepResultMap.values()]
                 .filter(r => r?.output || r?.content || r?.result)
                 .length;
 
