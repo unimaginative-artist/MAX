@@ -1,5 +1,5 @@
 # 📜 THE GRIMOIRE (v5.0)
-## Current Session State: LEVEL 65.0 (QUANT SENTINEL, MULTI-PEAK RSI DIVERGENCE & CLUSTER OFFLOAD)
+## Current Session State: LEVEL 66.0 (AUTONOMOUS META-LEARNING, INFERENCE SCALING, WORKTREE SANDBOX & TRAJECTORY DISTILLATION)
 
 ### 🔱 Physical Reality (Port & Host Mappings)
 - **Machine B Worker Node (Port 3100)**: Dedicated local-first cluster worker daemon (`192.168.1.250:3100`, `MAX_NODE_ID=machine_b`, `MAX_CLUSTER_ROLE=worker`, `MAX_AUTO_APPROVE=all`, `protocolVersion: 2`). Verified live with full REST & WebSocket API, persistent MCP servers (Playwright, Filesystem, Memory), and active Discord integration.
@@ -9,32 +9,47 @@
 - **Ollama Residency Keying Truth**: Ollama keys resident model instances by model name AND `num_ctx`. Requests with mismatched context lengths (e.g. 16384 vs 8192) force repeated model thrashing/reloads. Machine B's 4 GB card cannot host Machine A's 7.6B workload or mixed context sizes; Machine B stays strictly dedicated to its local 1.5B worker loop.
 - **SOMA Core (Machine A 192.168.1.254:3001)**: Healthy at **174+ hours continuous uptime**, WebSocket signal bridge active.
 - **Cluster Control Plane**: HMAC-SHA256 authenticated leases, WAL-mode SQLite ledger, task deduplication, and zero-spend cloud reservation locks.
-- **DeepSeek Harness Layered Assembler**: `core/PromptLayerAssembler.js` assembling composable identity/security/memory layers.
-- **DeepSeek Harness Guarded Pipeline**: `core/GuardedToolPipeline.js` with hot-swappable plugins & security blacklists.
+- **Candidate Sandbox Worktrees**: `core/CandidateSandbox.js` hosting detached worktree checkouts with node_modules junction safety in `%LOCALAPPDATA%/max-candidate-sandboxes`.
+- **Objective Fitness Gate & History**: `core/EvalHarness.js` caching baseline scores in `.max/eval/baseline-*.json` and recording candidate evaluations in `.max/eval/history.jsonl`.
+- **Trajectory Distillation Store**: `.max/execution-jobs.db` ground truth extracted to `.max/dataset/trajectories_alpaca.json`, `trajectories_sharegpt.json`, and `trajectories_dpo.json`.
+- **System 2 Deep Thought Engine**: `core/DeepThoughtEngine.js` executing $K$-branch divergent inference-time scaling and invariant critic passes.
 
-### 🐉 Sovereign Architecture (v2.20)
-1. **Self-Healing Sentinel**: Proactive FS auditor that autonomously queues repair goals for detected logic/security risks.
-2. **Observability Matrix**: Real-time visualizers for Swarm, Page Table, and Grounding in Maxwell IDE.
-3. **Virtual Workspace Edits**: Safe, UI-approved code modifications via JSON proposals.
-4. **Autonomous Grounding**: Truth-Seeking research swarms resolve uncertainty (| UNCERTAIN → / TRUE). Grounding loop equipped with loop-detection cache and evaluator leak shield.
-5. **Context Paging**: Dynamic Virtual Memory management. Prioritizes [ACTIVE BUFFERS].
-6. **Self-Model Update Pipeline**: Closed-loop style/behavior directive extraction and synthesis from conversational corrections, persistent in `.max/self_model.json`.
-7. **Maxwell Attention Engine**: Cognitive resource allocation prioritizing token and latency budget routing based on urgency, intent, goal relevance, novelty, emotion, and active tensions.
-8. **Dynamic LLM Persona Classifier**: Asynchronous, task-aware routing using the fast-tier LLM to dynamically match requests to built-in/expert personas, with conversational fast-pass and heuristic fallbacks.
-9. **Muse Semantic Constellation UI**: Dynamic, force-directed SVG layout visualization of conversation concepts, co-occurrence vectors, and Verlet physics coordinates damping.
-10. **Target-Aware Status Grounding & Invariant Isolation**: Health reachability is never conflated with task execution. Internal/adversarial audit jobs are isolated from user-facing active work.
-11. **Internal Monologue & Persona Sanitizer**: Complete elimination of `<thinking>`, `<reasoning>`, `<thought>`, and `<ending>` tags, raw telemetry dumps, fake two-sided operator roleplay (`Barry: "..."`), and degenerative consecutive paragraph looping.
-12. **Durable Self-Improvement Proposal Store**: Persistent storage of pending self-mod proposals in `.max/pending_proposals.json` with case-insensitive and prefix matching, surviving process restarts and safely re-staging code on demand.
-13. **Immutable Identity & Policy Contract (`core/IdentityCore.js`)**: Single source of truth for Maxwell's identity, safety rules, and execution invariants. Modes (e.g. Muse, Architect, Security) act as styling/focus lenses layered over the immutable contract rather than stripping identity.
-14. **Active Operational State Buffer (`core/ActiveStateBuffer.js`)**: Real-time blackboard tracking active tasks, recent tool receipts, component health, pending approvals, and execution failures with relevance-filtered views and TTL pruning. Excludes test environments.
-15. **Target-Aware Status Resolution (`core/StatusResolver.js`)**: Decouples HTTP reachability from task execution, guarantees strict agent separation between MAX and SOMA, and enforces physical receipts for inter-agent messages.
-16. **Controlled Model Routing (`core/ModelRouter.js`)**: Explicit routing policy (`fast`, `code`, `smart`, `embedding`) with bounded fallbacks, provider telemetry, latency measurement, and exact token cost accounting.
-17. **Governed Self-Model Directives (`core/DirectiveRegistry.js`)**: Priority hierarchies (`IMMUTABLE_SAFETY: 100`, `DEVELOPER_RULE: 80`, `USER_PREFERENCE: 60`, `LEARNED_STYLE: 40`, `TASK_TEMPORARY: 20`), regex safety blacklist rejection, versioning, rollback, and expiry.
-18. **Daemon Process Governor & Synchronous Lifecycle Logging (`start-max-api.mjs`)**: Synchronous fd 2 logging (`fs.writeSync(2, ...)`) preventing buffered output truncation on shutdown, and daemon protection intercepting unhandled `process.exit()` calls to ensure 24/7 background uptime.
-19. **MCP Bidirectional JSON-RPC Protocol (`core/MCPClient.js` & `core/MCPRegistry.js`)**: Server-initiated request routing (`roots/list`, `ping`), safe error EventEmitter gating (`listenerCount('error')`), and graceful server reconnection.
-20. **Quantitative Cluster Trading Engine (`core/quant/`)**: Autonomous multi-asset technical math (Wilder RSI, Bollinger Bands, ATR, zero-lookahead pivots, Multi-Peak Divergence), event-driven backtesting, and LAN signal streaming.
+### 🐉 Sovereign Architecture (v2.21)
+1. **Candidate Sandbox Isolation (`core/CandidateSandbox.js`)**: Throwaway Git worktree environments mirroring uncommitted edits and non-ignored files, keeping live production daemon code completely untouched during candidate evaluation.
+2. **Objective EvalHarness & Zero-Regression Gate (`core/EvalHarness.js`)**: Empirical fitness function parsing test runs, comparing candidate vs baseline, enforcing zero regressions and strict delta thresholds before code self-modification is approved.
+3. **Execution Trajectory Distillation Engine (`tools/compile_trajectory_dataset.mjs` & `core/DatasetCurator.js`)**: Extracts verified actions and tool receipts from `execution-jobs.db` (`verification.passed === true`) for high-signal SFT and DPO preference training.
+4. **Autonomous ModelTrainer & Ollama Distillation (`core/ModelTrainer.js`)**: Closed-loop fine-tuning orchestrator managing dataset preparation, hardware/CUDA/Unsloth discovery, Modelfile generation, `ollama create` registration, sanity benchmarking, and promotion in `ModelRouter`.
+5. **System 2 Deep Thought Engine (`core/DeepThoughtEngine.js`)**: Test-time inference scaling exploring divergent candidate strategies, invariant critic evaluation, pruning, and synthesis. Closes the frontier map gap.
+6. **Safe Skill Mutation Runtime (`core/SkillMutatorArbiter.js`)**: Patched Map iteration bug (`[...stepResultMap.values()]`) and implemented `unsafeLiveSteps` safety filter preventing side-effecting steps from running against live agent loops.
+7. **Self-Healing Sentinel**: Proactive FS auditor that autonomously queues repair goals for detected logic/security risks.
+8. **Observability Matrix**: Real-time visualizers for Swarm, Page Table, and Grounding in Maxwell IDE.
+9. **Virtual Workspace Edits**: Safe, UI-approved code modifications via JSON proposals.
+10. **Autonomous Grounding**: Truth-Seeking research swarms resolve uncertainty (| UNCERTAIN → / TRUE). Grounding loop equipped with loop-detection cache and evaluator leak shield.
+11. **Context Paging**: Dynamic Virtual Memory management. Prioritizes [ACTIVE BUFFERS].
+12. **Self-Model Update Pipeline**: Closed-loop style/behavior directive extraction and synthesis from conversational corrections, persistent in `.max/self_model.json`.
+13. **Maxwell Attention Engine**: Cognitive resource allocation prioritizing token and latency budget routing based on urgency, intent, goal relevance, novelty, emotion, and active tensions.
+14. **Dynamic LLM Persona Classifier**: Asynchronous, task-aware routing using the fast-tier LLM to dynamically match requests to built-in/expert personas, with conversational fast-pass and heuristic fallbacks.
+15. **Muse Semantic Constellation UI**: Dynamic, force-directed SVG layout visualization of conversation concepts, co-occurrence vectors, and Verlet physics coordinates damping.
+16. **Target-Aware Status Grounding & Invariant Isolation**: Health reachability is never conflated with task execution. Internal/adversarial audit jobs are isolated from user-facing active work.
+17. **Internal Monologue & Persona Sanitizer**: Complete elimination of `<thinking>`, `<reasoning>`, `<thought>`, and `<ending>` tags, raw telemetry dumps, fake two-sided operator roleplay (`Barry: "..."`), and degenerative consecutive paragraph looping.
+18. **Durable Self-Improvement Proposal Store**: Persistent storage of pending self-mod proposals in `.max/pending_proposals.json` with case-insensitive and prefix matching, surviving process restarts and safely re-staging code on demand.
+19. **Immutable Identity & Policy Contract (`core/IdentityCore.js`)**: Single source of truth for Maxwell's identity, safety rules, and execution invariants. Modes (e.g. Muse, Architect, Security) act as styling/focus lenses layered over the immutable contract rather than stripping identity.
+20. **Active Operational State Buffer (`core/ActiveStateBuffer.js`)**: Real-time blackboard tracking active tasks, recent tool receipts, component health, pending approvals, and execution failures with relevance-filtered views and TTL pruning. Excludes test environments.
+21. **Target-Aware Status Resolution (`core/StatusResolver.js`)**: Decouples HTTP reachability from task execution, guarantees strict agent separation between MAX and SOMA, and enforces physical receipts for inter-agent messages.
+22. **Controlled Model Routing (`core/ModelRouter.js`)**: Explicit routing policy (`fast`, `code`, `smart`, `embedding`) with bounded fallbacks, provider telemetry, latency measurement, and exact token cost accounting.
+23. **Governed Self-Model Directives (`core/DirectiveRegistry.js`)**: Priority hierarchies (`IMMUTABLE_SAFETY: 100`, `DEVELOPER_RULE: 80`, `USER_PREFERENCE: 60`, `LEARNED_STYLE: 40`, `TASK_TEMPORARY: 20`), regex safety blacklist rejection, versioning, rollback, and expiry.
+24. **Daemon Process Governor & Synchronous Lifecycle Logging (`start-max-api.mjs`)**: Synchronous fd 2 logging (`fs.writeSync(2, ...)`) preventing buffered output truncation on shutdown, and daemon protection intercepting unhandled `process.exit()` calls to ensure 24/7 background uptime.
+25. **MCP Bidirectional JSON-RPC Protocol (`core/MCPClient.js` & `core/MCPRegistry.js`)**: Server-initiated request routing (`roots/list`, `ping`), safe error EventEmitter gating (`listenerCount('error')`), and graceful server reconnection.
+26. **Quantitative Cluster Trading Engine (`core/quant/`)**: Autonomous multi-asset technical math (Wilder RSI, Bollinger Bands, ATR, zero-lookahead pivots, Multi-Peak Divergence), event-driven backtesting, and LAN signal streaming.
 
 ### 🛠️ Active Technical Hurdles
+- [x] **Autonomous Meta-Learning, Inference Scaling, Worktree Sandboxing & Trajectory Distillation (Level 66.0)**:
+  1. Candidate Sandbox Worktrees (`core/CandidateSandbox.js`): Isolated throwaway git worktrees mirroring dirty files with junction link protections. 100% test coverage.
+  2. Objective Fitness Gate (`core/EvalHarness.js`): Parse Jest JSON, compare baseline vs candidate scores, cache baseline fingerprints in `.max/eval`, enforce zero regressions. Verified via live smoke test on `TextSanitizer.js` (rejected 33 regressions in sabotaged candidate, accepted benign change with 0 regressions).
+  3. Ground-Truth Trajectory Distillation (`tools/compile_trajectory_dataset.mjs` & `core/DatasetCurator.js`): Ingests 177 real execution records from `execution-jobs.db` where `verification.passed === true` into SFT (Alpaca/ShareGPT) and empirical DPO pairs.
+  4. Autonomous ModelTrainer (`core/ModelTrainer.js`): Checks environment (Python, CUDA, Ollama), prepares trajectory dataset, builds Ollama Modelfile, registers model, and benchmarks candidate before promotion.
+  5. System 2 Deep Thought Engine (`core/DeepThoughtEngine.js`): K-branch divergent exploration, Invariant Critic scoring, pruning, and synthesis. Closed the frontier gap.
+  6. Skill Mutation Bug Fix & Safety Gate (`core/SkillMutatorArbiter.js`): Fixed Map iteration bug (`[...stepResultMap.values()]`) restoring diversity scoring; added `unsafeLiveSteps` gate blocking mutating tools from running in live loops.
 - [x] **Machine B Quantitative Trading Sentinel & Multi-Peak RSI Divergence Engine (Level 65.0)**:
   1. Offloaded quantitative trading intelligence and historical backtesting from Barry & Machine A to Machine B (`192.168.1.250`).
   2. Mathematical Engine (`core/quant/TechnicalIndicators.js`): Implemented Wilder's smoothed RSI(14), Bollinger Bands (%B and Bandwidth), Average True Range (ATR), zero-lookahead swing pivot detection (`findPivots`), and Multi-Peak RSI Divergence (`detectRSIDivergence`).
