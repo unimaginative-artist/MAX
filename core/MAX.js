@@ -71,6 +71,8 @@ import { ResearchPipeline }      from './ResearchPipeline.js';
 import { MCPRegistry }           from './MCPRegistry.js';
 import { SelfImprovementEngine } from './SelfImprovementEngine.js';
 import { EvalGate }              from './EvalHarness.js';
+import { DeepThoughtEngine }   from './DeepThoughtEngine.js';
+import { ModelTrainer }        from './ModelTrainer.js';
 import { SecurityCouncil }       from './SecurityCouncil.js';
 import { OdysseyPlanner }     from './OdysseyPlanner.js';
 import { HydraController }     from './HydraController.js';
@@ -235,6 +237,8 @@ export class MAX extends EventEmitter {
         this.research        = this._safeInstantiate('research', () => new ResearchPipeline(this));
         this.mcp             = this._safeInstantiate('mcp', () => new MCPRegistry(this));
         this.evalGate        = config.evalGate === false ? null : this._safeInstantiate('evalGate', () => new EvalGate({ minDelta: Number(process.env.MAX_EVAL_MIN_DELTA || 0) }));
+        this.deepThought     = this._safeInstantiate('deepThought', () => new DeepThoughtEngine(this));
+        this.modelTrainer    = this._safeInstantiate('modelTrainer', () => new ModelTrainer(this));
         this.selfImprovement = this._safeInstantiate('selfImprovement', () => new SelfImprovementEngine(this));
         this.security        = this._safeInstantiate('security', () => new SecurityCouncil(this));
         this.securityPack    = this._safeInstantiate('securityPack', () => new SecurityExpertisePack());
