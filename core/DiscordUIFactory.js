@@ -170,5 +170,62 @@ export class DiscordUIFactory {
                 .setStyle(ButtonStyle.Danger)
         );
     }
+
+    /**
+     * Creates an Embed for a Manus Child Agent deployment.
+     */
+    static createAgentEmbed(agentData = {}) {
+        return new EmbedBuilder()
+            .setColor(Colors.Green)
+            .setTitle(`🤖 Manus Child Agent Deployed: [${agentData.name || 'Agent'}]`)
+            .setDescription(`**Role:** \`${agentData.role || 'Assistant'}\` | **Status:** \`${agentData.status || 'running'}\``)
+            .addFields(
+                { name: '🛠️ Scoped Tools', value: `\`${(agentData.tools || []).join(', ') || 'file, web, git'}\``, inline: true },
+                { name: '📂 Workspace', value: `\`${agentData.workingDir || agentData.dataDir || 'isolated'}\``, inline: true },
+                { name: '📋 Objective / Task', value: agentData.task ? String(agentData.task).slice(0, 1024) : 'Autonomous assistance', inline: false }
+            )
+            .setFooter({ text: 'Manus Dynamic Multi-Agent Engine • MAX' })
+            .setTimestamp();
+    }
+
+    /**
+     * Creates an Embed for Neural Model Distillation status.
+     */
+    static createDistillationEmbed(distillResult = {}) {
+        const isTriggered = distillResult.triggered;
+        const color = isTriggered ? Colors.Green : (distillResult.qualified ? Colors.Gold : Colors.Red);
+        const title = isTriggered
+            ? '🔥 Neural Weight Distillation Initiated'
+            : (distillResult.status === 'already_running'
+                ? '⚡ Neural Distillation In Progress'
+                : '📊 Neural Distillation Status');
+
+        return new EmbedBuilder()
+            .setColor(color)
+            .setTitle(title)
+            .setDescription(distillResult.reason || (isTriggered ? `Autonomous distillation spawned with PID \`${distillResult.pid}\`` : 'Qualification check completed.'))
+            .addFields(
+                { name: '📈 Verified Trajectories', value: `\`${distillResult.sampleCount || 0} / ${distillResult.minSamples || 50}\` samples`, inline: true },
+                { name: '🖥️ Hardware Acceleration', value: `CUDA: \`${distillResult.env?.cudaAvailable ? 'Yes' : 'No'}\` | Ollama: \`${distillResult.env?.ollamaAvailable ? 'Online' : 'Offline'}\``, inline: true }
+            )
+            .setFooter({ text: 'MAX ModelTrainer • Empirical Trajectory SFT/DPO' })
+            .setTimestamp();
+    }
+
+    /**
+     * Creates an Embed for WarpDrive workflow execution.
+     */
+    static createWarpWorkflowEmbed(workflowResult = {}) {
+        const isSuccess = workflowResult.success;
+        return new EmbedBuilder()
+            .setColor(isSuccess ? Colors.Green : Colors.Red)
+            .setTitle(`${isSuccess ? '⚡' : '❌'} WarpDrive Workflow: [${workflowResult.workflow || 'Custom'}]`)
+            .setDescription(`**Status:** \`${isSuccess ? 'Completed' : 'Failed'}\` | **Steps Executed:** \`${workflowResult.executedSteps || 0}\``)
+            .addFields(
+                { name: '📝 Output / Summary', value: (workflowResult.summary || workflowResult.error || 'Done').slice(0, 1024), inline: false }
+            )
+            .setFooter({ text: 'Warp AI-Native Terminal Engine • MAX' })
+            .setTimestamp();
+    }
 }
 

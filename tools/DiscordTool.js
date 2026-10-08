@@ -96,6 +96,219 @@ export function canProcessDiscordMessage({ authorId, guildId, channelId, mention
     return isOwner || allowed.has(String(authorId || ''));
 }
 
+export async function executeDiscordOperatorCommand({
+    commandContent,
+    rawContent = '',
+    isOperator = false,
+    maxInstance = null
+} = {}) {
+    const text = (commandContent || '').trim();
+
+    // 1. Status Command Handler (/status or @Max status)
+    if (/^\/?(?:cluster\s+)?status\s*[?!.]*$/i.test(text)) {
+        try {
+            const embed = DiscordUIFactory.createStatusEmbed(maxInstance);
+            return { handled: true, embeds: [embed] };
+        } catch (err) {
+            console.warn('[Discord] Status embed error:', err.message);
+            return { handled: true, content: `❌ Status embed error: ${err.message}` };
+        }
+    }
+
+    // 2. Standup Command Handler (/standup or @Max standup)
+    if (/^\/?(?:morning\s+)?standup\s*[?!.]*$/i.test(text)) {
+        try {
+            const standupScheduler = new DiscordStandupScheduler(maxInstance);
+            const embed = standupScheduler.buildStandupEmbed();
+            return { handled: true, embeds: [embed] };
+        } catch (err) {
+            console.warn('[Discord] Standup embed error:', err.message);
+            return { handled: true, content: `❌ Standup embed error: ${err.message}` };
+        }
+    }
+
+    // 3. Sandboxed Code Evaluation Handler (@Max run <code> or @Max eval <code>)
+    const codeMatch = /^(?:run|eval|execute)\b/i.test(text) && /```/i.test(rawContent || text);
+    if (codeMatch) {
+        if (!isOperator) return { handled: true, content: 'Only a configured MAX operator can execute code.' };
+        const code = DiscordCodeEvaluator.extractCode(rawContent || text);
+        if (code) {
+            const evalRes = await DiscordCodeEvaluator.evaluate(code);
+            const statusEmoji = evalRes.success ? '✅' : '❌';
+            const reply = [
+                `${statusEmoji} **Sandboxed Code Execution (${evalRes.executionTimeMs}ms)**`,
+                evalRes.stdout ? `\n**Console Output:**\n\`\`\`\n${evalRes.stdout}\n\`\`\`` : '',
+                evalRes.success ? `**Result:** \`${evalRes.result}\`` : `**Error:** \`${evalRes.error}\``
+            ].filter(Boolean).join('\n');
+            return { handled: true, content: reply };
+        }
+    }
+
+    // 4. Self-Improvement Proposals (/proposals)
+    if (/^(?:\/|@Max\s+)?proposals\b/i.test(text)) {
+        if (!isOperator) return { handled: true, content: 'Only a configured MAX operator can view proposals.' };
+        if (!maxInstance?.selfImprovement) {
+            return { handled: true, content: '❌ Self-improvement engine is not initialized.' };
+        }
+        const list = maxInstance.selfImprovement.list();
+        if (!list || list.length === 0) {
+            return { handled: true, content: 'ℹ️ No pending self-modification proposals in queue.' };
+        }
+        const lines = list.map(p => `• **\`${p.id}\`**: \`${p.file}\` (${p.changes} lines) — "${p.instruction.slice(0, 60)}..." [source: \`${p.source}\`]`);
+        return { handled: true, content: `📋 **Pending Self-Modification Proposals (${list.length}):**\n${lines.join('\n')}\n\n*Use \`@Max approve <id>\` or \`@Max deny <id>\` to manage.*` };
+    }
+
+    // 5. Approve Proposal (/approve <id>)
+    const approveMatch = text.match(/^(?:\/|@Max\s+)?approve\s+([a-f0-9]+)/i);
+    if (approveMatch) {
+        if (!isOperator) return { handled: true, content: 'Only a configured MAX operator can approve proposals.' };
+        if (!maxInstance?.selfImprovement) {
+            return { handled: true, content: '❌ Self-improvement engine is not initialized.' };
+        }
+        const id = approveMatch[1];
+        const result = await maxInstance.selfImprovement.approve(id);
+        if (result.success) {
+            return { handled: true, content: `✅ **Proposal \`${id}\` Approved & Applied!**\nFile: \`${result.file}\`\nBackup saved: \`${result.backup || 'verified'}\`` };
+        } else {
+            return { handled: true, content: `❌ **Failed to apply proposal \`${id}\`:** ${result.error}` };
+        }
+    }
+
+    // 6. Deny Proposal (/deny <id>)
+    const denyMatch = text.match(/^(?:\/|@Max\s+)?deny\s+([a-f0-9]+)/i);
+    if (denyMatch) {
+        if (!isOperator) return { handled: true, content: 'Only a configured MAX operator can deny proposals.' };
+        if (!maxInstance?.selfImprovement) {
+            return { handled: true, content: '❌ Self-improvement engine is not initialized.' };
+        }
+        const id = denyMatch[1];
+        const result = await maxInstance.selfImprovement.deny(id);
+        if (result.success) {
+            return { handled: true, content: `🛑 **Proposal \`${id}\` Denied & Staging Cleaned.** Target file unchanged.` };
+        } else {
+            return { handled: true, content: `❌ **Failed to deny proposal \`${id}\`:** ${result.error}` };
+        }
+    }
+
+    // 7. Direct Surgical Self-Modification (/self-mod <file> <instruction>)
+    const selfModMatch = text.match(/^(?:\/|@Max\s+)?(?:self-mod|mod)\s+([^\s]+)\s+([\s\S]+)/i);
+    if (selfModMatch) {
+        if (!isOperator) return { handled: true, content: 'Only a configured MAX operator can trigger self-mod.' };
+        if (!maxInstance?.selfImprovement) {
+            return { handled: true, content: '❌ Self-improvement engine is not initialized.' };
+        }
+        const targetFile = selfModMatch[1];
+        const instruction = selfModMatch[2].trim();
+        try {
+            const proposal = await maxInstance.selfImprovement.propose(instruction, {
+                source: 'discord_operator',
+                file: targetFile,
+                instruction
+            });
+            if (proposal) {
+                proposal._broadcastHandled = true;
+                const embed = DiscordUIFactory.createSelfImprovementEmbed(proposal);
+                const row = DiscordUIFactory.createSelfImprovementActionRow(proposal.id);
+                return { handled: true, embeds: [embed], components: [row] };
+            } else {
+                return { handled: true, content: '⚠️ Self-modification proposal could not be staged.' };
+            }
+        } catch (err) {
+            return { handled: true, content: `❌ Self-modification error: ${err.message}` };
+        }
+    }
+
+    // 8. Architectural Improvement (/improve <weakness>)
+    const improveMatch = text.match(/^(?:\/|@Max\s+)?(?:improve|self-improve)\s+([\s\S]+)/i);
+    if (improveMatch) {
+        if (!isOperator) return { handled: true, content: 'Only a configured MAX operator can trigger improvements.' };
+        if (!maxInstance?.selfImprovement) {
+            return { handled: true, content: '❌ Self-improvement engine is not initialized.' };
+        }
+        const weakness = improveMatch[1].trim();
+        try {
+            const proposal = await maxInstance.selfImprovement.propose(weakness, {
+                source: 'discord_operator'
+            });
+            if (proposal) {
+                proposal._broadcastHandled = true;
+                const embed = DiscordUIFactory.createSelfImprovementEmbed(proposal);
+                const row = DiscordUIFactory.createSelfImprovementActionRow(proposal.id);
+                return { handled: true, embeds: [embed], components: [row] };
+            } else {
+                return { handled: true, content: '⚠️ No safe low/medium-risk proposal could be generated for that weakness.' };
+            }
+        } catch (err) {
+            return { handled: true, content: `❌ Improvement error: ${err.message}` };
+        }
+    }
+
+    // 9. Manus Dynamic Child Agent (/build-agent <role> <task>)
+    const buildAgentMatch = text.match(/^(?:\/|@Max\s+)?build-agent\s+([a-zA-Z0-9_-]+)\s+([\s\S]+)/i);
+    if (buildAgentMatch) {
+        if (!isOperator) return { handled: true, content: 'Only a configured MAX operator can deploy child agents.' };
+        const role = buildAgentMatch[1].trim();
+        const task = buildAgentMatch[2].trim();
+        try {
+            const factory = maxInstance?.agentManager?.factory || maxInstance?.agents?.factory;
+            if (!factory) {
+                return { handled: true, content: '❌ Manus AgentFactory is not available in current MAX instance.' };
+            }
+            const childAgent = await factory.createAndDeploy({ role, task });
+            const embed = DiscordUIFactory.createAgentEmbed(childAgent.getStatus());
+            return { handled: true, embeds: [embed] };
+        } catch (err) {
+            return { handled: true, content: `❌ Failed to deploy child agent: ${err.message}` };
+        }
+    }
+
+    // 10. Neural Model Distillation (/distill [force])
+    const distillMatch = text.match(/^(?:\/|@Max\s+)?distill(?:\s+(force))?/i);
+    if (distillMatch) {
+        if (!isOperator) return { handled: true, content: 'Only a configured MAX operator can trigger model distillation.' };
+        const force = Boolean(distillMatch[1]);
+        try {
+            if (!maxInstance?.modelTrainer) {
+                return { handled: true, content: '❌ ModelTrainer engine is not initialized.' };
+            }
+            const distillRes = await maxInstance.modelTrainer.checkAndTriggerDistillation({ minSamples: 50, force });
+            const embed = DiscordUIFactory.createDistillationEmbed(distillRes);
+            return { handled: true, embeds: [embed] };
+        } catch (err) {
+            return { handled: true, content: `❌ Distillation trigger error: ${err.message}` };
+        }
+    }
+
+    // 11. WarpDrive Workflows (/warp <action> [args])
+    const warpMatch = text.match(/^(?:\/|@Max\s+)?warp\s+([a-zA-Z0-9_-]+)(?:\s+([\s\S]+))?/i);
+    if (warpMatch) {
+        if (!isOperator) return { handled: true, content: 'Only a configured MAX operator can execute WarpDrive workflows.' };
+        const action = warpMatch[1].trim().toLowerCase();
+        const rawArgs = (warpMatch[2] || '').trim();
+        try {
+            let params = {};
+            if (action === 'run') {
+                params = { name: rawArgs };
+            } else if (action === 'diagnose') {
+                params = { command: 'shell', stderr: rawArgs };
+            }
+            const res = await maxInstance?.tools?.execute?.('warp', action, params);
+            if (!res) {
+                return { handled: true, content: '❌ Warp tool is unavailable.' };
+            }
+            if (action === 'run') {
+                const embed = DiscordUIFactory.createWarpWorkflowEmbed(res);
+                return { handled: true, embeds: [embed] };
+            }
+            return { handled: true, content: `⚡ **Warp ${action.toUpperCase()}:**\n\`\`\`json\n${JSON.stringify(res, null, 2).slice(0, 1800)}\n\`\`\`` };
+        } catch (err) {
+            return { handled: true, content: `❌ Warp execution error: ${err.message}` };
+        }
+    }
+
+    return { handled: false };
+}
+
 // Discord's MessageContent is a PRIVILEGED intent — it must be toggled ON per-bot
 // in the Developer Portal. MAX#4417 is a different bot from SOMA, so it may not be
 // enabled; when it isn't, Discord rejects the gateway identify (close code 4014).
@@ -156,8 +369,54 @@ async function connectClient(token) {
             _reconnectAttempts = 0;
             console.log(`[Discord] ✅ Connected as ${_client.user.tag}`);
 
-            // ── Button Interactions Router ──────────────────────────────
+            // ── Interactions Router (Slash Commands & Action Buttons) ───
             _client.on('interactionCreate', async (interaction) => {
+                if (interaction.isChatInputCommand?.() || interaction.isCommand?.()) {
+                    const isOperator = isAuthorizedDiscordOperator(interaction.user?.id);
+                    const commandName = interaction.commandName;
+                    let commandContent = `/${commandName}`;
+                    if (commandName === 'build-agent') {
+                        const role = interaction.options?.getString?.('role') || 'developer';
+                        const task = interaction.options?.getString?.('task') || 'Autonomous engineering task';
+                        commandContent = `/build-agent ${role} ${task}`;
+                    } else if (commandName === 'distill') {
+                        const force = interaction.options?.getBoolean?.('force');
+                        commandContent = `/distill ${force ? 'force' : ''}`.trim();
+                    } else if (commandName === 'warp') {
+                        const action = interaction.options?.getString?.('action') || 'list';
+                        const name = interaction.options?.getString?.('name') || '';
+                        commandContent = `/warp ${action} ${name}`.trim();
+                    }
+
+                    try {
+                        await interaction.deferReply({ ephemeral: !isOperator });
+                        const res = await executeDiscordOperatorCommand({
+                            commandContent,
+                            rawContent: commandContent,
+                            isOperator,
+                            maxInstance: _maxInstance
+                        });
+
+                        if (res?.handled) {
+                            const payload = {};
+                            if (res.content) payload.content = res.content;
+                            if (res.embeds) payload.embeds = res.embeds;
+                            if (res.components) payload.components = res.components;
+                            await interaction.editReply(payload);
+                        } else {
+                            await interaction.editReply({ content: `Command \`/${commandName}\` acknowledged.` });
+                        }
+                    } catch (err) {
+                        console.warn(`[Discord] Slash command /${commandName} error:`, err.message);
+                        if (interaction.deferred || interaction.replied) {
+                            await interaction.editReply({ content: `❌ Command error: ${err.message}` });
+                        } else {
+                            await interaction.reply({ content: `❌ Command error: ${err.message}`, ephemeral: true });
+                        }
+                    }
+                    return;
+                }
+
                 if (!interaction.isButton()) return;
                 const [action, targetId] = interaction.customId.split(':');
                 try {
@@ -252,159 +511,26 @@ async function connectClient(token) {
                     return;
                 }
 
-                // 1. Status Command Handler (/status or @Max status)
+                // ── Operator Command Dispatcher (/status, /build-agent, /distill, /warp, /eval, /proposals, etc.) ──
                 const commandContent = msg.content.replace(/<@!?\d+>/g, '').trim();
                 const isOperator = isAuthorizedDiscordOperator(msg.author.id);
-                if (/^\/?(?:cluster\s+)?status\s*[?!.]*$/i.test(commandContent)) {
-                    try {
-                        const embed = DiscordUIFactory.createStatusEmbed(_maxInstance);
-                        await msg.reply({ embeds: [embed] });
-                        return;
-                    } catch (err) {
-                        console.warn('[Discord] Status embed error:', err.message);
-                    }
-                }
-
-                // 2. Standup Command Handler (/standup or @Max standup)
-                if (/^\/?(?:morning\s+)?standup\s*[?!.]*$/i.test(commandContent)) {
-                    try {
-                        const standupScheduler = new DiscordStandupScheduler(_maxInstance);
-                        const embed = standupScheduler.buildStandupEmbed();
-                        await msg.reply({ embeds: [embed] });
-                        return;
-                    } catch (err) {
-                        console.warn('[Discord] Standup embed error:', err.message);
-                    }
-                }
-
-                // 2. Sandboxed Code Evaluation Handler (@Max run <code> or @Max eval <code>)
-                if (isOperator && /^(?:run|eval|execute)\b/i.test(commandContent) && /```/i.test(commandContent)) {
-                    const code = DiscordCodeEvaluator.extractCode(msg.content);
-                    if (code) {
-                        msg.channel?.sendTyping?.().catch(() => {});
-                        const evalRes = await DiscordCodeEvaluator.evaluate(code);
-                        const statusEmoji = evalRes.success ? '✅' : '❌';
-                        const reply = [
-                            `${statusEmoji} **Sandboxed Code Execution (${evalRes.executionTimeMs}ms)**`,
-                            evalRes.stdout ? `\n**Console Output:**\n\`\`\`\n${evalRes.stdout}\n\`\`\`` : '',
-                            evalRes.success ? `**Result:** \`${evalRes.result}\`` : `**Error:** \`${evalRes.error}\``
-                        ].filter(Boolean).join('\n');
-                        await msg.reply(discordMessagePayload(reply));
+                try {
+                    const opCmdRes = await executeDiscordOperatorCommand({
+                        commandContent,
+                        rawContent: msg.content,
+                        isOperator,
+                        maxInstance: _maxInstance
+                    });
+                    if (opCmdRes?.handled) {
+                        const replyPayload = {};
+                        if (opCmdRes.content) replyPayload.content = opCmdRes.content;
+                        if (opCmdRes.embeds) replyPayload.embeds = opCmdRes.embeds;
+                        if (opCmdRes.components) replyPayload.components = opCmdRes.components;
+                        await msg.reply(replyPayload);
                         return;
                     }
-                }
-
-                // 3. Self-Improvement Command Handlers (DeepSeek Flash Powered)
-                // 3a. List Proposals
-                if (isOperator && /^(?:\/|@Max\s+)?proposals\b/i.test(commandContent)) {
-                    if (!_maxInstance?.selfImprovement) {
-                        await msg.reply('❌ Self-improvement engine is not initialized.');
-                        return;
-                    }
-                    const list = _maxInstance.selfImprovement.list();
-                    if (!list || list.length === 0) {
-                        await msg.reply('ℹ️ No pending self-modification proposals in queue.');
-                        return;
-                    }
-                    const lines = list.map(p => `• **\`${p.id}\`**: \`${p.file}\` (${p.changes} lines) — "${p.instruction.slice(0, 60)}..." [source: \`${p.source}\`]`);
-                    await msg.reply(`📋 **Pending Self-Modification Proposals (${list.length}):**\n${lines.join('\n')}\n\n*Use \`@Max approve <id>\` or \`@Max deny <id>\` to manage.*`);
-                    return;
-                }
-
-                // 3b. Approve Proposal
-                const approveMatch = isOperator && commandContent.match(/^(?:\/|@Max\s+)?approve\s+([a-f0-9]+)/i);
-                if (approveMatch) {
-                    if (!_maxInstance?.selfImprovement) {
-                        await msg.reply('❌ Self-improvement engine is not initialized.');
-                        return;
-                    }
-                    const id = approveMatch[1];
-                    msg.channel?.sendTyping?.().catch(() => {});
-                    const result = await _maxInstance.selfImprovement.approve(id);
-                    if (result.success) {
-                        await msg.reply(`✅ **Proposal \`${id}\` Approved & Applied!**\nFile: \`${result.file}\`\nBackup saved: \`${result.backup || 'verified'}\``);
-                    } else {
-                        await msg.reply(`❌ **Failed to apply proposal \`${id}\`:** ${result.error}`);
-                    }
-                    return;
-                }
-
-                // 3c. Deny Proposal
-                const denyMatch = isOperator && commandContent.match(/^(?:\/|@Max\s+)?deny\s+([a-f0-9]+)/i);
-                if (denyMatch) {
-                    if (!_maxInstance?.selfImprovement) {
-                        await msg.reply('❌ Self-improvement engine is not initialized.');
-                        return;
-                    }
-                    const id = denyMatch[1];
-                    const result = await _maxInstance.selfImprovement.deny(id);
-                    if (result.success) {
-                        await msg.reply(`🛑 **Proposal \`${id}\` Denied & Staging Cleaned.** Target file unchanged.`);
-                    } else {
-                        await msg.reply(`❌ **Failed to deny proposal \`${id}\`:** ${result.error}`);
-                    }
-                    return;
-                }
-
-                // 3d. Direct Surgical Self-Modification (@Max self-mod <file> <instruction>)
-                const selfModMatch = isOperator && commandContent.match(/^(?:\/|@Max\s+)?(?:self-mod|mod)\s+([^\s]+)\s+([\s\S]+)/i);
-                if (selfModMatch) {
-                    if (!_maxInstance?.selfImprovement) {
-                        await msg.reply('❌ Self-improvement engine is not initialized.');
-                        return;
-                    }
-                    const targetFile = selfModMatch[1];
-                    const instruction = selfModMatch[2].trim();
-                    msg.channel?.sendTyping?.().catch(() => {});
-                    await msg.reply(`🔧 **DeepSeek Flash Self-Modification Triggered**\n• Target: \`${targetFile}\`\n• Instruction: "${instruction}"\nGenerating AST-safe surgical changes via DeepSeek Flash (\`tier: 'code'\`)...`);
-
-                    try {
-                        const proposal = await _maxInstance.selfImprovement.propose(instruction, {
-                            source: 'discord_operator',
-                            file: targetFile,
-                            instruction
-                        });
-                        if (proposal) {
-                            proposal._broadcastHandled = true;
-                            const embed = DiscordUIFactory.createSelfImprovementEmbed(proposal);
-                            const row = DiscordUIFactory.createSelfImprovementActionRow(proposal.id);
-                            await msg.reply({ embeds: [embed], components: [row] });
-                        } else {
-                            await msg.reply(`⚠️ Self-modification proposal could not be staged. (Check logs for syntax/AST validation or anti-lobotomy flags).`);
-                        }
-                    } catch (err) {
-                        await msg.reply(`❌ Self-modification error: ${err.message}`);
-                    }
-                    return;
-                }
-
-                // 3e. Architectural Improvement Proposal (@Max improve <weakness>)
-                const improveMatch = isOperator && commandContent.match(/^(?:\/|@Max\s+)?(?:improve|self-improve)\s+([\s\S]+)/i);
-                if (improveMatch) {
-                    if (!_maxInstance?.selfImprovement) {
-                        await msg.reply('❌ Self-improvement engine is not initialized.');
-                        return;
-                    }
-                    const weakness = improveMatch[1].trim();
-                    msg.channel?.sendTyping?.().catch(() => {});
-                    await msg.reply(`🧠 **DeepSeek Flash Codebase Mapping Triggered**\n• Weakness/Goal: "${weakness}"\nMapping architectural target files and synthesizing surgical patch...`);
-
-                    try {
-                        const proposal = await _maxInstance.selfImprovement.propose(weakness, {
-                            source: 'discord_operator'
-                        });
-                        if (proposal) {
-                            proposal._broadcastHandled = true;
-                            const embed = DiscordUIFactory.createSelfImprovementEmbed(proposal);
-                            const row = DiscordUIFactory.createSelfImprovementActionRow(proposal.id);
-                            await msg.reply({ embeds: [embed], components: [row] });
-                        } else {
-                            await msg.reply(`⚠️ No safe low/medium-risk proposal could be generated for that weakness. (High-risk changes are autonomously rejected).`);
-                        }
-                    } catch (err) {
-                        await msg.reply(`❌ Improvement error: ${err.message}`);
-                    }
-                    return;
+                } catch (cmdErr) {
+                    console.warn('[Discord] Operator command error:', cmdErr.message);
                 }
 
                 const payload = {

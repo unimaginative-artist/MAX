@@ -124,4 +124,44 @@ describe('ModelTrainer', () => {
         expect(dpo[0].chosen).toContain('Created sum function successfully.');
         expect(dpo[0].rejected).toContain('Failed due to syntax error.');
     });
+
+    test('checkAndTriggerDistillation evaluates qualification threshold correctly', async () => {
+        const datasetDir = path.join(tmpDir, 'dataset');
+        await fs.mkdir(datasetDir, { recursive: true });
+        const alpacaPath = path.join(datasetDir, 'trajectories_alpaca.json');
+
+        // Write 10 mock trajectories
+        const mockSamples = Array.from({ length: 10 }, (_, i) => ({
+            instruction: `Task ${i}`,
+            input: '',
+            output: `Result ${i}`
+        }));
+        await fs.writeFile(alpacaPath, JSON.stringify(mockSamples));
+
+        const trainer = new ModelTrainer(null, {
+            baseDir: tmpDir,
+            datasetDir
+        });
+
+        // Test with default threshold 50 -> should not qualify
+        const resultNotQualified = await trainer.checkAndTriggerDistillation({ minSamples: 50 });
+        expect(resultNotQualified.qualified).toBe(false);
+        expect(resultNotQualified.triggered).toBe(false);
+        expect(resultNotQualified.sampleCount).toBe(10);
+        expect(resultNotQualified.minSamples).toBe(50);
+        expect(resultNotQualified.reason).toContain('Insufficient verified trajectories');
+
+        // Test with lower threshold 5 -> qualifies
+        const resultQualifiedDryRun = await trainer.checkAndTriggerDistillation({ minSamples: 5, dryRun: true });
+        expect(resultQualifiedDryRun.qualified).toBe(true);
+        expect(resultQualifiedDryRun.triggered).toBe(false);
+        expect(resultQualifiedDryRun.status).toBe('dry_run');
+        expect(resultQualifiedDryRun.sampleCount).toBe(10);
+
+        // Test with force: true -> qualifies even with minSamples 100
+        const resultForcedDryRun = await trainer.checkAndTriggerDistillation({ minSamples: 100, force: true, dryRun: true });
+        expect(resultForcedDryRun.qualified).toBe(true);
+        expect(resultForcedDryRun.status).toBe('dry_run');
+    }, 20000);
 });
+

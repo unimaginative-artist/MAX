@@ -192,4 +192,111 @@ export class ModelTrainer {
 
         return { promoted: true, modelName, tier };
     }
+
+    /**
+     * Inspects empirical verified trajectories and decides if conditions
+     * for autonomous model distillation are met.
+     * @param {Object} options
+     * @param {number} [options.minSamples=50] - Threshold of verified trajectories required
+     * @param {boolean} [options.force=false] - Force launch even if below threshold
+     * @param {boolean} [options.dryRun=false] - Run evaluation without spawning training subprocess
+     */
+    async checkAndTriggerDistillation({ minSamples = 50, force = false, dryRun = false, env: customEnv = null } = {}) {
+        let sampleCount = 0;
+        const alpacaPath = path.join(this.datasetDir, 'trajectories_alpaca.json');
+        const dbPath = path.join(this.baseDir, '.max', 'execution-jobs.db');
+
+        // Check if dataset exists on disk, otherwise compile from db if available
+        if (fs.existsSync(alpacaPath)) {
+            try {
+                const data = JSON.parse(fs.readFileSync(alpacaPath, 'utf8'));
+                if (Array.isArray(data)) sampleCount = data.length;
+            } catch {}
+        } else if (fs.existsSync(dbPath)) {
+            try {
+                const compiled = await this.prepareDataset();
+                sampleCount = compiled.alpacaCount || 0;
+            } catch {}
+        }
+
+        const qualified = force || sampleCount >= minSamples;
+
+        if (!qualified) {
+            return {
+                qualified: false,
+                triggered: false,
+                sampleCount,
+                minSamples,
+                reason: `Insufficient verified trajectories (${sampleCount}/${minSamples})`
+            };
+        }
+
+        const env = customEnv || this._cachedEnv || await this.checkEnvironment();
+        this._cachedEnv = env;
+
+        if (dryRun) {
+            return {
+                qualified: true,
+                triggered: false,
+                sampleCount,
+                minSamples,
+                status: 'dry_run',
+                env
+            };
+        }
+
+        if (this._activeTraining && !this._activeTraining.killed) {
+            return {
+                qualified: true,
+                triggered: false,
+                sampleCount,
+                minSamples,
+                status: 'already_running',
+                pid: this._activeTraining.pid,
+                env
+            };
+        }
+
+        if (!fs.existsSync(this.trainingScript)) {
+            return {
+                qualified: true,
+                triggered: false,
+                sampleCount,
+                minSamples,
+                error: `Training script not found at ${this.trainingScript}`,
+                env
+            };
+        }
+
+        try {
+            const pythonCmd = env.pythonAvailable ? 'python' : 'python3';
+            const child = spawn(pythonCmd, [this.trainingScript], {
+                cwd: this.baseDir,
+                detached: true,
+                stdio: 'ignore',
+                windowsHide: true
+            });
+            child.unref();
+            this._activeTraining = child;
+
+            return {
+                qualified: true,
+                triggered: true,
+                sampleCount,
+                minSamples,
+                status: 'started',
+                pid: child.pid,
+                env
+            };
+        } catch (err) {
+            return {
+                qualified: true,
+                triggered: false,
+                sampleCount,
+                minSamples,
+                error: err.message,
+                env
+            };
+        }
+    }
 }
