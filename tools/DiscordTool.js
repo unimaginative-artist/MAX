@@ -715,7 +715,7 @@ Actions:
             const allowedDmUsers = allowedDmUserIds().size;
             return {
                 success:   true,
-                connected: _connected,
+                connected: _connected && (_client?.ws?.status === 0),
                 bot:       _client?.user?.tag || null,
                 guilds:    _client?.guilds?.cache?.size || 0,
                 monitored: [..._monitored.entries()].map(([id, info]) => ({ id, ...info })),
@@ -724,6 +724,8 @@ Actions:
                 reconnectAttempts: _reconnectAttempts,
                 lastConnectedAt: _lastConnectedAt,
                 lastError: _lastError,
+                wsStatus: _client?.ws?.status ?? null,
+                ping: _client?.ws?.ping ?? null,
                 responderWired: typeof DiscordTool.onRespond === 'function',
                 dmEnabled: allowedDmUsers > 0,
                 allowedDmUsers,
@@ -833,6 +835,47 @@ export async function autoConnectDiscord(max) {
                 if (ch) _monitored.set(channelId, { channelName: ch.name, guildName: ch.guild?.name || 'DM' });
             } catch { /* channel may have been deleted */ }
         }
+        // Process any recent direct messages from authorized operators received during offline/reboot
+        try {
+            const allowedUsers = allowedDmUserIds();
+            for (const userId of allowedUsers) {
+                const user = await _client.users.fetch(userId).catch(() => null);
+                if (!user) continue;
+                const dmChannel = await user.createDM().catch(() => null);
+                if (!dmChannel) continue;
+                const recent = await dmChannel.messages.fetch({ limit: 5 }).catch(() => null);
+                if (!recent || recent.size === 0) continue;
+                const msgs = [...recent.values()].sort((a, b) => a.createdTimestamp - b.createdTimestamp);
+                const lastMsg = msgs[msgs.length - 1];
+                if (lastMsg.author.id === userId && (Date.now() - lastMsg.createdTimestamp < 30 * 60 * 1000)) {
+                    console.log(`[Discord] 📬 Processing pending DM from ${user.username} received during offline window: "${lastMsg.content}"`);
+                    const payload = {
+                        author: user.username,
+                        authorId: user.id,
+                        channel: 'DM',
+                        channelId: dmChannel.id,
+                        content: lastMsg.content,
+                        messageId: lastMsg.id,
+                        guildId: null,
+                        isDirectMessage: true,
+                        ts: lastMsg.createdTimestamp
+                    };
+                    if (DiscordTool.onRespond) {
+                        setImmediate(async () => {
+                            try {
+                                const reply = await DiscordTool.onRespond(payload);
+                                if (reply) await lastMsg.reply(discordMessagePayload(reply));
+                            } catch (e) {
+                                console.warn('[Discord] Catch-up DM reply error:', e.message);
+                            }
+                        });
+                    }
+                }
+            }
+        } catch (dmErr) {
+            console.warn('[Discord] Catch-up DM check failed:', dmErr.message);
+        }
+
         console.log(`[Discord] ♻️  Auto-connected as ${_client?.user?.tag} (${_monitored.size} channels monitored)`);
         return true;
     } catch (err) {

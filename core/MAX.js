@@ -596,7 +596,7 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
 
 
             // Conversational activity / check-in intent (e.g. "what do you have going on today", "working on anything?", "how you feeling today?")
-            const activityCheckIntent = /\b(what(?:'s| are you) (?:up to|doing|working on|happening)|what do you have going on|you working on anything|what'?s (?:the )?latest|just checking|check in|checking in|how (?:r u|are you|you|is it|things|are things)(?: feeling| going| doing)?|how(?:'s| is) it going|how you feeling)\b/i.test(content);
+            const activityCheckIntent = /\b(what(?:'s| are you) (?:up to|doing|working on|happening)|what do you have going on|you working on anything|what'?s (?:the )?latest|just checking|check in|checking in|how (?:have (?:you|things) been|have u been|'ve you been|r u|are you|you|is it|things|are things)(?: feeling| going| doing)?|how(?:'s| is) (?:it going|everything)|how you feeling)\b/i.test(content);
             if (activityCheckIntent && isAuthorizedDiscordOperator(payload?.authorId)) {
                 let activeTitles = '';
                 if (this.jobStore?.listActiveUserJobs) {
