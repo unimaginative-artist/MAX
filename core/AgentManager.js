@@ -8,6 +8,7 @@
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { Choko } from '../Choko/Agent.js';
+import { AgentFactory } from './AgentFactory.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -15,10 +16,11 @@ export class AgentManager {
     constructor(max) {
         this.max = max;
         this.agents = new Map(); // name -> agent instance
+        this.factory = new AgentFactory(max);
     }
 
     /**
-     * Boot up a child agent by name.
+     * Boot up a child agent by name or blueprint.
      */
     async boot(name = 'Choko', config = {}) {
         if (this.agents.has(name)) {
@@ -35,15 +37,43 @@ export class AgentManager {
                 userName: this.max.profile?.getName() || 'User',
                 economics: this.max.economics
             });
+        } else if (config.blueprint) {
+            agent = await this.factory.createAgent(config.blueprint, config);
         } else {
-            throw new Error(`Unknown agent type: ${name}`);
+            try {
+                agent = await this.factory.bootFromBlueprint(name, config);
+            } catch (err) {
+                throw new Error(`Unknown agent type or missing blueprint for: ${name} (${err.message})`);
+            }
         }
-
 
         await agent.initialize();
         this.agents.set(name, agent);
         
         return agent;
+    }
+
+    /**
+     * Synthesize, verify, and deploy a new child agent from specification in one step.
+     */
+    async createAndDeploy(spec) {
+        const blueprint = this.factory.synthesizeBlueprint(spec);
+        const agent = await this.factory.createAgent(blueprint);
+        const verification = await this.factory.verifyAgent(agent);
+        if (!verification.success) {
+            await agent.shutdown();
+            throw new Error(`Child agent "${blueprint.name}" failed verification: ${verification.error}`);
+        }
+        this.agents.set(blueprint.name, agent);
+        console.log(`[AgentManager] ✅ Deployed child agent "${blueprint.name}" (${blueprint.role})`);
+        return agent;
+    }
+
+    /**
+     * List all saved agent blueprints.
+     */
+    listBlueprints() {
+        return this.factory.listBlueprints();
     }
 
     /**
