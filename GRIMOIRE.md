@@ -1,5 +1,5 @@
 # 📜 THE GRIMOIRE (v5.0)
-## Current Session State: LEVEL 66.0 (AUTONOMOUS META-LEARNING, INFERENCE SCALING, WORKTREE SANDBOX & TRAJECTORY DISTILLATION)
+## Current Session State: LEVEL 66.3 (DISCORD GATEWAY SELF-HEALING, OFFLINE DM CATCHUP, META-LEARNING & INFERENCE SCALING)
 
 ### 🔱 Physical Reality (Port & Host Mappings)
 - **Machine B Worker Node (Port 3100)**: Dedicated local-first cluster worker daemon (`192.168.1.250:3100`, `MAX_NODE_ID=machine_b`, `MAX_CLUSTER_ROLE=worker`, `MAX_AUTO_APPROVE=all`, `protocolVersion: 2`). Verified live with full REST & WebSocket API, persistent MCP servers (Playwright, Filesystem, Memory), and active Discord integration.
@@ -43,6 +43,12 @@
 26. **Quantitative Cluster Trading Engine (`core/quant/`)**: Autonomous multi-asset technical math (Wilder RSI, Bollinger Bands, ATR, zero-lookahead pivots, Multi-Peak Divergence), event-driven backtesting, and LAN signal streaming.
 
 ### 🛠️ Active Technical Hurdles
+- [x] **Discord Gateway Self-Healing, Offline DM Catchup & Intent Routing (Level 66.3)**:
+  1. Root Cause Resolution: Diagnosed why MAX was unresponsive to Barry's DM ("How have you been?" sent at `2026-10-08T02:03:48Z`). MAX's background API process had restarted and connected at `02:13:39Z` (10 minutes after message sent); Discord gateway `messageCreate` event never fires retroactively for messages sent while a bot is offline.
+  2. Gateway Reconnection & Telemetry: Refreshed the live daemon's Discord gateway session via `reconnect` action (`http://localhost:3100/api/command`), bound live WebSocket status verification (`_connected && ws.status === 0`), and exposed real-time `wsStatus` & `ping` telemetry in `DiscordTool.status()`.
+  3. Offline DM Catchup Engine (`tools/DiscordTool.js`): Implemented boot/reconnect inspection of authorized operator DM channels (`allowedDmUserIds`). Any inbound DM received within a 30-minute window prior to connection that was left unanswered is automatically ingested into `DiscordTool.onRespond` and replied to immediately upon boot.
+  4. Conversational Activity Check-In Expansion (`core/MAX.js`): Enhanced `activityCheckIntent` pattern to capture "how have you been", "how've you been", "how have things been", and related colloquial greetings so check-ins are grounded immediately with active task telemetry.
+  5. Live Verification: Sent outbound verification reply (`1557755534948434012`) directly to Barry's Discord DM channel (`1518782114651177025`); ran full regression test suite (67 suites, 514/514 tests green).
 - [x] **Autonomous Meta-Learning, Inference Scaling, Worktree Sandboxing & Trajectory Distillation (Level 66.0)**:
   1. Candidate Sandbox Worktrees (`core/CandidateSandbox.js`): Isolated throwaway git worktrees mirroring dirty files with junction link protections. 100% test coverage.
   2. Objective Fitness Gate (`core/EvalHarness.js`): Parse Jest JSON, compare baseline vs candidate scores, cache baseline fingerprints in `.max/eval`, enforce zero regressions. Verified via live smoke test on `TextSanitizer.js` (rejected 33 regressions in sabotaged candidate, accepted benign change with 0 regressions).
