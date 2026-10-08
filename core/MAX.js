@@ -90,6 +90,7 @@ import { GameWorldTool }      from '../tools/GameWorldTool.js';
 import { GameCodeTool }       from '../tools/GameCodeTool.js';
 import { GameAssetFetcherTool } from '../tools/GameAssetFetcher.js';
 import { OfficeTool }           from '../tools/OfficeTool.js';
+import { WarpWorkflowTool }     from '../tools/WarpWorkflowTool.js';
 import { SocialArbiter }         from './SocialArbiter.js';
 import { RemoteSwarmWorker }          from './RemoteSwarmWorker.js';
 import { ClusterTaskRuntime }         from './ClusterTaskRuntime.js';
@@ -406,6 +407,7 @@ export class MAX extends EventEmitter {
         this.tools.register(GameCodeTool);
         this.tools.register(GameAssetFetcherTool);
         this.tools.register(ObservationTool);
+        this.tools.register(WarpWorkflowTool);
         const officeToolInstance = new OfficeTool(this);
         this.tools.register({
             name: 'office',
