@@ -131,6 +131,33 @@ describe('DiscordSlashBridge Operator Commands', () => {
         expect(resWarp.content).toContain('Only a configured MAX operator');
     });
 
+    it('dispatches /rsi radar command and generates live signal embed', async () => {
+        const originalFetch = global.fetch;
+        global.fetch = async () => ({
+            json: async () => ({
+                code: '0',
+                data: Array.from({ length: 30 }, (_, i) => [
+                    1700000000000 + i * 3600000,
+                    '100', '105', '95', String(100 + (i % 2 === 0 ? 2 : -2)), '500'
+                ])
+            })
+        });
+
+        try {
+            const res = await executeDiscordOperatorCommand({
+                commandContent: '/rsi SOL 1H',
+                isOperator: true,
+                maxInstance: mockMax
+            });
+
+            expect(res.handled).toBe(true);
+            expect(res.embeds).toBeDefined();
+            expect(res.embeds[0].data.title).toContain('Market Radar');
+        } finally {
+            global.fetch = originalFetch;
+        }
+    });
+
     it('ignores unrecognized non-command messages', async () => {
         const res = await executeDiscordOperatorCommand({
             commandContent: 'Hey Max how are you doing today?',

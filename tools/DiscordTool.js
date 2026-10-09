@@ -306,6 +306,42 @@ export async function executeDiscordOperatorCommand({
         }
     }
 
+    // 12. Quantitative Live RSI Radar (/rsi [symbol] [timeframe])
+    const rsiMatch = text.match(/^(?:\/|@Max\s+)?(?:rsi|radar)\b(?:\s+([a-zA-Z0-9_-]+))?(?:\s+([a-zA-Z0-9]+))?/i);
+    if (rsiMatch) {
+        let sym = (rsiMatch[1] || 'SOL').toUpperCase();
+        const tf = rsiMatch[2] || '1H';
+        if (!sym.includes('-')) sym = `${sym}-USDT-SWAP`;
+        try {
+            const { calculateRSI } = await import('../core/quant/TechnicalIndicators.js');
+            const res = await fetch(`https://www.okx.com/api/v5/market/candles?instId=${sym}&bar=${tf}&limit=50`, {
+                headers: { 'Accept': 'application/json' },
+                signal: AbortSignal.timeout(6000)
+            });
+            const data = await res.json();
+            if (data.code === '0' && Array.isArray(data.data) && data.data.length > 15) {
+                const closes = data.data.map(r => Number(r[4])).reverse();
+                const rsiSeries = calculateRSI(closes, 14);
+                const currentRsi = rsiSeries[rsiSeries.length - 1];
+                const lastPrice = closes[closes.length - 1];
+                const action = currentRsi < 35 ? 'Oversold (Accumulate)' : (currentRsi > 65 ? 'Overbought (Take Profit)' : 'Neutral / Rangebound');
+                const embed = DiscordUIFactory.createFinanceSignalEmbed({
+                    symbol: sym,
+                    action,
+                    price: lastPrice.toFixed(2),
+                    confidence: Math.round(Math.abs(50 - currentRsi) * 2),
+                    indicator: `Wilder RSI(14) [${tf}]: ${currentRsi.toFixed(1)}`,
+                    strategy: 'Quantitative Sentinel Radar',
+                    reason: `Live OKX Public Feed • Price: $${lastPrice.toFixed(2)} | RSI(14): ${currentRsi.toFixed(2)}`
+                });
+                return { handled: true, embeds: [embed] };
+            }
+            return { handled: true, content: `⚠️ Could not fetch valid candles for \`${sym}\` on timeframe \`${tf}\`.` };
+        } catch (err) {
+            return { handled: true, content: `❌ RSI calculation error: ${err.message}` };
+        }
+    }
+
     return { handled: false };
 }
 
@@ -386,6 +422,10 @@ async function connectClient(token) {
                         const action = interaction.options?.getString?.('action') || 'list';
                         const name = interaction.options?.getString?.('name') || '';
                         commandContent = `/warp ${action} ${name}`.trim();
+                    } else if (commandName === 'rsi') {
+                        const symbol = interaction.options?.getString?.('symbol') || 'SOL';
+                        const timeframe = interaction.options?.getString?.('timeframe') || '1H';
+                        commandContent = `/rsi ${symbol} ${timeframe}`.trim();
                     }
 
                     try {
