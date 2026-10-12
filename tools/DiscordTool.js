@@ -390,10 +390,12 @@ async function connectClient(token) {
                 console.warn('[Discord] MessageContent intent not enabled for MAX#4417 — reconnecting without it (DMs + @mentions still work). Enable "Message Content Intent" in the Developer Portal for full channel reading.');
                 _intentSet = _BASIC_INTENTS;
                 scheduleReconnect(1000);
+            } else {
+                scheduleReconnect(5000);
             }
             reject(error);
         };
-        const timeout = setTimeout(() => fail(new Error('Discord login timed out after 15s')), 15_000);
+        const timeout = setTimeout(() => fail(new Error('Discord login timed out after 45s')), 45_000);
 
         _client.once('ready', () => {
             if (settled) return;
