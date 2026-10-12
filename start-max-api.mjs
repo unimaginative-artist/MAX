@@ -49,7 +49,7 @@ process.on('SIGTERM', () => {
 // Brain loads provider credentials from config/api-keys.env. This launcher also
 // needs its own routing and coordinator settings from the workspace .env.
 if (existsSync('.env')) {
-    const launchKeys = new Set(['MAX_LOCAL_FIRST', 'MAX_PRIME_URL', 'MAX_PRIME_API_KEY', 'SOMA_URL', 'MAX_DAILY_BUDGET']);
+    const launchKeys = new Set(['BRAVE_SEARCH_API_KEY', 'MAX_LOCAL_FIRST', 'MAX_PRIME_URL', 'MAX_PRIME_API_KEY', 'SOMA_URL', 'MAX_DAILY_BUDGET']);
     for (const line of readFileSync('.env', 'utf8').split(/\r?\n/)) {
         const match = line.match(/^\s*([A-Za-z_][A-Za-z_0-9]*)\s*=\s*(.*?)\s*$/);
         if (!match || !launchKeys.has(match[1]) || process.env[match[1]] !== undefined) continue;

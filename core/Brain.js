@@ -290,11 +290,16 @@ export class Brain {
     // ─── Code tier — deepseek-reasoner, SOMA QuadBrain, or local code model ──
     async _runCode(prompt, systemPrompt, temperature, maxTokens, onToken = null, messages = null, signal = null) {
         // Priority 1: Cloud DeepSeek (if API key present and cloud allowed)
-        if (this._cloudAllowed() && this._validKey(this._smart.deepseekKey)) {
+        if (this._cloudAllowed() && this._validKey(this._smart.deepseekKey) && (!this._deepseek402Until || Date.now() > this._deepseek402Until)) {
             try {
                 return await this._deepseek(prompt, systemPrompt, temperature, maxTokens, this._smart.deepseekCodeModel, onToken, messages, this.codeTimeout, signal);
             } catch (err) {
-                console.warn(`[Brain] Code tier DeepSeek error: ${err.message} — trying SOMA QuadBrain`);
+                if (err.message && err.message.includes('402')) {
+                    this._deepseek402Until = Date.now() + 300_000;
+                    console.warn(`[Brain] ⚠️ DeepSeek API returned HTTP 402 (Insufficient Balance). Pausing cloud calls for 5m. Falling back to SOMA/local.`);
+                } else {
+                    console.warn(`[Brain] Code tier DeepSeek error: ${err.message} — trying SOMA QuadBrain`);
+                }
             }
         }
 
@@ -345,11 +350,16 @@ export class Brain {
             return this._runFast(prompt, systemPrompt, temperature, maxTokens, onToken, messages, signal);
         }
 
-        if (this._validKey(this._smart.deepseekKey)) {
+        if (this._validKey(this._smart.deepseekKey) && (!this._deepseek402Until || Date.now() > this._deepseek402Until)) {
             try {
                 return await this._deepseek(prompt, systemPrompt, temperature, maxTokens, null, onToken, messages, this.smartTimeout, signal);
             } catch (err) {
-                console.warn(`[Brain] Smart tier DeepSeek error: ${err.message} — trying SOMA QuadBrain`);
+                if (err.message && err.message.includes('402')) {
+                    this._deepseek402Until = Date.now() + 300_000;
+                    console.warn(`[Brain] ⚠️ DeepSeek API returned HTTP 402 (Insufficient Balance). Pausing cloud calls for 5m. Falling back to SOMA/local.`);
+                } else {
+                    console.warn(`[Brain] Smart tier DeepSeek error: ${err.message} — trying SOMA QuadBrain`);
+                }
             }
         }
 

@@ -625,7 +625,12 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
                 return this.getWorkstationCapabilitiesSummary();
             }
 
-            const followUpIntent = /\b(what did you find|any update|status|let me know|figure out|check|find out|get back|report back|tell me when)\b/i.test(content);
+            const wordCount = content.split(/\s+/).length;
+            const followUpIntent = (
+                /\b(what did you find|any update|let me know what you found|did you find out|get back to me|report back to me|tell me when (?:you're done|it's ready))\b/i.test(content)
+                || (wordCount <= 6 && /^(?:status|any updates?|check\??|results?\??)$/i.test(content))
+                || /\b(?:check (?:on|up on) (?:that|it|the task|the job|the execution))\b/i.test(content)
+            );
             if (followUpIntent && isAuthorizedDiscordOperator(payload?.authorId)) {
                 const requestedJobId = content.match(/\bjob_[A-Za-z0-9_]+\b/)?.[0];
                 const job = requestedJobId ? this.jobStore?.getJob(requestedJobId)
@@ -646,7 +651,7 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
                 }
             }
 
-            const hasActionKeywords = /\b(scour|search|read|cat|list|dir|find|grep|run|check|status|log|inspect|show|treesearch|recombine|diverge)\b/i.test(content);
+            const hasActionKeywords = /\b(scour|search|read|cat|list|dir|find|grep|run|check|status|log|inspect|show|treesearch|recombine|diverge|scrape|crawl|browse|lookup|look\s+up|look\s+into|extract|compile)\b/i.test(content);
             const allowTools = isAuthorizedDiscordOperator(payload?.authorId) && (hasActionKeywords || isExplicitQuestion);
 
             // Maintain rolling conversation history per channel / DM (last 8 turns)
