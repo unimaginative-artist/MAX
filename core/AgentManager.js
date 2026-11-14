@@ -77,6 +77,82 @@ export class AgentManager {
     }
 
     /**
+     * Orchestrate an end-to-end task execution using a dynamically forged team of child agents (Manus-style).
+     * 1. Decomposes the high-level goal into specialized roles (scout, coder, auditor, verifier, synthesizer, etc.).
+     * 2. Forges child agent instances with specialized system prompts and tools.
+     * 3. Orchestrates execution across teammates, passing context and accumulating findings/artifacts.
+     * 4. Synthesizes final team deliverables and safely cleans up temporary agents.
+     *
+     * @param {string} goalPrompt - High level goal to accomplish.
+     * @param {Object} options - Configuration overrides (useSandbox, maxStepsPerAgent, etc.)
+     * @returns {Promise<Object>} Execution report with team breakdown, subtask outputs, and final artifacts.
+     */
+    async executeTaskWithTeam(goalPrompt, options = {}) {
+        const teamBlueprints = await this.factory.decomposeTaskToTeam(goalPrompt, options);
+        const teamMap = await this.factory.forgeTeam(teamBlueprints, {
+            ...options,
+            sandboxDir: options.sandboxDir || options.cwd
+        });
+        const team = Array.from(teamMap.values());
+
+        const startTime = Date.now();
+        const results = [];
+        let accumulatedContext = `Overall Goal: ${goalPrompt}\n`;
+
+        console.log(`[AgentManager] 🚀 Executing team mission for goal: "${goalPrompt.substring(0, 60)}..." with ${team.length} agents`);
+
+        try {
+            for (let i = 0; i < team.length; i++) {
+                const member = team[i];
+                const subtaskPrompt = member.blueprint?.goal || goalPrompt;
+                console.log(`[AgentManager] 👥 Step ${i + 1}/${team.length}: ${member.name} (${member.role}) starting subtask...`);
+                
+                const taskInput = `Assigned Subtask: ${subtaskPrompt}\n\nAccumulated Context From Previous Steps:\n${accumulatedContext}`;
+                let runResult;
+
+                if (options.useSandbox) {
+                    runResult = await member.executeInSandbox(taskInput, {
+                        ...options,
+                        candidateId: options.candidateId || `team_${member.name.toLowerCase()}`
+                    });
+                } else {
+                    runResult = await member.executeTask(taskInput, options);
+                }
+
+                results.push({
+                    name: member.name,
+                    role: member.role,
+                    goal: subtaskPrompt,
+                    result: runResult
+                });
+
+                accumulatedContext += `\n--- Output from ${member.name} (${member.role}) ---\n${runResult.summary || runResult.output || runResult.error || 'Done'}\n`;
+            }
+
+            const durationMs = Date.now() - startTime;
+            const allSuccess = results.every(r => r.result?.success !== false);
+
+            return {
+                success: allSuccess,
+                goalPrompt,
+                teamSize: team.length,
+                durationMs,
+                results,
+                finalSummary: results.length > 0 ? (results[results.length - 1].result.summary || results[results.length - 1].result.output || 'No output') : 'No output',
+                accumulatedContext
+            };
+        } finally {
+            if (options.autoCleanup !== false) {
+                for (const member of team) {
+                    try {
+                        await member.shutdown();
+                    } catch (_) {}
+                }
+            }
+        }
+    }
+
+    /**
      * Inject a goal directly into a child agent's queue.
      */
     async injectGoal(name, goal) {

@@ -21,9 +21,15 @@ export class SemanticIndex {
         this.root      = process.cwd();
         this._indexing = false;
         this._ready    = false;
+        this._searchCache = new Map();
+        this._cacheTTLMs  = 60_000;
     }
 
-    initialize() {
+    initialize({ scanWorkspace = true } = {}) {
+        if (!scanWorkspace) {
+            this._ready = true; // Existing indexed content is available without a boot scan.
+            return;
+        }
         // Non-blocking — scan after boot settles
         setTimeout(() => this._scanWorkspace(), BOOT_DELAY_MS);
         console.log('[SemanticIndex] 🗂️  Workspace indexer starting in 10s...');
@@ -36,6 +42,7 @@ export class SemanticIndex {
             const { size } = await fs.stat(absPath);
             if (size > MAX_FILE_BYTES) return;
             await this.max.kb.ingest(absPath, { metadata: { workspace: true } });
+            if (this._searchCache) this._searchCache.clear();
         } catch { /* non-fatal */ }
     }
 
@@ -43,6 +50,11 @@ export class SemanticIndex {
     // Returns a formatted context string to inject into the system prompt
     async search(query, topK = 5) {
         if (!this._ready || !this.max.kb?._ready || !query?.trim()) return '';
+        const cacheKey = `${query.trim().toLowerCase()}::${topK}`;
+        const cached = this._searchCache?.get(cacheKey);
+        if (cached && (Date.now() - cached.ts) < this._cacheTTLMs) {
+            return cached.context;
+        }
         try {
             const results = await this.max.kb.query(query, { topK: topK * 3 });
 
@@ -63,7 +75,12 @@ export class SemanticIndex {
                 return `**${rel}**\n\`\`\`${lang(r.source_path)}\n${r.content.trim()}\n\`\`\``;
             });
 
-            return `\n\n## Codebase Context\n*Relevant workspace code — auto-retrieved by semantic search:*\n\n${sections.join('\n\n')}`;
+            const context = `\n\n## Codebase Context\n*Relevant workspace code — auto-retrieved by semantic search:*\n\n${sections.join('\n\n')}`;
+            if (this._searchCache) {
+                if (this._searchCache.size >= 200) this._searchCache.delete(this._searchCache.keys().next().value);
+                this._searchCache.set(cacheKey, { context, ts: Date.now() });
+            }
+            return context;
         } catch { return ''; }
     }
 

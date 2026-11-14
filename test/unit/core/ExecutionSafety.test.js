@@ -17,3 +17,9 @@ test('shell variants of git and delete operations still need operator approval',
     expect(requiresOperatorApproval('npm run test:unit')).toBe(false);
     expect(requiresOperatorApproval('git status --short')).toBe(false);
 });
+
+test('canRunInlineTool rejects mutating browser navigation in inline chat', () => {
+    expect(canRunInlineTool('mcp_playwright', 'browser_navigate')).toBe(false);
+    expect(canRunInlineTool('mcp_playwright', 'browser_snapshot')).toBe(true);
+    expect(canRunInlineTool('mcp_playwright', 'browser_tabs')).toBe(true);
+});

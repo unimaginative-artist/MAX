@@ -13,7 +13,25 @@ const ACTION_ALIASES = new Map([
     ['system.health', 'diagnostics'],
     ['system.check', 'diagnostics'],
     ['system.audit', 'diagnostics'],
+    ['web.browser', 'fetch'],
+    ['web.launch', 'fetch'],
+    ['web.open', 'fetch'],
+    ['web.navigate', 'fetch'],
+    ['web.visit', 'fetch'],
 ]);
+
+const TOOL_ALIASES = {
+    'health': 'diagnostics',
+    'system_diagnostics': 'diagnostics',
+    'system_status': 'system',
+    'sys': 'system',
+    'computer_control': 'web',
+    'browser': 'web',
+    'terminal': 'shell',
+    'bash': 'shell',
+    'sh': 'shell',
+    'grep': 'file'
+};
 
 export class ToolRegistry {
     constructor() {
@@ -54,12 +72,6 @@ export class ToolRegistry {
             name => name.toLowerCase() === requestedTool.toLowerCase()
         );
         if (!canonicalTool) {
-            const TOOL_ALIASES = {
-                'health': 'diagnostics',
-                'system_diagnostics': 'diagnostics',
-                'system_status': 'system',
-                'sys': 'system'
-            };
             const mapped = TOOL_ALIASES[requestedTool.toLowerCase()];
             if (mapped) {
                 canonicalTool = [...this._tools.keys()].find(
@@ -168,100 +180,117 @@ export class ToolRegistry {
             const nextTool = text.indexOf('TOOL:', index);
             if (nextTool === -1) break;
             
-            // Extract the tool and action name
+            // Extract the tool and action name (supports TOOL:tool:action, TOOL:tool:{...}, and TOOL:tool{...})
             const sliced = text.slice(nextTool);
-            const match = sliced.match(/^TOOL:([a-zA-Z0-9_-]+):([a-zA-Z0-9_-]+)/);
+            const match = sliced.match(/^TOOL:([a-zA-Z0-9_-]+)(?::([a-zA-Z0-9_-]+))?/);
             if (!match) {
                 index = nextTool + 5;
                 continue;
             }
             
-            const [fullPrefix, toolName, actionName] = match;
+            const [fullPrefix, rawTool, rawAction] = match;
+            let toolName = rawTool;
+            let actionName = rawAction || null;
             let rawCall = fullPrefix;
             let params = {};
             let paramString = '';
             
-            const nextCharIdx = nextTool + fullPrefix.length;
+            let checkIdx = nextTool + fullPrefix.length;
+            while (checkIdx < text.length && (text[checkIdx] === ':' || /\s/.test(text[checkIdx]))) {
+                checkIdx++;
+            }
             
-            if (text[nextCharIdx] === ':') {
-                const paramStart = nextCharIdx + 1;
-                let checkIdx = paramStart;
-                while (checkIdx < text.length && /\s/.test(text[checkIdx])) {
-                    checkIdx++;
+            if (checkIdx < text.length && text[checkIdx] === '{') {
+                const paramStart = checkIdx;
+                // Balanced JSON parser
+                let braceCount = 0;
+                let inString = null;
+                let escapeNext = false;
+                let jsonEnd = -1;
+                
+                for (let i = checkIdx; i < text.length; i++) {
+                    const c = text[i];
+                    if (escapeNext) {
+                        escapeNext = false;
+                        continue;
+                    }
+                    if (c === '\\') {
+                        escapeNext = true;
+                        continue;
+                    }
+                    if (inString) {
+                        if (c === inString) {
+                            inString = null;
+                        }
+                        continue;
+                    }
+                    if (c === '"' || c === "'" || c === '`') {
+                        inString = c;
+                        continue;
+                    }
+                    if (c === '{') {
+                        braceCount++;
+                    } else if (c === '}') {
+                        braceCount--;
+                        if (braceCount === 0) {
+                            jsonEnd = i;
+                            break;
+                        }
+                    }
                 }
                 
-                if (text[checkIdx] === '{') {
-                    // Balanced JSON parser
-                    let braceCount = 0;
-                    let inString = null;
-                    let escapeNext = false;
-                    let jsonEnd = -1;
-                    
-                    for (let i = checkIdx; i < text.length; i++) {
-                        const c = text[i];
-                        if (escapeNext) {
-                            escapeNext = false;
-                            continue;
-                        }
-                        if (c === '\\') {
-                            escapeNext = true;
-                            continue;
-                        }
-                        if (inString) {
-                            if (c === inString) {
-                                inString = null;
-                            }
-                            continue;
-                        }
-                        if (c === '"' || c === "'" || c === '`') {
-                            inString = c;
-                            continue;
-                        }
-                        if (c === '{') {
-                            braceCount++;
-                        } else if (c === '}') {
-                            braceCount--;
-                            if (braceCount === 0) {
-                                jsonEnd = i;
-                                break;
-                            }
-                        }
+                if (jsonEnd !== -1) {
+                    paramString = text.slice(paramStart, jsonEnd + 1);
+                    rawCall = text.slice(nextTool, jsonEnd + 1);
+                    try {
+                        params = JSON.parse(paramString.trim());
+                    } catch (err) {
+                        params = { __parseError: err.message, rawParams: paramString };
                     }
-                    
-                    if (jsonEnd !== -1) {
-                        paramString = text.slice(paramStart, jsonEnd + 1);
-                        rawCall = text.slice(nextTool, jsonEnd + 1);
-                        try {
-                            params = JSON.parse(paramString.trim());
-                        } catch (err) {
-                            params = { __parseError: err.message, rawParams: paramString };
-                        }
-                        index = jsonEnd + 1;
-                    } else {
-                        // Unbalanced JSON fallback
-                        const nextNewline = text.indexOf('\n', paramStart);
-                        const endIdx = nextNewline !== -1 ? nextNewline : text.length;
-                        paramString = text.slice(paramStart, endIdx);
-                        rawCall = text.slice(nextTool, endIdx);
-                        params = { __parseError: 'Unbalanced JSON object in tool call', rawParams: paramString.trim() };
-                        index = endIdx;
-                    }
+                    index = jsonEnd + 1;
                 } else {
-                    // Non-JSON simple string fallback
+                    // Unbalanced JSON fallback
                     const nextNewline = text.indexOf('\n', paramStart);
                     const endIdx = nextNewline !== -1 ? nextNewline : text.length;
                     paramString = text.slice(paramStart, endIdx);
                     rawCall = text.slice(nextTool, endIdx);
-                    const isRawAllowed = ['shell:run', 'shell:exec', 'shell:runstateful', 'shell:run_stateful'].includes(`${toolName.toLowerCase()}:${actionName.toLowerCase()}`);
-                    if (isRawAllowed) {
-                        params = { value: paramString.trim(), command: paramString.trim() };
-                    } else {
-                        params = { __parseError: 'Tool parameters must be a valid JSON object starting with {', rawParams: paramString.trim() };
-                    }
+                    params = { __parseError: 'Unbalanced JSON object in tool call', rawParams: paramString.trim() };
                     index = endIdx;
                 }
+
+                if (!params.__parseError && typeof params === 'object') {
+                    if (params.args && typeof params.args === 'object') {
+                        params = { ...params.args, ...params };
+                    }
+                    if (params.params && typeof params.params === 'object') {
+                        params = { ...params.params, ...params };
+                    }
+                    if (!actionName) {
+                        actionName = params.action || params.actionType || params.action_name || params.type || null;
+                    }
+                    if (!actionName) {
+                        if (params.query) actionName = 'search';
+                        else if (params.url) actionName = 'fetch';
+                        else if (params.command) actionName = 'run';
+                        else if (params.path || params.filePath) actionName = 'read';
+                        else actionName = 'default';
+                    }
+                }
+            } else if (text[nextTool + fullPrefix.length] === ':') {
+                const paramStart = nextTool + fullPrefix.length + 1;
+                const nextNewline = text.indexOf('\n', paramStart);
+                const endIdx = nextNewline !== -1 ? nextNewline : text.length;
+                paramString = text.slice(paramStart, endIdx);
+                rawCall = text.slice(nextTool, endIdx);
+                const isRawAllowed = ['shell:run', 'shell:exec', 'shell:runstateful', 'shell:run_stateful'].includes(`${toolName.toLowerCase()}:${(actionName || '').toLowerCase()}`);
+                if (isRawAllowed) {
+                    params = { value: paramString.trim(), command: paramString.trim() };
+                } else {
+                    params = { __parseError: 'Tool parameters must be a valid JSON object starting with {', rawParams: paramString.trim() };
+                }
+                index = endIdx;
             } else {
-                index = nextCharIdx;
+                index = nextTool + fullPrefix.length;
             }
             
             results.push({
@@ -288,6 +317,9 @@ export class ToolRegistry {
             return { success: false, error: 'Malformed tool call. Use TOOL:tool:action:params' };
         }
         const first = parsed[0];
+        if (!first.actionName) {
+            return { success: false, error: 'Malformed tool call (missing action). Use TOOL:tool:action:params' };
+        }
         return await this.execute(first.toolName, first.actionName, { ...first.params, ...options });
     }
 
@@ -324,6 +356,80 @@ export class ToolRegistry {
             manifest += '\n';
         }
         return manifest;
+    }
+
+    /**
+     * Build a compact, context-aware tool manifest (~400-600 tokens) designed
+     * to fit comfortably inside a 4,096-token local GPU context window while
+     * ALWAYS exposing live web search/scraping, file I/O, shell, git, and RSI tools.
+     */
+    buildCompactManifest(query = '') {
+        const text = typeof query === 'string' ? query : String(query || '');
+        const lines = [
+            '\n\n## Available Tools (Live Execution Enabled)',
+            'You HAVE live internet search, web scraping, file I/O, shell, and git capabilities.',
+            'To invoke a tool, output a SINGLE line starting with TOOL: and compact single-line JSON:',
+            'TOOL:toolName:actionName:{"param":"value"}',
+            '',
+            '### Core Tools (Always Available)',
+            '- **web:search** — Search the live internet (Brave/DuckDuckGo): `TOOL:web:search:{"query": "search terms", "limit": 5}`',
+            '- **web:fetch** — Scrape/read full text from any URL: `TOOL:web:fetch:{"url": "https://example.com"}`',
+            '- **file:read** — Read a file: `TOOL:file:read:{"path": "core/MAX.js"}`',
+            '- **file:write** — Write/create a file: `TOOL:file:write:{"path": "notes.md", "content": "..."}`',
+            '- **file:patch** — Surgical block replace: `TOOL:file:patch:{"path": "file.js", "search": "old", "replace": "new"}`',
+            '- **file:list** — List directory: `TOOL:file:list:{"dir": "."}`',
+            '- **file:grep** — Search code/text: `TOOL:file:grep:{"pattern": "searchRegex", "path": "core"}`',
+            '- **shell:run** — Run shell command: `TOOL:shell:run:{"command": "node --version"}`',
+            '- **git** — Git ops: `TOOL:git:status:{}` | `TOOL:git:diff:{}` | `TOOL:git:log:{"count": 5}`',
+            '- **diagnostics** — Real hardware/system telemetry: `TOOL:diagnostics:system_health:{}`',
+            '- **self_improve** — Verifiable RSI: `TOOL:self_improve:status:{}` | `TOOL:self_improve:propose:{"file": "core/...", "instruction": "..."}`',
+            '- **observation** — Record verified findings: `TOOL:observation:record:{"summary": "...", "evidence": ["..."]}`'
+        ];
+
+        const domainMatchers = [
+            {
+                regex: /\b(playwright|browser|click|screenshot|navigate|headless|dom|render|scrape|scraping)\b/i,
+                tools: ['mcp_playwright'],
+                hint: 'Browser / Headless Scraping Tools'
+            },
+            {
+                regex: /\b(game|unity|unreal|godot|blender|shader|sprite|audio|level|npc|playtest|decompile|decompilation|recomp|recompilation|ghidra|n64|rom|binary)\b/i,
+                tools: ['game_dev', 'game_engine', 'game_design', 'shader', 'blender', 'procedural', 'level_design'],
+                hint: 'Game Dev & Binary/Engine Tools'
+            },
+            {
+                regex: /\b(security|audit|vulnerability|cve|scan|secret|exploit|review|test|jest)\b/i,
+                tools: ['security', 'code_review', 'test_runner', 'TestRunnerTool'],
+                hint: 'Security & Verification Tools'
+            },
+            {
+                regex: /\b(soma|cluster|bridge|quadbrain)\b/i,
+                tools: ['soma_tasks', 'soma'],
+                hint: 'Remote SOMA Cluster Tools (Machine A)'
+            },
+            {
+                regex: /\b(docker|container|db|database|sqlite|sql|http|api|webhook)\b/i,
+                tools: ['docker', 'db', 'http', 'api'],
+                hint: 'Infra & Data Tools'
+            }
+        ];
+
+        for (const matcher of domainMatchers) {
+            if (matcher.regex.test(text)) {
+                const matchedLines = [];
+                for (const toolName of matcher.tools) {
+                    const tool = this._tools.get(toolName);
+                    if (!tool) continue;
+                    const actions = tool.actions ? Object.keys(tool.actions).slice(0, 10).join(', ') : '';
+                    matchedLines.push(`- **${tool.name}**: ${tool.description || ''} — Actions: [${actions}]`);
+                }
+                if (matchedLines.length > 0) {
+                    lines.push('', `### ${matcher.hint}`, ...matchedLines);
+                }
+            }
+        }
+
+        return lines.join('\n') + '\n';
     }
 }
 

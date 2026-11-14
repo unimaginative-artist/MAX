@@ -22,7 +22,7 @@ const testPrompts = [
     }
 ];
 
-const modelsToTest = ['max-coder:latest', 'qwen2.5-coder:1.5b'];
+const modelsToTest = ['gemma3:4b', 'max-coder:v3', 'qwen2.5-coder:1.5b'];
 
 async function runBenchmark() {
     console.log('╔══════════════════════════════════════════════════════════════╗');

@@ -12,6 +12,7 @@
 
 import fs   from 'fs';
 import path from 'path';
+import { EventEmitter } from 'events';
 import { hasStageDirectionLeak, stripLeakedPromptContext, stripStageDirections } from './TextSanitizer.js';
 
 const DATASET_DIR  = path.join(process.cwd(), '.max', 'dataset');
@@ -27,8 +28,9 @@ const QUALITY_BAN_PATTERNS = [
     /\btime operates differently for an autonomous agent\b/i,
 ];
 
-export class DatasetCurator {
+export class DatasetCurator extends EventEmitter {
     constructor(max) {
+        super();
         this.max  = max;
         this.meta = {
             totalSaved:    0,
@@ -113,6 +115,10 @@ export class DatasetCurator {
             fs.appendFileSync(CONVOS_FILE, JSON.stringify(example) + '\n');
             this.meta.totalSaved++;
             this.meta.lastSaved = Date.now();
+            this.emit('sample_saved', { totalSaved: this.meta.totalSaved, example });
+            if (this.meta.totalSaved > 0 && this.meta.totalSaved % 50 === 0) {
+                this.emit('threshold_reached', { totalSaved: this.meta.totalSaved });
+            }
             this._saveMeta();
             return true;
         } catch (e) {

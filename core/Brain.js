@@ -6,12 +6,14 @@
 //   fast  → Ollama local model ONLY (heartbeats, web searches, yes/no, acks)
 //            fallback: DeepSeek if Ollama is down
 //
-//   smart → DeepSeek (deepseek-chat) — ONLY, no fallback
+//   smart → configured Ollama chat model when local-first; otherwise DeepSeek
 //
-//   code  → DeepSeek (deepseek-reasoner) — ONLY, no fallback
+//   code  → configured Ollama coder first when local-first, then permitted fallbacks
 //
 // Config (config/api-keys.env):
-//   OLLAMA_MODEL_FAST=gemma3:4b         # fast tier — heartbeats, web search, background
+//   OLLAMA_MODEL_FAST=qwen2.5-coder:1.5b # quick/background tier
+//   OLLAMA_MODEL_SMART=gemma3:4b        # primary local chat
+//   OLLAMA_MODEL_CODE=max-coder:v3      # secondary local coding
 //   DEEPSEEK_API_KEY=...               # smart + code tier
 //   DEEPSEEK_MODEL=deepseek-chat       # smart tier model (default)
 //   DEEPSEEK_CODE_MODEL=deepseek-reasoner  # code tier model (default)
@@ -44,7 +46,8 @@ function isAbortError(err) {
     const msg = String(err?.message || err || '').toLowerCase();
     return err?.name === 'AbortError'
         || msg === 'aborterror'
-        || msg.includes('user aborted');
+        || msg.includes('user aborted')
+        || msg.includes('abort error');
 }
 
 export class Brain {
@@ -64,9 +67,10 @@ export class Brain {
                 || process.env.OLLAMA_MODEL_FAST
                 || config.ollamaModel
                 || process.env.OLLAMA_MODEL
-                || 'max-coder:v2',
+                || 'qwen2.5-coder:1.5b',
+            fallbackBackend: 'deepseek',  // declared fast-tier fallback when Ollama is unavailable
             ready:   false,
-            backend: null   // 'ollama' | null
+            backend: null   // 'ollama' | 'deepseek' | null
         };
 
 
@@ -91,14 +95,15 @@ export class Brain {
 
         // Convenience: _ready is true if at least one tier works
         this._ready = false;
-        this.localFirst = config.localFirst ?? (process.env.LOCAL_FIRST === 'true');
+        this.localFirst = config.localFirst ?? (process.env.LOCAL_FIRST === 'true' || process.env.MAX_LOCAL_FIRST === 'true');
     }
 
     get economics() {
         return this.max?.economics;
     }
 
-    _cloudAllowed() {
+    _cloudAllowed(origin = 'background') {
+        if (origin !== 'interactive') return false;
         const role = String(this.max?.clusterRole || process.env.MAX_CLUSTER_ROLE || 'standalone').toLowerCase();
         if (role === 'worker' && process.env.MAX_WORKER_ALLOW_CLOUD !== 'true') return false;
         return !this.max?.economics?.isOverBudget?.();
@@ -158,10 +163,10 @@ export class Brain {
         }
 
         // Code tier status announcement
-        if (this._validKey(this._smart.deepseekKey) && this._cloudAllowed()) {
-            console.log(`[Brain] 💻 Code  tier — DeepSeek / ${this._smart.deepseekCodeModel} (Cloud Accelerated)`);
-        } else if (this._smart.backend === 'ollama') {
-            console.log(`[Brain] 💻 Code  tier — Local Ollama / ${this._smart.ollamaCodeModel || this._smart.ollamaModel}`);
+        if (!this.localFirst && this._validKey(this._smart.deepseekKey) && this._cloudAllowed('interactive')) {
+            console.log(`[Brain] 💻 Code  tier — DeepSeek / ${this._smart.deepseekCodeModel} (Cloud Accelerated for Interactive / Local for Background)`);
+        } else if (this._smart.backend === 'ollama' || this._fast.backend === 'ollama') {
+            console.log(`[Brain] 💻 Code  tier — Local Ollama / ${this._smart.ollamaCodeModel || this._smart.ollamaModel || this._fast.ollamaModel} ($0.00)`);
         } else if (!this._smart.ready) {
             console.log('[Brain] ⚠️  Smart/Code tier — no API key or local model (add DEEPSEEK_API_KEY to config/api-keys.env)');
         }
@@ -186,8 +191,11 @@ export class Brain {
     // tier: 'fast' | 'smart' | 'code' — code goes straight to DeepSeek, bypassing local Ollama
     // onToken: optional (token: string) => void callback for streaming output
     // messages: optional pre-built messages array for multi-turn conversation history
-    async think(prompt, { systemPrompt = '', temperature = 0.7, maxTokens = 2048, tier = 'fast', onToken = null, messages = null, signal = null } = {}) {
+    async think(prompt, { systemPrompt = '', temperature = 0.7, maxTokens = 2048, tier = 'fast', onToken = null, messages = null, signal = null, allowSomaFallback = true, origin = 'background', source = null } = {}) {
         if (!this._ready) throw new Error('Brain not initialized — call initialize() first');
+        if (source && ['discord', 'chat', 'cli', 'user', 'interactive'].includes(source) && origin === 'background') {
+            origin = 'interactive';
+        }
 
         // Hard token budget guard — prevents context overflow errors.
         // Rough estimate: 1 token ≈ 4 chars. Reserve maxTokens for completion.
@@ -215,7 +223,7 @@ export class Brain {
 
         // A spent coordinator and cloud-disabled worker continue locally.
         const econ = this.max?.economics;
-        if (econ?.isOverBudget() && tier !== 'fast') {
+        if (econ?.isOverBudget() && tier !== 'fast' && !this.localFirst) {
             const budget = econ.getBudgetStatus();
             console.warn(`[Brain] 💰 Daily budget cap reached ($${budget.used.toFixed(2)} / $${budget.cap.toFixed(2)}). Routing locally.`);
             tier = 'fast';
@@ -230,13 +238,34 @@ export class Brain {
         if (tier === 'fast') {
             result = await this._runFast(prompt, systemPrompt, temperature, maxTokens, onToken, messages, signal);
         } else if (tier === 'code') {
-            result = await this._runCode(prompt, systemPrompt, temperature, maxTokens, onToken, messages, signal);
+            result = await this._runCode(prompt, systemPrompt, temperature, maxTokens, onToken, messages, signal, { allowSomaFallback, origin });
         } else {
-            result = await this._runSmart(prompt, systemPrompt, temperature, maxTokens, onToken, messages, signal);
+            result = await this._runSmart(prompt, systemPrompt, temperature, maxTokens, onToken, messages, signal, { origin });
         }
 
         // Return object with text and performance metadata
         return result;
+    }
+
+    async thinkDiscord(prompt, messages, { signal, maxTokens = 192, quickReply = false } = {}) {
+        const primary = this._smart.backend === 'ollama' ? this._smart.ollamaModel : this._fast.ollamaModel;
+        const quick = this._fast.ollamaModel;
+        const localUrl = process.env.MAX_DISCORD_OLLAMA_URL || this.ollamaUrl;
+        const quickMessages = [messages[0], ...messages.slice(1).slice(-3)];
+        const quickAnswer = (timeoutMs) => this._ollama(quick, prompt, '', 0.35, Math.min(maxTokens, 90), timeoutMs,
+            null, quickMessages, signal, { contextTokens: 2048, localUrl });
+        try {
+            const result = quickReply || quick === primary
+                ? await quickAnswer(20_000)
+                : await this._ollama(primary, prompt, '', 0.4, maxTokens, 23_000, null, messages, signal, { contextTokens: 4096, localUrl });
+            if (result.text) return result;
+            throw new Error('The primary chat model returned an empty reply');
+        } catch (err) {
+            signal?.throwIfAborted();
+            if (quickReply || quick === primary) throw err;
+            console.warn('[Brain] Discord primary model failed, trying quick model:', err.message);
+            return quickAnswer(18_000);
+        }
     }
 
     // ─── Fast tier execution — Ollama only, falls back to DeepSeek ───────
@@ -246,6 +275,19 @@ export class Brain {
             this._fastDisabled = false;
             this._fastFailures = 0;
             console.log('[Brain] 🔄 Attempting Ollama auto-recovery after cooldown...');
+        }
+        // If fast tier is not marked ready, opportunistically check if Ollama is running
+        if (!this._fast.ready && !this._fastDisabled) {
+            const models = await this._checkOllama();
+            if (models) {
+                const modelName = this._fast.ollamaModel.split(':')[0].toLowerCase();
+                const hasModel = models.some(m => m.toLowerCase().includes(modelName));
+                if (hasModel) {
+                    this._fast.ready = true;
+                    this._fast.backend = 'ollama';
+                    this._ready = true;
+                }
+            }
         }
         if (this._fast.ready && this._fast.backend === 'ollama' && !this._fastDisabled) {
             // If warmup is still in progress, wait for it so we don't race a cold model
@@ -269,14 +311,24 @@ export class Brain {
                 }
             }
         }
-        // Never let a local failure bypass the shared budget or worker policy.
-        const econ = this.max?.economics;
-        if (!this._cloudAllowed()) {
-            const budget = econ?.getBudgetStatus?.();
-            const reason = String(this.max?.clusterRole || '').toLowerCase() === 'worker'
-                ? 'cloud fallback is disabled in worker mode'
-                : `daily budget cap reached ($${budget?.used?.toFixed?.(2) || '?'} / $${budget?.cap?.toFixed?.(2) || '?'})`;
-            console.warn(`[Brain] 💰 Local model unavailable and ${reason}.`);
+        // If DeepSeek 402 is active or cloud is not allowed, try SOMA or any available Ollama model
+        if (!this._cloudAllowed() || (this._deepseek402Until && Date.now() <= this._deepseek402Until)) {
+            if (this.max?.soma?.available) {
+                try {
+                    const somaResp = await this.max.soma.think(prompt, { systemPrompt, temperature, maxTokens, timeout: this.fastTimeout });
+                    if (somaResp?.text) {
+                        return { text: somaResp.text, metadata: { model: somaResp.model || 'SOMA-LOGOS', latency: somaResp.latency || 0, backend: 'SOMA' } };
+                    }
+                } catch {}
+            }
+            const fallbackModels = await this._checkOllama();
+            if (fallbackModels && fallbackModels.length > 0) {
+                const chosen = fallbackModels.find(m => m.includes('coder') || m.includes('gemma') || m.includes('qwen')) || fallbackModels[0];
+                return this._ollama(chosen, prompt, systemPrompt, temperature, maxTokens, this.fastTimeout, onToken, messages, signal);
+            }
+            const reason = (this._deepseek402Until && Date.now() <= this._deepseek402Until)
+                ? 'DeepSeek cloud has insufficient balance (HTTP 402) and local model is unreachable'
+                : 'cloud fallback is disabled';
             return { text: `[Local model unavailable; ${reason}]`, metadata: { model: 'cloud_blocked', tokens: 0, latency: 0, backend: 'none' } };
         }
         // Ollama down/disabled — call cloud directly so a failed smart tier
@@ -288,9 +340,21 @@ export class Brain {
     }
 
     // ─── Code tier — deepseek-reasoner, SOMA QuadBrain, or local code model ──
-    async _runCode(prompt, systemPrompt, temperature, maxTokens, onToken = null, messages = null, signal = null) {
-        // Priority 1: Cloud DeepSeek (if API key present and cloud allowed)
-        if (this._cloudAllowed() && this._validKey(this._smart.deepseekKey) && (!this._deepseek402Until || Date.now() > this._deepseek402Until)) {
+    async _runCode(prompt, systemPrompt, temperature, maxTokens, onToken = null, messages = null, signal = null, { allowSomaFallback = true, origin = 'background' } = {}) {
+        // A local-first worker must use its selected coder before asking a peer.
+        let localAttempted = false;
+        if (this.localFirst && this._smart.backend === 'ollama') {
+            localAttempted = true;
+            const model = this._smart.ollamaCodeModel || this._smart.ollamaModel || this._fast.ollamaModel;
+            try {
+                return await this._ollama(model, prompt, systemPrompt, temperature, maxTokens, this.codeTimeout, onToken, messages, signal);
+            } catch (err) {
+                if (signal?.aborted || isAbortError(err)) throw err;
+                console.warn(`[Brain] Local-first coder unavailable: ${err.message} — trying permitted fallbacks`);
+            }
+        }
+        // Priority 1: Cloud DeepSeek (if API key present, cloud allowed, and not localFirst)
+        if (!this.localFirst && this._cloudAllowed(origin) && this._validKey(this._smart.deepseekKey) && (!this._deepseek402Until || Date.now() > this._deepseek402Until)) {
             try {
                 return await this._deepseek(prompt, systemPrompt, temperature, maxTokens, this._smart.deepseekCodeModel, onToken, messages, this.codeTimeout, signal);
             } catch (err) {
@@ -304,7 +368,7 @@ export class Brain {
         }
 
         // Priority 2: SOMA QuadBrain on Machine A (via SomaBridge over LAN)
-        if (this.max?.soma?.available) {
+        if (allowSomaFallback && this.max?.soma?.available) {
             try {
                 const somaResp = await this.max.soma.think(prompt, {
                     systemPrompt,
@@ -327,25 +391,30 @@ export class Brain {
             }
         }
 
-        // Priority 3: Local Ollama code model
-        if (this._smart.backend === 'ollama') {
+        // Priority 3: Local Ollama code model (active if configured or if cloud/SOMA unavailable)
+        if (!localAttempted && (this._smart.backend === 'ollama' || this._fast.ready || this._fast.backend === 'ollama' || (this._deepseek402Until && Date.now() <= this._deepseek402Until))) {
             const model = this._smart.ollamaCodeModel || this._smart.ollamaModel || this._fast.ollamaModel;
-            return this._ollama(model, prompt, systemPrompt, temperature, maxTokens, this.codeTimeout, onToken, messages, signal);
+            try {
+                return await this._ollama(model, prompt, systemPrompt, temperature, maxTokens, this.codeTimeout, onToken, messages, signal);
+            } catch (err) {
+                console.warn(`[Brain] Local Ollama code model error: ${err.message} — falling back to fast tier`);
+            }
         }
 
         // Priority 4: Fast tier fallback
+        if (!allowSomaFallback) throw new Error('Independent code backend unavailable; SOMA callbacks are prohibited for worker proposals');
         return this._runFast(prompt, systemPrompt, temperature, Math.min(maxTokens, 1024), onToken, messages, signal);
     }
 
     // ─── Smart tier execution — MAX-owned providers only ─────────────────
-    async _runSmart(prompt, systemPrompt, temperature, maxTokens, onToken = null, messages = null, signal = null) {
+    async _runSmart(prompt, systemPrompt, temperature, maxTokens, onToken = null, messages = null, signal = null, { origin = 'background' } = {}) {
         if (this._smart.backend === 'ollama') {
             const model = this._smart.ollamaModel || this._fast.ollamaModel;
             return this._ollama(model, prompt, systemPrompt, temperature, maxTokens, this.smartTimeout, onToken, messages, signal);
         }
 
         const econ = this.max?.economics;
-        if (!this._cloudAllowed()) {
+        if (!this._cloudAllowed(origin)) {
             console.warn(`[Brain] 💰 Cloud smart tier unavailable — routing to local fast model`);
             return this._runFast(prompt, systemPrompt, temperature, maxTokens, onToken, messages, signal);
         }
@@ -384,6 +453,16 @@ export class Brain {
                 }
             } catch (err) {
                 console.warn(`[Brain] Smart tier SOMA bridge error: ${err.message}`);
+            }
+        }
+
+        // Priority 2.5: If DeepSeek failed or 402, try local Ollama before fast fallback
+        if (this._fast.ready || this._fast.backend === 'ollama' || (this._deepseek402Until && Date.now() <= this._deepseek402Until)) {
+            const model = this._smart.ollamaModel || this._fast.ollamaModel;
+            try {
+                return await this._ollama(model, prompt, systemPrompt, temperature, maxTokens, this.smartTimeout, onToken, messages, signal);
+            } catch (err) {
+                console.warn(`[Brain] Local Ollama smart model error: ${err.message} — falling back to fast tier`);
             }
         }
 
@@ -427,7 +506,8 @@ export class Brain {
                 messages,
                 temperature,
                 max_tokens: maxTokens,
-                stream: useStream
+                stream: useStream,
+                ...(this.config.deepseekThinking === 'disabled' ? { thinking: { type: 'disabled' } } : {})
             }),
             signal: fetchSignal
         });
@@ -501,7 +581,10 @@ export class Brain {
                 model:   data.model,
                 tokens:  data.usage?.total_tokens || 0,
                 latency: Date.now() - start,
-                backend: 'deepseek'
+                backend: 'deepseek',
+                finishReason: data.choices?.[0]?.finish_reason || null,
+                promptTokens: usage.prompt_tokens,
+                completionTokens: usage.completion_tokens
             }
             };
         } finally {
@@ -509,7 +592,7 @@ export class Brain {
         }
     }
 
-    async _ollama(model, prompt, systemPrompt, temperature, maxTokens, timeoutMs = null, onToken = null, prebuiltMessages = null, signal = null) {
+    async _ollama(model, prompt, systemPrompt, temperature, maxTokens, timeoutMs = null, onToken = null, prebuiltMessages = null, signal = null, { contextTokens = 8192, localUrl = this.ollamaUrl } = {}) {
         const start = Date.now();
         if (signal?.aborted) throw new Error('AbortError');
 
@@ -534,7 +617,7 @@ export class Brain {
             options: {
                 temperature,
                 num_predict: maxTokens,
-                num_ctx: 8192,
+                num_ctx: contextTokens,
                 repeat_penalty: 1.15,
                 top_p: 0.9
             }
@@ -553,14 +636,16 @@ export class Brain {
         };
         if (signal) signal.addEventListener('abort', onExternalAbort, { once: true });
 
-        let res;
+        let res, data;
         try {
-            res = await fetch(`${this.ollamaUrl}/api/chat`, {
+            res = await fetch(`${localUrl}/api/chat`, {
                 method:  'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body:    JSON.stringify(body),
                 signal:  abortController.signal
             });
+            if (!res.ok) throw new Error(`Ollama ${res.status}`);
+            if (!useStream) data = await res.json();
         } catch (err) {
             if (externalAbort || signal?.aborted) throw new Error('AbortError');
             if (timeoutFired) throw new Error(`Ollama timed out after ${timeoutMs || this.timeout}ms`);
@@ -569,7 +654,6 @@ export class Brain {
             clearTimeout(timeoutId);
             if (signal) signal.removeEventListener('abort', onExternalAbort);
         }
-        if (!res.ok) throw new Error(`Ollama ${res.status}`);
 
         let fullText = '';
         let promptTokens = 0, evalTokens = 0;
@@ -596,7 +680,6 @@ export class Brain {
                 }
             }
         } else {
-            const data = await res.json();
             fullText     = data.message?.content?.trim() || '';
             promptTokens = data.prompt_eval_count || 0;
             evalTokens   = data.eval_count || 0;
@@ -609,7 +692,7 @@ export class Brain {
 
         return {
             text: fullText.trim(),
-            metadata: { model, tokens: evalTokens, latency: Date.now() - start, backend: 'ollama' }
+            metadata: { model, tokens: evalTokens, latency: Date.now() - start, backend: 'ollama', finishReason: data?.done_reason }
         };
     }
 
@@ -632,12 +715,15 @@ export class Brain {
     }
 
     getStatus() {
-        const hasDeepSeek = this._validKey(this._smart.deepseekKey) && this._cloudAllowed();
+        const hasDeepSeek = !this.localFirst && this._validKey(this._smart.deepseekKey) && this._cloudAllowed('interactive')
+            && (!this._deepseek402Until || Date.now() > this._deepseek402Until);
         const codeBackend = hasDeepSeek ? 'deepseek' : (this._smart.backend || this._fast.backend);
         const codeModel   = hasDeepSeek ? this._smart.deepseekCodeModel : (this._smart.ollamaCodeModel || this._smart.ollamaModel || this._fast.ollamaModel);
         const smartModel  = this._smart.backend === 'ollama' ? (this._smart.ollamaModel || this._fast.ollamaModel) : this._smart.deepseekModel;
         return {
             ready: this._ready,
+            routingPolicy: { version: 'foreground-intensive-local-background-v1', background: 'local_only',
+                heartbeat: 'local_only', casual: 'local_only', intensive: this.localFirst ? 'local_then_peer' : 'deepseek_then_local', workerLocalFirst: this.localFirst },
             fast:  { backend: this._fast.backend,  model: this._fast.ollamaModel, ready: this._fast.ready },
             smart: { backend: this._smart.backend, model: smartModel,             ready: this._smart.ready },
             code:  { backend: codeBackend,         model: codeModel,              ready: hasDeepSeek || this._smart.ready },

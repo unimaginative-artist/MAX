@@ -1,7 +1,7 @@
 // ═══════════════════════════════════════════════════════════════════════════
 // AgentFactory.js — Autonomous Multi-Agent Synthesis & Lifecycle Engine
 //
-// The Manus AI Pillar: Enables MAX to dynamically synthesize, sandbox-test,
+// The Autonomous Agent Forge Pillar: Enables MAX to dynamically synthesize, sandbox-test,
 // and deploy specialized child micro-agents on the fly with least-privilege
 // tool manifests, isolated memory scratchpads, and goal tracking.
 // ═══════════════════════════════════════════════════════════════════════════
@@ -157,11 +157,170 @@ ${this.blueprint.directives || '- Focus exclusively on your assigned domain and 
         this.heartbeat?.emit('message', report);
     }
 
+    /**
+     * Executes an autonomous task with iterative think-and-act steps.
+     * @param {string} taskPrompt - The task description.
+     * @param {object} options - Execution options (maxSteps, sandbox, context, etc.)
+     */
+    async executeTask(taskPrompt, options = {}) {
+        if (!this._ready) {
+            await this.initialize();
+        }
+
+        if (options.sandbox) {
+            return this.executeInSandbox(taskPrompt, options);
+        }
+
+        const maxSteps = options.maxSteps || 6;
+        const startTime = Date.now();
+        const artifacts = [];
+        let finalSummary = '';
+        let stepCount = 0;
+        let toolCallsCount = 0;
+
+        const goalId = this.goals?.addGoal({
+            title: taskPrompt.slice(0, 80),
+            description: taskPrompt,
+            source: options.source || 'parent',
+            priority: options.priority || 0.8
+        });
+
+        const conversation = [
+            { role: 'user', content: taskPrompt }
+        ];
+
+        try {
+            while (stepCount < maxSteps) {
+                stepCount++;
+
+                const prompt = `${this.systemPrompt}\n\nTask: ${taskPrompt}\n\nExecution history so far:\n${conversation.map(c => `[${c.role.toUpperCase()}]: ${c.content}`).join('\n')}\n\nWhat is your next concrete step? If you need a tool, emit TOOL:name:action:{...}. If finished, emit FINAL_ANSWER: followed by your detailed summary.`;
+
+                const thought = await this.brain.think(prompt, {
+                    tier: this.blueprint.modelTier || 'fast',
+                    temperature: this.blueprint.temperature ?? 0.3
+                });
+
+                const text = thought?.text || '';
+                const toolCalls = this.tools.parseToolCalls ? this.tools.parseToolCalls(text) : [];
+
+                if (toolCalls && toolCalls.length > 0) {
+                    for (const call of toolCalls) {
+                        toolCallsCount++;
+                        const actionName = call.actionName || call.action || 'run';
+                        const toolName = call.toolName || call.tool;
+                        const params = call.params || call.args || {};
+
+                        let toolRes;
+                        try {
+                            toolRes = await this.tools.execute(toolName, actionName, params);
+                        } catch (err) {
+                            toolRes = { success: false, error: err.message };
+                        }
+
+                        conversation.push({ role: 'assistant', content: text });
+                        conversation.push({ role: 'system', content: `Tool Result (${toolName}.${actionName}): ${JSON.stringify(toolRes).slice(0, 1500)}` });
+
+                        if (params.filePath || params.path || params.outputPath) {
+                            artifacts.push(params.filePath || params.path || params.outputPath);
+                        }
+                    }
+                } else {
+                    const match = text.match(/FINAL_ANSWER:\s*([\s\S]+)/i);
+                    finalSummary = match ? match[1].trim() : text.trim();
+                    break;
+                }
+            }
+
+            if (!finalSummary) {
+                finalSummary = `Task concluded after ${stepCount} steps.`;
+            }
+
+            if (goalId && this.goals?.completeGoal) {
+                try {
+                    this.goals.completeGoal(goalId, { summary: finalSummary });
+                } catch {}
+            }
+
+            this.say(`Finished task: ${taskPrompt.slice(0, 60)}... → ${finalSummary.slice(0, 100)}`, 'task_complete');
+
+            return {
+                success: true,
+                agent: this.name,
+                role: this.role,
+                summary: finalSummary,
+                artifacts: [...new Set(artifacts)],
+                metrics: {
+                    steps: stepCount,
+                    toolCalls: toolCallsCount,
+                    durationMs: Date.now() - startTime
+                }
+            };
+        } catch (err) {
+            console.warn(`[ChildAgent:${this.name}] Execution error:`, err.message);
+            return {
+                success: false,
+                agent: this.name,
+                role: this.role,
+                error: err.message,
+                metrics: {
+                    steps: stepCount,
+                    toolCalls: toolCallsCount,
+                    durationMs: Date.now() - startTime
+                }
+            };
+        }
+    }
+
+    /**
+     * Executes a task inside an isolated Git worktree sandbox via CandidateSandbox.
+     */
+    async executeInSandbox(taskPrompt, options = {}) {
+        const { CandidateSandbox } = await import('./CandidateSandbox.js');
+        const mgr = options.sandboxManager || new CandidateSandbox();
+        const sandbox = await mgr.create('agent-' + this.name);
+        const sandboxDir = sandbox.dir;
+
+        const originalExecute = this.tools.execute.bind(this.tools);
+        this.tools.execute = async (tool, action, params = {}) => {
+            const scopedParams = { ...params };
+            if (tool === 'file') {
+                if (scopedParams.filePath && !path.isAbsolute(scopedParams.filePath)) {
+                    scopedParams.filePath = path.join(sandboxDir, scopedParams.filePath);
+                }
+                if (scopedParams.targetFile && !path.isAbsolute(scopedParams.targetFile)) {
+                    scopedParams.targetFile = path.join(sandboxDir, scopedParams.targetFile);
+                }
+            } else if (tool === 'shell') {
+                scopedParams.cwd = sandboxDir;
+            }
+            return originalExecute(tool, action, scopedParams);
+        };
+
+        try {
+            const res = await this.executeTask(taskPrompt, { ...options, sandbox: false });
+            if (!options.keepSandbox) {
+                await mgr.destroy(sandbox.id).catch(() => {});
+            }
+            return {
+                ...res,
+                sandboxed: true,
+                sandboxDir
+            };
+        } catch (err) {
+            await mgr.destroy(sandbox.id).catch(() => {});
+            throw err;
+        } finally {
+            this.tools.execute = originalExecute;
+        }
+    }
+
     getStatus() {
         let memStats = { totalMemories: 0, vectorCount: 0 };
         try {
             if (this.memory?._ready) memStats = this.memory.getStats();
         } catch {}
+
+        this._ready = true; // Add this line
 
         return {
             name: this.name,
@@ -315,6 +474,115 @@ export class AgentFactory {
     }
 
     /**
+     * Decomposes a high-level task prompt into a cooperative squad of specialized child agent blueprints.
+     */
+    async decomposeTaskToTeam(goalPrompt, options = {}) {
+        if (!goalPrompt || typeof goalPrompt !== 'string') {
+            throw new Error('Task prompt is required for team decomposition');
+        }
+
+        const lower = goalPrompt.toLowerCase();
+        const team = [];
+
+        // Check for custom overrides in options
+        if (options.teamSpecs && Array.isArray(options.teamSpecs)) {
+            return options.teamSpecs.map(s => this.synthesizeBlueprint(s));
+        }
+
+        const isAuditOrTest = /\b(test|verify|audit|check|spec|validate|regression)\b/i.test(lower);
+        const isCodingOrRefactor = /\b(build|add|create|implement|fix|refactor|write|update|patch)\b/i.test(lower);
+        const isResearchOrScrape = /\b(research|investigate|scrape|find|search|explore|study|analyze)\b/i.test(lower);
+
+        if (isCodingOrRefactor) {
+            team.push(this.synthesizeBlueprint({
+                name: 'Scout_' + Math.random().toString(36).slice(2, 6),
+                role: 'Codebase Explorer & Dependency Mapper',
+                goal: `Inspect affected files and architecture for: "${goalPrompt}"`,
+                tools: ['file', 'git', 'knowledge'],
+                modelTier: 'fast'
+            }));
+            team.push(this.synthesizeBlueprint({
+                name: 'Coder_' + Math.random().toString(36).slice(2, 6),
+                role: 'Surgical Implementation Engineer',
+                goal: `Implement required code changes for: "${goalPrompt}"`,
+                tools: ['file', 'shell'],
+                modelTier: 'code'
+            }));
+            team.push(this.synthesizeBlueprint({
+                name: 'Auditor_' + Math.random().toString(36).slice(2, 6),
+                role: 'Quality Assurance & AST Verifier',
+                goal: `Verify syntax, AST integrity, and test coverage for: "${goalPrompt}"`,
+                tools: ['shell', 'file'],
+                modelTier: 'fast'
+            }));
+        } else if (isAuditOrTest) {
+            team.push(this.synthesizeBlueprint({
+                name: 'Inspector_' + Math.random().toString(36).slice(2, 6),
+                role: 'Code Quality & Static Analysis Inspector',
+                goal: `Analyze target codebase and locate vulnerabilities: "${goalPrompt}"`,
+                tools: ['file', 'git'],
+                modelTier: 'fast'
+            }));
+            team.push(this.synthesizeBlueprint({
+                name: 'Verifier_' + Math.random().toString(36).slice(2, 6),
+                role: 'Test Suite & Assertion Runner',
+                goal: `Execute unit tests, reproduction scripts, and validation gates: "${goalPrompt}"`,
+                tools: ['shell', 'file'],
+                modelTier: 'fast'
+            }));
+        } else if (isResearchOrScrape) {
+            team.push(this.synthesizeBlueprint({
+                name: 'Researcher_' + Math.random().toString(36).slice(2, 6),
+                role: 'Web & Deep Knowledge Harvester',
+                goal: `Collect factual data, documentation, and external references for: "${goalPrompt}"`,
+                tools: ['web', 'knowledge', 'browser'],
+                modelTier: 'fast'
+            }));
+            team.push(this.synthesizeBlueprint({
+                name: 'Synthesizer_' + Math.random().toString(36).slice(2, 6),
+                role: 'Report & Synthesis Compiler',
+                goal: `Compile structured findings and artifacts for: "${goalPrompt}"`,
+                tools: ['file', 'knowledge'],
+                modelTier: 'fast'
+            }));
+        } else {
+            team.push(this.synthesizeBlueprint({
+                name: 'Investigator_' + Math.random().toString(36).slice(2, 6),
+                role: 'Domain Analyst',
+                goal: `Analyze constraints and gather context for: "${goalPrompt}"`,
+                tools: ['file', 'web'],
+                modelTier: 'fast'
+            }));
+            team.push(this.synthesizeBlueprint({
+                name: 'Executor_' + Math.random().toString(36).slice(2, 6),
+                role: 'Action Specialist',
+                goal: `Execute target deliverable for: "${goalPrompt}"`,
+                tools: ['file', 'shell'],
+                modelTier: 'code'
+            }));
+        }
+
+        return team;
+    }
+
+    /**
+     * Instantiates an active team of child agents from blueprints.
+     */
+    async forgeTeam(teamBlueprints, options = {}) {
+        const team = new Map();
+        for (const bp of teamBlueprints) {
+            const agent = await this.createAgent(bp, options);
+            const verified = await this.verifyAgent(agent);
+            if (!verified.success) {
+                await agent.shutdown();
+                throw new Error(`Agent "${bp.name}" failed pre-flight verification: ${verified.error}`);
+            }
+            team.set(bp.name, agent);
+        }
+        return team;
+    }
+
+    /**
      * Lists all saved child agent blueprints in storage.
      */
     listBlueprints() {
@@ -336,3 +604,5 @@ export class AgentFactory {
         return blueprints;
     }
 }
+
+export { AgentFactory as AutonomousAgentForge };

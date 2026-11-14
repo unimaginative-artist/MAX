@@ -79,6 +79,13 @@ export class DevinBuildLoop {
                 extraFiles[reproductionTest.path] = reproductionTest.content;
             }
 
+            if (reproductionTest) {
+                logStage('stage_2_reproduction_setup', { testPath: reproductionTest.path });
+                const sandboxTestPath = path.join(sandbox.dir, reproductionTest.path);
+                await fs.mkdir(path.dirname(sandboxTestPath), { recursive: true });
+                await fs.writeFile(sandboxTestPath, reproductionTest.content, 'utf8');
+            }
+
             const verdict = await this.evalGate.evaluateCandidate({
                 label: 'devin_tdd_gate',
                 files: extraFiles,
@@ -132,3 +139,5 @@ export class DevinBuildLoop {
         }
     }
 }
+
+export { DevinBuildLoop as OdysseyCodingEngine };

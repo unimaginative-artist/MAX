@@ -34,13 +34,19 @@ server/assets/*.jpg
 
 # Logs
 *.log
+/logs/
+
+# Generated model weights are runtime artifacts, not source snapshots.
+*.gguf
 
 # OS
 .DS_Store
 Thumbs.db
 
 # Electron build output
+dist/
 dist-electron/
+*.before-*
 
 # Editor
 .vscode/settings.json

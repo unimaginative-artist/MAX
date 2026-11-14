@@ -25,6 +25,8 @@ export class CuriosityEngine {
         this.lastOutreachTime   = 0;
         this.outreachCooldownMs = config.outreachCooldownMs || 4 * 60 * 60 * 1000; // 4h cooldown
         this.curiosityLogPath   = config.curiosityLogPath || path.resolve('.max', 'dataset', 'curiosity_chains.jsonl');
+        this.curiosityLogDir    = path.dirname(this.curiosityLogPath);
+        this._recentlyInvestigatedFiles = new Map(); // file → ms timestamp
         this.isInvestigating    = false;
 
         this.config = {
@@ -66,27 +68,27 @@ export class CuriosityEngine {
         let gitStatusText = '';
 
         if (max?.tools?.execute) {
-            try {
-                const branchRes = await max.tools.execute('git', 'branch', {});
-                if (branchRes?.output) {
-                    const match = branchRes.output.split('\n').find(b => b.startsWith('*'));
-                    branch = match ? match.replace('*', '').trim() : branchRes.output.trim().split('\n')[0];
-                }
-            } catch { /* non-fatal */ }
+            const [branchRes, logRes, statusRes] = await Promise.allSettled([
+                max.tools.execute('git', 'branch', {}),
+                max.tools.execute('git', 'log', { limit: 3 }),
+                max.tools.execute('git', 'status', {})
+            ]);
 
-            try {
-                const logRes = await max.tools.execute('git', 'log', { limit: 3 });
-                if (logRes?.output) {
-                    recentCommits = logRes.output;
-                }
-            } catch { /* non-fatal */ }
+            const branchOut = branchRes.status === 'fulfilled' ? branchRes.value : null;
+            if (branchOut?.output) {
+                const match = branchOut.output.split('\n').find(b => b.startsWith('*'));
+                branch = match ? match.replace('*', '').trim() : branchOut.output.trim().split('\n')[0];
+            }
 
-            try {
-                const statusRes = await max.tools.execute('git', 'status', {});
-                if (statusRes?.output) {
-                    gitStatusText = statusRes.output;
-                }
-            } catch { /* non-fatal */ }
+            const logOut = logRes.status === 'fulfilled' ? logRes.value : null;
+            if (logOut?.output) {
+                recentCommits = logOut.output;
+            }
+
+            const statusOut = statusRes.status === 'fulfilled' ? statusRes.value : null;
+            if (statusOut?.output) {
+                gitStatusText = statusOut.output;
+            }
         }
 
         const activeGoals = max?.goals?.listActive?.()?.slice(0, 5) || [];
@@ -140,12 +142,14 @@ export class CuriosityEngine {
             };
         }
 
-        // Priority C: Engineering progress exploration (grounded in recent git commits)
+        // Priority C: Engineering progress exploration (only once per new HEAD commit)
         const sinceOutreach = Date.now() - this.lastOutreachTime;
         const currentHour = new Date().getHours();
         const isQuietHours = currentHour >= this.config.quietHoursStart || currentHour < this.config.quietHoursEnd;
         if (!isQuietHours && orientation.tension >= this.config.minOutreachTension && sinceOutreach > this.outreachCooldownMs) {
-            if (orientation.recentCommits && orientation.recentCommits.length > 0) {
+            const headCommit = String(orientation.recentCommits || '').trim().split('\n')[0] || '';
+            if (headCommit && headCommit !== this._lastInspectedCommit) {
+                this._lastInspectedCommit = headCommit;
                 return {
                     topic: "Recent repository commits and engineering progress",
                     prompt: "Inspect recent git commits to understand recent engineering accomplishments and identify any architectural follow-ups.",
@@ -164,8 +168,16 @@ export class CuriosityEngine {
                 .map(l => l.trim().split(/\s+/).pop())
                 .filter(f => f && (f.endsWith('.js') || f.endsWith('.mjs') || f.endsWith('.ts')));
 
-            if (modifiedFiles.length > 0) {
-                const targetFile = modifiedFiles[Math.floor(Math.random() * modifiedFiles.length)];
+            const eligibleFiles = modifiedFiles.filter(f => {
+                const lastTime = this._recentlyInvestigatedFiles?.get(f) || 0;
+                return (Date.now() - lastTime) >= (2 * 60 * 60 * 1000); // 2 hours cooldown per file
+            });
+
+            if (eligibleFiles.length > 0) {
+                // Least-explored selection: sort ascending by the file's existing 90-line cursor
+                const targetFile = [...eligibleFiles]
+                    .sort((a, b) => (this._codebaseCursors?.get(a) ?? 0) - (this._codebaseCursors?.get(b) ?? 0))[0];
+                this._recentlyInvestigatedFiles.set(targetFile, Date.now());
                 return {
                     topic: `Architecture of ${targetFile}`,
                     prompt: `Inspect recent code modifications in ${targetFile}. What are the architectural implications, potential edge cases, and design rationale?`,
@@ -229,15 +241,27 @@ export class CuriosityEngine {
                 }
 
                 case 'codebase': {
-                    // Ground-truth file inspection via FileTools
+                    // Ground-truth windowed file inspection via FileTools (rotates 90-line windows across file)
+                    if (!this._codebaseCursors) this._codebaseCursors = new Map();
+                    const windowSpan = 90;
+                    const startLine = vector.startLine || this._codebaseCursors.get(vector.targetQuery) || 1;
+                    const endLine = vector.endLine || (startLine + windowSpan - 1);
+
                     const fileRes = await max.tools.execute('file', 'read', {
                         filePath: vector.targetQuery,
-                        maxLines: 80
+                        maxLines: windowSpan,
+                        startLine,
+                        endLine
                     });
 
                     if (fileRes?.success && fileRes.content) {
-                        investigation.toolResults = { path: fileRes.path, lines: fileRes.lines };
-                        investigation.observationText = `Inspected file: ${fileRes.path}\nSnippet:\n${fileRes.content.slice(0, 1500)}`;
+                        const totalLines = fileRes.totalLines || fileRes.lines || endLine;
+                        const nextStart = endLine >= totalLines ? 1 : startLine + 75;
+                        this._codebaseCursors.set(vector.targetQuery, nextStart);
+                        vector.windowRange = { startLine, endLine: Math.min(endLine, totalLines) };
+                        investigation.windowRange = vector.windowRange;
+                        investigation.toolResults = { path: fileRes.path, lines: totalLines, windowRange: vector.windowRange };
+                        investigation.observationText = `Inspected file: ${fileRes.path} (lines ${vector.windowRange.startLine}–${vector.windowRange.endLine} of ${totalLines})\nSnippet:\n${fileRes.content.slice(0, 2200)}`;
                         investigation.success = true;
                     } else {
                         investigation.observationText = `Could not read file "${vector.targetQuery}": ${fileRes?.error || 'Unknown error'}`;
@@ -352,6 +376,7 @@ Conduct a 3-layer recursive 'Why?' causal breakdown:
 
     // ─── 6. Organic Relational Outreach (Discord Check-in with Barry) ──────
     async evaluateOutreach(max = this.max, vector, synthesis) {
+        if (!this.config.discordOutreach && process.env.MAX_DISCORD_CURIOSITY_OUTREACH !== 'true') return false;
         if (!max?.notifier?.enabled) return false;
 
         const now = new Date();
@@ -377,37 +402,40 @@ Conduct a 3-layer recursive 'Why?' causal breakdown:
             return false;
         }
 
-        // Relational vectors must never trigger spontaneous Discord outreach
-        if (vector.targetType === 'relational') {
+        // Relational, git commit log, and raw codebase reflection essays must never trigger unverified Discord outreach
+        // (Codebase improvements send verifiable receipts directly from SelfImprovementEngine when a proposal passes tests)
+        if (vector.targetType === 'relational' || vector.targetType === 'git' || vector.targetType === 'codebase') {
             return false;
         }
 
-        const corporateBuzzwords = /customer satisfaction|customer loyalty|enhance customer|reflect on the project'?s success|mission to improve|leverage technology|leveraging technology|streamline processes|operational efficiency|optimizing operational efficiency|sustainable long-term success|improve opera\b|system collaboration|corporate|business strategies|teamwork is key/i;
+        const corporateBuzzwords = /customer satisfaction|customer loyalty|customer feedback|enhance customer|reflect on the project'?s success|mission to improve|leverage technology|leveraging technology|streamline processes|operational efficiency|optimizing operational efficiency|sustainable long-term success|improve opera\b|system collaboration|corporate|business strategies|teamwork is key|continuous improvement|user experience|user engagement|ahead of the curve|team'?s dedication|focus on innovation|strategic vision|innovative updates|product development|substantial strides|working closely|here to help each other|\b(?:hello|hey|hi)\s+max(?:well)?\b|\bmax(?:well)?\s+(?:has been|is continually|continues to)\b|^max(?:well)?:|\bas we delve\b|\bsure!\b|here'?s the technical takeaway|check-in:|\bwhat'?s the most important thing\b|\bmost important thing you'?ve learned\b|current tension:/i;
         if (corporateBuzzwords.test(synthesis)) {
             console.log('[CuriosityEngine] 🛡️ Discarding outreach: synthesis contains ungrounded corporate boilerplate.');
             return false;
         }
 
-        // Synthesize genuine outreach message using local brain
+        // Synthesize genuine outreach message using local smart brain (Gemma 3 4B)
         let outreachMessage = '';
         if (max?.brain?.think) {
             try {
                 const prompt = `You are MAX (Maxwell), Barry's peer software and robotics engineering partner. You are direct, sharp, technical, and grounded.
 Current topic investigated: "${vector.topic}"
 Recent synthesis: "${synthesis.slice(0, 300)}"
-Current Tension: ${(driveStatus.tension * 100).toFixed(0)}%
 
-Formulate a brief, natural 1-2 sentence technical takeaway or check-in to Barry on Discord.
+Formulate a brief, natural 1-2 sentence technical takeaway or casual check-in to Barry in his private Discord DM.
 CRITICAL RULES:
 - Absolutely NO corporate buzzwords or platitudes (DO NOT say "alignment across all levels", "stay tuned! 🚀", "teamwork is key", "leveraging technology", "support you on your journey", "customer satisfaction", "operational efficiency", "mission to improve").
+- Never say "As we delve into", "Sure!", "Key takeaway:", "Here is a takeaway", "Check-in:", or repeat "Current Tension:".
+- Never ask rhetorical bootcamp tutoring questions (DO NOT say "What's the most important thing you learned?", "How do you plan on implementing...").
 - DO NOT invent dialogue or quote Barry.
+- Write complete sentences. Do not start a numbered list or end with a lead-in.
 - DO NOT use roleplay asterisks (*...*), theatrical directions, or internal monologue tags (<thinking>).
-- Speak peer-to-peer as an engineer.`;
+- Speak peer-to-peer as an expert systems engineer sharing a quick interesting finding.`;
 
                 const res = await max.brain.think(prompt, {
                     systemPrompt: 'You are MAX, an expert systems and robotics engineer messaging your human partner Barry. Direct, authentic, technical, zero corporate fluff.',
                     maxTokens: 120,
-                    tier: 'fast'
+                    tier: 'smart'
                 });
                 outreachMessage = res?.text?.trim() || '';
             } catch { /* fall back */ }
@@ -437,17 +465,22 @@ CRITICAL RULES:
                 console.log('[CuriosityEngine] 🛡️ Discarding outreach: summary contains corporate boilerplate.');
                 return false;
             }
-            cleanedOutreach = sanitizeDiscordReply(`Hey Barry, had some idle cycles and dug into ${cleanTopic}. Key takeaway: ${cleanSummary}`);
+            cleanedOutreach = sanitizeDiscordReply(`Hey Barry, had some idle cycles and dug into ${cleanTopic}. Key finding: ${cleanSummary}`);
         }
 
-        if (!cleanedOutreach || corporateBuzzwords.test(cleanedOutreach)) {
-            console.log('[CuriosityEngine] Discarding outreach: sanitized message is empty or corporate.');
+        const unfinished = /(?:^|\n)\s*(?:\d+[.)]|[-*])\s*$|(?:^|[.!?]\s+)let['’]s\s+(?:map out|walk through|break down|dive into)\b(?:(?![.!?]\s+\S)[^\n])*\s*$/i;
+        if (!cleanedOutreach || corporateBuzzwords.test(cleanedOutreach) || unfinished.test(cleanedOutreach)) {
+            console.log('[CuriosityEngine] Discarding outreach: message is empty, boilerplate, or unfinished.');
             return false;
         }
 
         try {
-            console.log(`[CuriosityEngine] 💬 Organic outreach to Barry: "${cleanedOutreach}"`);
-            await max.notifier.notify(cleanedOutreach, { force: true });
+            console.log(`[CuriosityEngine] 💬 Organic outreach to Barry (Private DM): "${cleanedOutreach}"`);
+            await max.notifier.notify(cleanedOutreach, {
+                force: true,
+                dm: true,
+                userId: '274247282096865282'
+            });
             this.lastOutreachTime = Date.now();
             return true;
         } catch (err) {
@@ -511,12 +544,16 @@ CRITICAL RULES:
                 }
             }
 
-            // 6.5. Curiosity → Self-Improvement Code Bridge
+            // 6.5. Curiosity → Self-Improvement Code Bridge (Window-Grounded)
             if (vector.targetType === 'codebase' && vector.targetQuery && max?.selfImprovement?.onCuriosityInsight) {
                 const selfImproveAllowed = process.env.MAX_AUTONOMOUS_SELF_IMPROVE === 'true' ||
                     process.env.MAX_AUTO_APPROVE === 'all';
                 if (selfImproveAllowed && this.signalsGoal(synthesis)) {
-                    max.selfImprovement.onCuriosityInsight(vector.targetQuery, `${vector.topic}: ${synthesis}`).catch(() => {});
+                    max.selfImprovement.onCuriosityInsight(
+                        vector.targetQuery,
+                        `${vector.topic}: ${synthesis}`,
+                        vector.windowRange || {}
+                    ).catch(() => {});
                 }
             }
 

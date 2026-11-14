@@ -1,7 +1,15 @@
 import os from 'os';
 import { existsSync, readFileSync, writeSync } from 'fs';
+import { execSync } from 'child_process';
 import { MAX } from './core/MAX.js';
 import { createServer } from './server/server.js';
+import { startDiscordOllama } from './scripts/start-discord-ollama.mjs';
+
+// Single-Instance Enforcement: Guarantee only ONE MAX daemon runs and connects to Discord
+try {
+    const cmd = `powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \\"Name='node.exe'\\" | Where-Object { $_.ProcessId -ne ${process.pid} -and $_.CommandLine -like '*start-max-api.mjs*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"`;
+    execSync(cmd, { stdio: 'ignore', timeout: 5000 });
+} catch {}
 
 // Process safety & crash resilience
 const origProcessExit = process.exit;
@@ -30,6 +38,10 @@ process.on('beforeExit', (code) => {
     try { writeSync(2, msg); } catch {}
 });
 process.on('exit', (code) => {
+    if (!process.env.MAX_DISCORD_ENABLED) {
+        const msg = `\n[MAX Process] 🛑 exit event fired with code ${code}\n`;
+        try { writeSync(2, msg); } catch {}
+    }
     const msg = `\n[MAX Process] 🛑 exit event fired with code ${code}\n`;
     try { writeSync(2, msg); } catch {}
 });
@@ -49,7 +61,7 @@ process.on('SIGTERM', () => {
 // Brain loads provider credentials from config/api-keys.env. This launcher also
 // needs its own routing and coordinator settings from the workspace .env.
 if (existsSync('.env')) {
-    const launchKeys = new Set(['BRAVE_SEARCH_API_KEY', 'MAX_LOCAL_FIRST', 'MAX_PRIME_URL', 'MAX_PRIME_API_KEY', 'SOMA_URL', 'MAX_DAILY_BUDGET']);
+    const launchKeys = new Set(['BRAVE_SEARCH_API_KEY', 'MAX_LOCAL_FIRST', 'MAX_PRIME_URL', 'MAX_PRIME_API_KEY', 'SOMA_URL', 'MAX_DAILY_BUDGET', 'MAX_AUTO_APPROVE_SELF_MOD', 'MAX_AUTONOMOUS_SELF_IMPROVE']);
     for (const line of readFileSync('.env', 'utf8').split(/\r?\n/)) {
         const match = line.match(/^\s*([A-Za-z_][A-Za-z_0-9]*)\s*=\s*(.*?)\s*$/);
         if (!match || !launchKeys.has(match[1]) || process.env[match[1]] !== undefined) continue;
@@ -72,18 +84,23 @@ process.env.MAX_EXTERNAL_SEND = 'true';
 process.env.MAX_AUTONOMOUS_SELF_IMPROVE = 'true';
 process.env.MAX_DAILY_BUDGET = process.env.MAX_DAILY_BUDGET || '0.50';
 process.env.SOMA_URL = process.env.SOMA_URL || 'http://192.168.1.254:3001';
-process.env.OLLAMA_MODEL = 'max-coder:v2';
-process.env.OLLAMA_MODEL_FAST = 'max-coder:v2';
-process.env.OLLAMA_MODEL_SMART = 'max-coder:v2';
-process.env.OLLAMA_MODEL_CODE = 'max-coder:v2';
+// Operator-selected local roster: chat, coding, and quick/background responses.
+process.env.LOCAL_FIRST = 'true';
+process.env.MAX_LOCAL_FIRST = 'true';
+process.env.OLLAMA_MODEL = 'gemma3:4b';
+process.env.OLLAMA_MODEL_FAST = 'qwen2.5-coder:1.5b';
+process.env.OLLAMA_MODEL_SMART = 'gemma3:4b';
+process.env.OLLAMA_MODEL_CODE = 'gemma3:4b';
 
-// Set process priority to BelowNormal so laptop remains cool, responsive, and quiet
+// Keep HTTP/approval handling schedulable while Ollama is CPU-bound. Heavy
+// background work is paced by MAX_ECO_MODE rather than starving the API process.
 try {
-    os.setPriority(process.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
-    console.log('🌿 Eco thermal governor active: process priority set to BelowNormal');
+    os.setPriority(process.pid, os.constants.priority.PRIORITY_NORMAL);
+    console.log('🌿 Eco pacing active; API process priority is Normal');
 } catch {}
 
 console.log('🚀 Launching MAX API Server on port 3100 (Autonomous Cluster Worker Mode)...');
+startDiscordOllama();
 const max = new MAX({
     mode: 'api',
     runtimeMode: 'api',

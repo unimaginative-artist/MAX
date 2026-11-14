@@ -63,7 +63,12 @@ function _parseDDGResults(html, maxResults) {
 
         if (!linkMatch) continue;
 
-        const url     = linkMatch[1];
+        const rawHref = linkMatch[1];
+        let url = rawHref;
+        const uddgMatch = rawHref.match(/[?&]uddg=([^&]+)/i);
+        if (uddgMatch) {
+            try { url = decodeURIComponent(uddgMatch[1]); } catch { url = rawHref; }
+        }
         const title   = linkMatch[2].replace(/<[^>]+>/g, '').trim();
         const snippet = snipMatch ? snipMatch[1].replace(/<[^>]+>/g, '').replace(/&[a-z]+;/g, ' ').trim() : '';
 
@@ -81,14 +86,15 @@ export const WebTool = {
     description: 'The Odyssey Gateway — High-fidelity web search and deep Markdown scraping.',
 
     actions: {
-        async search({ query, maxResults = 6 }) {
+        async search({ query, limit, maxResults = 6 }) {
+            const count = Number(limit || maxResults) || 6;
             return _cached(`search:${query}`, async () => {
                 const encoded = encodeURIComponent(query);
 
                 // ── Odyssey Layer: Priority Search (Brave) ──────────────────
                 if (process.env.BRAVE_SEARCH_API_KEY) {
                     try {
-                        const res = await fetch(`https://api.search.brave.com/res/v1/web/search?q=${encoded}&count=${maxResults}`, {
+                        const res = await fetch(`https://api.search.brave.com/res/v1/web/search?q=${encoded}&count=${count}`, {
                             headers: {
                                 'X-Subscription-Token': process.env.BRAVE_SEARCH_API_KEY
                             },
@@ -132,6 +138,7 @@ export const WebTool = {
                 // ── THE ODYSSEY GATEWAY: Jina Reader Protocol ────────────────
                 // This protocol converts ANY site (even JS-heavy ones) into clean Markdown.
                 // It is the industry standard for production agents.
+                let jinaError = null;
                 try {
                     console.log(`  [Odyssey] 🌀 Deep Scrape: ${url}`);
                     const readerUrl = `https://r.jina.ai/${url}`;
@@ -152,8 +159,13 @@ export const WebTool = {
                             method: 'jina-odyssey',
                             length: markdown.length
                         };
+                    } else {
+                        let body = '';
+                        try { body = (await res.text()).slice(0, 200); } catch (_) { /* body unreadable */ }
+                        jinaError = `HTTP ${res.status}: ${body}`;
                     }
                 } catch (err) {
+                    jinaError = err.message;
                     console.warn(`[Odyssey] Jina scrape failed: ${err.message}. Falling back...`);
                 }
 
@@ -167,13 +179,13 @@ export const WebTool = {
                         }
                     });
 
-                    if (!res.ok) return { success: false, url, error: `HTTP ${res.status}` };
+                    if (!res.ok) return { success: false, url, error: `HTTP ${res.status}`, jinaError: jinaError };
                     const raw = await res.text();
                     const text = _htmlToText(raw, maxChars);
 
                     return { success: true, url, content: text, method: 'browser-mimic' };
                 } catch (err) {
-                    return { success: false, url, error: err.message };
+                    return { success: false, url, error: err.message, jinaError: jinaError };
                 }
             });
         },

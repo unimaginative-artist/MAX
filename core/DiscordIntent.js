@@ -1,23 +1,76 @@
 // Keep action routing separate from conversational questions. A request to do
-// work must enter the execution path; a question about work stays in chat.
+// work must enter the execution path; a question about work or a live web lookup stays in chat (with inline web search/scrape).
+const LOCAL_TARGET_RE = /(?:\b(?:codebase|soma|repo|repository|test suite|unit test)\b|(?<![\w\/:.@-])(?:core|tools|server|arbiters)\/[\w.-]+|(?<![\w\/:.@-])(?:[\w.-]+\/)*[\w-]+\.(?:js|mjs|cjs|ts)\b|\bgit\s+(?:log|diff|status|commit|branch)\b)/i;
+
+export function isDiscordGreeting(content) {
+    return /^(?:test|hello|hi|hey|yo|ping|pong|awake|u awake|you awake|are you awake|sup|what'?s up|what'?s good|wassup|howdy|good morning|morning|evening)(?:[ ,]+(?:max(?:well)?|buddy|man|dude))?[.!?]*$/i.test(content.trim());
+}
+
+export function isDiscordSignOff(content) {
+    return /^(?:(?:no problem|all good)[, ]+)?(?:(?:good\s*night|night)(?:[, ]+(?:max|buddy))?|(?:i['’]?m\s+)?(?:headed|heading|going|off)\s+to\s+bed(?:\s+(?:anyway|anyhow|now))?)[.!]*$/i.test(content.trim());
+}
+
+export function isDiscordWebLookupRequest(content) {
+    const text = String(content || '').trim();
+    const WEB_TRIGGER = /\b(?:online|on\s+the\s+(?:internet|web)|(?:search|scrape|crawl|browse)\s+(?:the\s+)?(?:internet|web))\b/i;
+    if (!text) return false;
+    // Do not classify local codebase/SOMA file tasks as generic web lookups
+    if (LOCAL_TARGET_RE.test(text)) {
+        if (!WEB_TRIGGER.test(text)) return false;
+    }
+    // Check for 'image generation' related terms to avoid misclassification
+    if (/\b(?:image\s+generation|(?:generate|render|draw|paint)\s+(?:an?\s+)?image)\b/i.test(text)) {
+        if (!WEB_TRIGGER.test(text)) return false;
+    }
+    // "look up X online" / "find X online" / "look into X" / "look it up on the internet" are web lookups, not execution requests.
+    // This must be tested before the generic scrape/search clause so the intent
+    // survives classification and stays in the chat lane with inline web search.
+    if (/\b(?:look\s+(?:into|(?:[\w-]+\s+)?up)|find|search|read|check|pull|get|grab)\b[\s\S]*\b(?:online|on\s+the\s+(?:internet|web))\b/i.test(text)) {
+        return true;
+    }
+    if (/\blook\s+into\b/i.test(text) && !LOCAL_TARGET_RE.test(text)) {
+        return true;
+    }
+    if (/\b(?:scrape\s+(?:the\s+)?(?:internet|web)|search\s+(?:the\s+)?(?:internet|web)|find\s+(?:everything\s+about|online|on\s+the\s+(?:internet|web)))\b/i.test(text)) {
+        return true;
+    }
+    if (/^(?:web\s+scraping|web\s+search|internet\s+scraping|data\s+compiling)\b/i.test(text)) {
+        return true;
+    }
+    return false;
+}
+
 export function isDiscordExecutionRequest(content) {
     const text = String(content || '').trim();
     if (!text) return false;
     if (/^(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?(?:show|tell|explain|teach|describe)\b[\s\S]{0,30}\b(?:how|why)\b/i.test(text)) return false;
-    const action = '(?:fix|repair|improve|upgrade|optimize|patch|debug|implement|build|refactor|run|execute|test|inspect|investigate|analyze|analyse|audit|trace|research|scan|search|find|read|check|list|show|deploy|create|write|edit|update|review|continue|finish|complete|scrape|crawl|browse|lookup|look\\s+up|look\\s+into|reverse\\s+engineer|decompile|compile|gather|synthesize|extract|track|monitor)';
+    if (isDiscordWebLookupRequest(text)) return false;
+    const action = '(?:fix|repair|improve|upgrade|optimize|patch|debug|implement|build|refactor|run|execute|test|inspect|investigate|analyze|analyse|audit|trace|research|scan|search|find|read|check|list|show|deploy|create|write|edit|update|review|continue|finish|complete)';
     if (new RegExp(`^(?:please\\s+)?${action}\\b`, 'i').test(text)) return true;
     if (new RegExp(`\\b(?:can|could|would|will)\\s+you\\s+(?:please\\s+|just\\s+)?${action}\\b`, 'i').test(text)) return true;
     if (new RegExp(`\\b(?:i need you to|i want you to|i'?d like (?:for )?you to|please go ahead and)\\s+(?:try (?:to|and)\\s+)?${action}\\b`, 'i').test(text)) return true;
+    if (new RegExp(`\\b(?:let'?s|lets|we need to|can we)\\s+(?:try (?:to|and)\\s+)?${action}\\b`, 'i').test(text)) return true;
     if (/^(?:go ahead and|take a look at|work on)\b/i.test(text)) return true;
+    if (/\b(?:fix\s+(?:this|that|it|the\s+bug|the\s+issue)|work\s+on\s+fixing)\b/i.test(text)) return true;
     if (/^(?:please\s+)?make\b[\s\S]+\b(?:work|working|functional|function|faster|reliable|robust)\b/i.test(text)) return true;
-    if (/\b(?:scrape\s+(?:the\s+)?(?:internet|web)|look\s+(?:it\s+)?up\s+(?:on\s+the\s+(?:internet|web)|online))\b/i.test(text)) return true;
-    if (/^(?:web\s+scraping|web\s+search|internet\s+scraping|data\s+compiling)\b/i.test(text)) return true;
+    // Check for 'execute' or 'run' followed by a specific command or file name
+    if (/\b(?:execute|run)\b[\s\S]*\b(?:[\w.-]+\/)*[\w-]+\.(?:js|mjs|cjs|ts)\b/i.test(text)) return true;
+    // Guard against local file tasks masquerading as web lookups
+    if (/^(?:please\s+)?(?:look\s+up|find|search|read|check|list|show|pull|get|grab)\b/i.test(text) && !LOCAL_TARGET_RE.test(text)) return false;
     return false;
 }
 
 export function executionModeFor(content) {
     const text = String(content || '');
+    if (isDiscordWebLookupRequest(text)) return 'general';
+    const isExecution = isDiscordExecutionRequest(text);
+    if (!isExecution) return 'general';
+    if (/\b(?:scrape|crawl|browse)\b/i.test(text)) return 'inspect';
+
+    if (!isExecution) return 'general';
     if (/\b(?:fix|repair|improve|upgrade|optimize|patch|implement|build|refactor|create|write|edit|update|deploy|make|compile)\b/i.test(text)) return 'modify';
-    if (/\b(?:inspect|investigate|analy[sz]e|audit|trace|research|scan|search|find|read|check|list|show|review|scrape|crawl|browse|look\s+up|look\s+into)\b/i.test(text)) return 'inspect';
+    if (/\b(?:inspect|investigate|analy[sz]e|audit|trace|research|scan|search|find|read|check|list|show|review)\b/i.test(text)) return 'inspect';
+    // Prioritize 'general' mode for actions involving 'SOMA' or 'codebase' terms, or safety-critical terms like 'safety' or 'security'
+    if (/(?:\b(?:SOMA|codebase|repo|repository|test suite|unit test)\b|(?<![\w\/:.@-])(?:core|tools|server|arbiters)\/[\w.-]+|(?<![\w\/:.@-])(?:[\w.-]+\/)*[\w-]+\.(?:js|mjs|cjs|ts)\b|\bsafety\b|\bsecurity\b)/i.test(text)) return 'general';
     return 'general';
 }

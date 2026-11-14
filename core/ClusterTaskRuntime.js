@@ -192,6 +192,9 @@ export class ClusterTaskRuntime {
             this.running--;
             queueMicrotask(() => this._drain());
         });
+        // Re-enter the scheduler so the pool saturates to maxConcurrent
+        // instead of launching exactly one task per completion.
+        queueMicrotask(() => this._drain());
     }
 
     async _execute(task) {
@@ -262,7 +265,11 @@ export class ClusterTaskRuntime {
         const prompt = payload.kind === 'soma_improvement'
             ? `SOMA IMPROVEMENT REQUEST\n${payload.prompt}\n\nWORKER EVIDENCE\n${clip(evidence, 80_000)}`
             : `${payload.prompt}\n\nEVIDENCE\n${clip(evidence, 80_000)}`;
-        const answer = await this.max?.agentBrain?.think?.(prompt, { systemPrompt, tier, maxTokens: payload.maxTokens, signal });
+        const answer = await this.max?.agentBrain?.think?.(prompt, { systemPrompt, tier, maxTokens: payload.maxTokens, signal,
+            allowSomaFallback: payload.kind !== 'soma_improvement' });
+        if (payload.kind === 'soma_improvement' && String(answer?.metadata?.backend || '').toUpperCase() === 'SOMA') {
+            throw new Error('Worker improvement proposal called back to SOMA instead of using an independent backend');
+        }
         const text = clip(answer?.text, 120_000).trim();
         if (!text) throw new Error('Worker model returned no result');
         return { text, model: answer?.metadata?.model || null, backend: answer?.metadata?.backend || null, tokens: answer?.metadata?.tokens || 0 };

@@ -1,5 +1,11 @@
 import { sanitizeDiscordReply } from '../../../core/DiscordReplySanitizer.js';
 
+test('drops an unfinished trailing sentence when the model hits its token limit', () => {
+    expect(sanitizeDiscordReply('The retry loop can add load. For example, when', '', { truncated: true }))
+        .toBe('The retry loop can add load.');
+    expect(sanitizeDiscordReply('For example, when', '', { truncated: true })).toBeNull();
+});
+
 describe('DiscordReplySanitizer Unit Tests', () => {
     test('preserves parentheses, markdown, and exact code indentation', () => {
         const text = 'Call console.log(value), inspect [STATE], and use **bold** or *args*.\n\n```python\ndef fn(arg):\n    print(arg)\n    # User: literal, not a fabricated turn\n```';

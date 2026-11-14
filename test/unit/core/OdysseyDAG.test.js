@@ -112,4 +112,130 @@ describe('OdysseyDAG Execution & Planning Engine', () => {
             params: { id: 101 }
         });
     });
+
+    test('fromPrompt decomposes high-level request into a multi-stage dependency DAG', async () => {
+        const prompt = 'Refactor core/quant/ClusterTradingSentinel.js to support volume exhaustion and verify syntax with unit tests';
+        const dag = await OdysseyDAG.fromPrompt(prompt);
+
+        expect(dag).toBeInstanceOf(OdysseyDAG);
+        expect(dag.nodes.size).toBe(4);
+
+        const order = dag.getTopologicalOrder();
+        expect(order).toEqual([
+            'stage_0_inspect',
+            'stage_1_modify',
+            'stage_2_verify_syntax',
+            'stage_3_unit_tests'
+        ]);
+
+        const inspectNode = dag.nodes.get('stage_0_inspect');
+        expect(inspectNode.tool).toBe('file');
+        expect(inspectNode.action).toBe('read');
+        expect(inspectNode.params.filePath).toBe('core/quant/ClusterTradingSentinel.js');
+
+        const modifyNode = dag.nodes.get('stage_1_modify');
+        expect(modifyNode.tool).toBe('file');
+        expect(modifyNode.action).toBe('replace');
+        expect(modifyNode.rollback).toEqual({
+            tool: 'file',
+            action: 'restore',
+            params: { targetFile: 'core/quant/ClusterTradingSentinel.js' }
+        });
+
+        const syntaxNode = dag.nodes.get('stage_2_verify_syntax');
+        expect(syntaxNode.tool).toBe('shell');
+        expect(syntaxNode.params.command).toContain('ClusterTradingSentinel.js');
+    });
+
+    test('fromPrompt parses structured JSON DAG returned by LLM brain', async () => {
+        const mockBrain = {
+            chat: async () => JSON.stringify({
+                title: 'Custom Refactor Plan',
+                nodes: [
+                    { id: 'prep', name: 'Prep env', tool: 'shell', action: 'run', params: { command: 'echo init' }, dependsOn: [] },
+                    { id: 'patch', name: 'Apply patch', tool: 'file', action: 'replace', params: { file: 'lib.js' }, dependsOn: ['prep'] }
+                ]
+            })
+        };
+
+        const dag = await OdysseyDAG.fromPrompt(mockBrain, 'Build custom plan');
+        expect(dag.title).toBe('Custom Refactor Plan');
+        expect(dag.nodes.size).toBe(2);
+        expect(dag.getTopologicalOrder()).toEqual(['prep', 'patch']);
+    });
+
+    test('executes using toolRegistry and retries failed nodes up to retry limit', async () => {
+        const dag = new OdysseyDAG('Retry Test');
+        let attempts = 0;
+
+        dag.addNode({
+            id: 'unstable_step',
+            tool: 'network',
+            action: 'fetch',
+            retries: 2
+        });
+
+        const mockRegistry = {
+            network: {
+                fetch: async () => {
+                    attempts++;
+                    if (attempts < 3) throw new Error('Network timeout');
+                    return { status: 200, data: 'OK' };
+                }
+            }
+        };
+
+        const result = await dag.execute({ toolRegistry: mockRegistry });
+        expect(result.success).toBe(true);
+        expect(attempts).toBe(3);
+        expect(dag.nodes.get('unstable_step').output).toEqual({ status: 200, data: 'OK' });
+    });
+
+    test('executeInSandbox executes in isolated candidate worktree and destroys sandbox on failure', async () => {
+        const dag = new OdysseyDAG('Sandboxed Test');
+        dag.addNode({
+            id: 'write_code',
+            tool: 'file',
+            action: 'write',
+            params: { filePath: 'test.js' }
+        }).addNode({
+            id: 'verify_gate',
+            tool: 'eval',
+            action: 'check',
+            dependsOn: ['write_code'],
+            validate: () => false // Trigger gate failure
+        });
+
+        let createdLabel = null;
+        let destroyedId = null;
+        let executedPaths = [];
+
+        const mockSandboxManager = {
+            create: async (label) => {
+                createdLabel = label;
+                return { id: 'sb-123', dir: 'C:\\tmp\\sandbox-dir' };
+            },
+            destroy: async (id) => {
+                destroyedId = id;
+                return true;
+            }
+        };
+
+        const mockExecutor = async (tool, action, params) => {
+            if (params.filePath) executedPaths.push(params.filePath);
+            return { status: 'mock_result' };
+        };
+
+        const result = await dag.executeInSandbox({
+            sandboxManager: mockSandboxManager,
+            executor: mockExecutor
+        });
+
+        expect(result.success).toBe(false);
+        expect(result.sandboxed).toBe(true);
+        expect(result.sandboxDestroyed).toBe(true);
+        expect(createdLabel).toBe('odyssey_run');
+        expect(destroyedId).toBe('sb-123');
+        expect(executedPaths[0]).toContain('sandbox-dir');
+    });
 });

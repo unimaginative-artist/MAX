@@ -10,7 +10,17 @@
  *   node scripts/start_trading_sentinel.mjs --once
  */
 
+import { existsSync, readFileSync } from 'fs';
 import { ClusterTradingSentinel } from '../core/quant/ClusterTradingSentinel.js';
+
+if (existsSync('.env')) {
+    for (const line of readFileSync('.env', 'utf8').split(/\r?\n/)) {
+        const match = line.match(/^\s*([A-Za-z_][A-Za-z_0-9]*)\s*=\s*(.*?)\s*$/);
+        if (match && process.env[match[1]] === undefined) {
+            process.env[match[1]] = match[2].replace(/^(["'])(.*)\1$/, '$2');
+        }
+    }
+}
 
 const isDryRun = process.argv.includes('--dry-run');
 const isOnce = process.argv.includes('--once') || isDryRun;
@@ -24,11 +34,13 @@ console.log(`  Mode: ${isDryRun ? 'DRY-RUN PROBE (No Network Dispatch)' : '100% 
 console.log('='.repeat(70));
 
 const sentinel = new ClusterTradingSentinel({
-    somaCoreUrl: process.env.SOMA_CORE_URL || 'http://192.168.1.254:3001',
+    somaCoreUrl: process.env.SOMA_CORE_URL || process.env.SOMA_URL || 'http://192.168.1.254:3001',
+    apiKey: process.env.MAX_PRIME_API_KEY || process.env.SOMA_API_KEY || '',
     pollIntervalMs,
     cooldownMs: 3600000, // 1 hour per pair
     dryRun: isDryRun,
     monitoredPairs: [
+        { okxInstId: 'BTC-USDT-SWAP', somaSymbol: 'BTC-USD', timeframe: '1H', quantity: 0.003 },
         { okxInstId: 'ETH-USDT-SWAP', somaSymbol: 'ETH-USD', timeframe: '1H', quantity: 0.1 },
         { okxInstId: 'SOL-USDT-SWAP', somaSymbol: 'SOL-USD', timeframe: '1H', quantity: 1.0 }
     ]
@@ -39,6 +51,11 @@ sentinel.on('signal', (sig) => {
     console.log(`   Action: ${sig.side.toUpperCase()} ${sig.quantity} @ $${sig.metadata.price}`);
     console.log(`   RSI: ${sig.metadata.rsi} | Conviction: ${(sig.confidence * 100).toFixed(1)}%`);
     console.log(`   Dynamic SL: $${sig.metadata.stopLoss} | Dynamic TP: $${sig.metadata.takeProfit}`);
+});
+
+sentinel.on('signal_ack', (ack) => {
+    console.log(`\n🎉 [SOMA EXECUTION CONFIRMED] Order ID: ${ack.orderId} | Decision: ${ack.decision}`);
+    console.log(`   Fill Price: $${ack.fillPrice} | Fee: $${ack.fee} | Notional: $${ack.notionalValue}`);
 });
 
 if (isOnce) {
@@ -55,19 +72,21 @@ if (isOnce) {
         })
         .catch(err => {
             console.error('[Sentinel Error]', err);
+            sentinel.stop();
             process.exit(1);
         });
 } else {
     sentinel.start();
 
     // Pretty status reporting every 5 minutes
-    setInterval(() => {
+    const heartbeatTimer = setInterval(() => {
         const s = sentinel.getStatus();
         console.log(`[Sentinel Heartbeat] Uptime Polls: ${s.stats.totalPolls} | Signals: ${s.stats.signalsDetected} | Dispatched: ${s.stats.signalsDispatched}`);
     }, 300000);
 
     const shutdown = () => {
         console.log('\n[Sentinel] Received shutdown signal. Stopping...');
+        clearInterval(heartbeatTimer);
         sentinel.stop();
         process.exit(0);
     };

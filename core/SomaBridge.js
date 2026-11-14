@@ -15,7 +15,7 @@ import path from 'path';
 
 export class SomaBridge {
     constructor(config = {}) {
-        this.baseUrl     = config.url || config.baseUrl || config.somaUrl || process.env.SOMA_URL || 'http://localhost:3001';
+        this.baseUrl     = config.url || config.baseUrl || config.somaUrl || process.env.SOMA_URL || 'http://192.168.1.254:3001';
         this._ready      = false;
         this._available  = false;
         this._lastCheck  = 0;
@@ -42,7 +42,7 @@ export class SomaBridge {
         return this;
     }
 
-    async _probe({ autoStart = true } = {}) {
+    async _probe({ autoStart = false } = {}) {
         try {
             const { default: fetch } = await import('node-fetch');
             const r = await Promise.race([
@@ -54,7 +54,9 @@ export class SomaBridge {
             this._available = false;
         }
 
-        if (!this._available) {
+        // SOMA runs on dedicated Machine A (192.168.1.254:3001).
+        // Never spawn local SOMA on Machine B unless explicitly opted in via SOMA_ALLOW_LOCAL_SPAWN=true.
+        if (!this._available && process.env.SOMA_ALLOW_LOCAL_SPAWN === 'true') {
             const isLocal = this.baseUrl.includes('localhost') || this.baseUrl.includes('127.0.0.1');
             if (isLocal && autoStart) {
                 const now = Date.now();
@@ -236,7 +238,20 @@ export class SomaBridge {
                 ]);
 
                 if (!r2.ok) throw new Error(`SOMA ${r2.status}`);
-                const data = await r2.json();
+                let data;
+                try {
+                    data = await r2.json();
+                } catch (parseErr) {
+                    let snippet = '';
+                    try {
+                        const raw = await r2.text();
+                        snippet = raw.slice(0, 200);
+                    } catch { /* body already consumed or unreadable */ }
+                    throw new Error(
+                        `SOMA response parse failure (status ${r2.status}): ${parseErr.message}` +
+                        (snippet ? ` — body: ${JSON.stringify(snippet)}` : ' — body: <empty or unreadable>')
+                    );
+                }
                 text = data.message || data.response || data.text || '';
                 brain = data.metadata?.brain || 'QuadBrain';
                 confidence = data.metadata?.confidence ?? 0.85;

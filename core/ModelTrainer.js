@@ -15,6 +15,7 @@ import { promisify } from 'util';
 import fs from 'fs';
 import path from 'path';
 import { compileAndSaveTrajectories } from '../tools/compile_trajectory_dataset.mjs';
+import { ModelDistillationBridge } from './ModelDistillationBridge.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -26,7 +27,9 @@ export class ModelTrainer {
         this.datasetDir = options.datasetDir || path.join(this.baseDir, '.max', 'dataset');
         this.outputDir = options.outputDir || path.join(this.baseDir, 'dist', 'max_model_gguf');
         this.trainingScript = options.trainingScript || path.join(this.baseDir, 'scripts', 'finetune_unsloth.py');
+        this.distillationBridge = options.distillationBridge || new ModelDistillationBridge({ baseDir: this.baseDir });
         this._activeTraining = null;
+        this._watcherInterval = null;
     }
 
     /** Compile verified trajectories into training files. */
@@ -201,7 +204,7 @@ export class ModelTrainer {
      * @param {boolean} [options.force=false] - Force launch even if below threshold
      * @param {boolean} [options.dryRun=false] - Run evaluation without spawning training subprocess
      */
-    async checkAndTriggerDistillation({ minSamples = 50, force = false, dryRun = false, env: customEnv = null } = {}) {
+    async checkAndTriggerDistillation({ minSamples = 50, force = false, dryRun = false, env: customEnv = null, profile = 'machine_a', autoPromote = true, extraArgs = [] } = {}) {
         let sampleCount = 0;
         const alpacaPath = path.join(this.datasetDir, 'trajectories_alpaca.json');
         const dbPath = path.join(this.baseDir, '.max', 'execution-jobs.db');
@@ -270,7 +273,13 @@ export class ModelTrainer {
 
         try {
             const pythonCmd = env.pythonAvailable ? 'python' : 'python3';
-            const child = spawn(pythonCmd, [this.trainingScript], {
+            const profileArg = profile || process.env.MAX_TRAINING_PROFILE || 'machine_a';
+            const scriptArgs = [this.trainingScript, '--profile', profileArg];
+            if (Array.isArray(extraArgs) && extraArgs.length > 0) {
+                scriptArgs.push(...extraArgs);
+            }
+
+            const child = spawn(pythonCmd, scriptArgs, {
                 cwd: this.baseDir,
                 detached: true,
                 stdio: 'ignore',
@@ -279,6 +288,20 @@ export class ModelTrainer {
             child.unref();
             this._activeTraining = child;
 
+            if (autoPromote && this.distillationBridge) {
+                child.on?.('exit', async (code) => {
+                    if (code === 0) {
+                        console.log('[ModelTrainer] 🎓 Training process completed successfully. Invoking ModelDistillationBridge benchmark & promotion...');
+                        try {
+                            const promotion = await this.distillationBridge.evaluateAndPromote({ targetModelName: 'max-coder:v4' });
+                            console.log('[ModelTrainer] 🚀 Promotion result:', promotion);
+                        } catch (pErr) {
+                            console.warn('[ModelTrainer] ⚠️ Post-training promotion failed:', pErr.message);
+                        }
+                    }
+                });
+            }
+
             return {
                 qualified: true,
                 triggered: true,
@@ -286,6 +309,7 @@ export class ModelTrainer {
                 minSamples,
                 status: 'started',
                 pid: child.pid,
+                profile: profileArg,
                 env
             };
         } catch (err) {
@@ -297,6 +321,38 @@ export class ModelTrainer {
                 error: err.message,
                 env
             };
+        }
+    }
+
+    /**
+     * Start background watcher to check and trigger distillation periodically.
+     * @param {Object} options
+     * @param {number} [options.intervalMs=60000] - Polling interval in ms
+     * @param {number} [options.minSamples=50] - Minimum samples to trigger
+     * @param {string} [options.profile='machine_a'] - Hardware profile (machine_a or machine_b)
+     * @param {boolean} [options.autoPromote=true] - Auto-promote passing models
+     */
+    startDistillationWatcher({ intervalMs = 60000, minSamples = 50, profile = 'machine_a', autoPromote = true } = {}) {
+        if (this._watcherInterval) return;
+        console.log(`[ModelTrainer] 👁️  Starting unattended distillation watcher (interval: ${intervalMs}ms, threshold: ${minSamples} samples)...`);
+        this._watcherInterval = setInterval(async () => {
+            try {
+                const res = await this.checkAndTriggerDistillation({ minSamples, profile, autoPromote });
+                if (res.triggered) {
+                    console.log(`[ModelTrainer] 🚀 Unattended distillation triggered! PID: ${res.pid}`);
+                }
+            } catch (err) {
+                console.warn('[ModelTrainer] Watcher cycle error:', err.message);
+            }
+        }, intervalMs);
+    }
+
+    /** Stop background distillation watcher */
+    stopDistillationWatcher() {
+        if (this._watcherInterval) {
+            clearInterval(this._watcherInterval);
+            this._watcherInterval = null;
+            console.log('[ModelTrainer] 🛑 Unattended distillation watcher stopped.');
         }
     }
 }

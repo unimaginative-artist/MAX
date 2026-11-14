@@ -20,7 +20,10 @@ Actions:
   list     → List all saved workflows: TOOL:warp:list:{}
   run      → Execute a workflow: TOOL:warp:run:{"name":"git-status-clean","params":{}}
   save     → Save a parameterized workflow: TOOL:warp:save:{"name":"my-flow","description":"Build and test","steps":["npm run build","npm test"]}
-  diagnose → Diagnose a command error and get automated fix: TOOL:warp:diagnose:{"command":"npm start","stderr":"Error: Cannot find module 'express'"}`,
+  diagnose → Diagnose a command error and get automated fix: TOOL:warp:diagnose:{"command":"npm start","stderr":"Error: Cannot find module 'express'"}
+  repair   → Execute command with proactive error recovery & self-healing: TOOL:warp:repair:{"command":"npm test"}
+  history  → Get recent execution blocks & health stats: TOOL:warp:history:{"limit":10}
+  stats    → Get overall terminal healing stats: TOOL:warp:stats:{}`,
 
     actions: {
         async list({}, max) {
@@ -82,6 +85,57 @@ Actions:
             return {
                 success: true,
                 diagnosis
+            };
+        },
+
+        async repair({ command, cwd, maxRetries = 1, allowFixes = true }, max) {
+            if (!command) return { success: false, error: 'Command is required for auto-repair execution' };
+            const terminal = getWarpTerminal(max);
+            const shellExecutor = async (cmd, opts = {}) => {
+                if (max?.tools?.execute) {
+                    const res = await max.tools.execute('shell', 'run', { command: cmd, cwd: opts.cwd || cwd });
+                    if (!res.success) {
+                        const err = new Error(res.error || res.stderr || 'Command failed');
+                        err.stdout = res.stdout;
+                        err.stderr = res.stderr;
+                        err.exitCode = res.exitCode || 1;
+                        throw err;
+                    }
+                    return res;
+                }
+                throw new Error('MAX shell tool is not available in current environment');
+            };
+
+            try {
+                const report = await terminal.executeWithAutoRepair(command, {
+                    cwd,
+                    maxRetries,
+                    allowFixes,
+                    shellExecutor
+                });
+                return {
+                    success: report.success,
+                    report
+                };
+            } catch (err) {
+                return { success: false, error: err.message };
+            }
+        },
+
+        async history({ limit = 10, filter = null }, max) {
+            const terminal = getWarpTerminal(max);
+            return {
+                success: true,
+                stats: terminal.getStats(),
+                history: terminal.getHistory(limit, filter)
+            };
+        },
+
+        async stats({}, max) {
+            const terminal = getWarpTerminal(max);
+            return {
+                success: true,
+                stats: terminal.getStats()
             };
         }
     }

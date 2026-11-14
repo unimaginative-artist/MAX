@@ -1,12 +1,18 @@
 import path from 'path';
 import fs   from 'fs';
+import { EventEmitter } from 'events';
 
 const screenshotDir = path.join(process.cwd(), '.max', 'screenshots');
+const browserEvents = new EventEmitter();
 
 let _browser = null;
 let _context = null;
 let _page    = null;
 let _pw      = null;
+
+export function setPlaywrightModule(customPw) {
+    _pw = customPw;
+}
 
 async function pw() {
     if (!_pw) {
@@ -36,6 +42,95 @@ async function getPage() {
 
 export const BrowserTool = {
     name: 'browser',
+    events: browserEvents,
+    onAction: (listener) => {
+        browserEvents.on('action', listener);
+        return () => browserEvents.off('action', listener);
+    },
+    emitAction: (actionName, data = {}) => {
+        const payload = { action: actionName, ...data, ts: Date.now() };
+        browserEvents.emit('action', payload);
+        return payload;
+    },
+    _copilotUnsub: null,
+    enableCopilotStreaming: (somaUrl = 'http://192.168.1.254:3001') => {
+        if (BrowserTool._copilotUnsub) BrowserTool._copilotUnsub();
+        BrowserTool._copilotUnsub = BrowserTool.onAction((actionData) => {
+            BrowserTool.streamToSoma({ action: actionData }, somaUrl).catch(() => {});
+        });
+        return true;
+    },
+    disableCopilotStreaming: () => {
+        if (BrowserTool._copilotUnsub) {
+            BrowserTool._copilotUnsub();
+            BrowserTool._copilotUnsub = null;
+        }
+    },
+    streamToSoma: async (payload, somaBaseUrl = 'http://192.168.1.254:3001') => {
+        let restResult = null;
+        let lastError = null;
+
+        // 1. Try REST stream endpoint
+        try {
+            const controller = new AbortController();
+            const timeout = setTimeout(() => controller.abort(), 2000);
+            const res = await fetch(`${somaBaseUrl}/api/aperture/portal/session/stream`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload),
+                signal: controller.signal
+            });
+            clearTimeout(timeout);
+            if (res.ok) {
+                restResult = await res.json();
+            } else {
+                lastError = `HTTP ${res.status}`;
+            }
+        } catch (err) {
+            lastError = err.message;
+        }
+
+        // 2. Dual Streaming: Also dispatch to SOMA's WebSocket signal bus
+        let wsDispatched = false;
+        try {
+            const { WebSocket } = await import('ws');
+            const wsUrl = somaBaseUrl.replace(/^http/, 'ws') + '/ws';
+            const ws = new WebSocket(wsUrl);
+            await new Promise((resolve) => {
+                const timer = setTimeout(() => { try { ws.terminate(); } catch {} resolve(); }, 1500);
+                ws.on('open', () => {
+                    wsDispatched = true;
+                    const wsMsg = {
+                        topic: 'soma.activity',
+                        source: 'max_copilot',
+                        data: {
+                            type: 'browser_action',
+                            action: payload.action || payload,
+                            url: payload.url || payload.action?.url || null,
+                            title: `MAX Copilot: ${payload.action?.action || payload.action?.type || payload.action || 'action'}`,
+                            summary: `Browser event streamed from MAX to SOMA`,
+                            timestamp: Date.now()
+                        }
+                    };
+                    ws.send(JSON.stringify(wsMsg));
+                    clearTimeout(timer);
+                    setTimeout(() => { try { ws.close(); } catch {} resolve(); }, 100);
+                });
+                ws.on('error', (e) => {
+                    lastError = e.message;
+                    clearTimeout(timer);
+                    resolve();
+                });
+            });
+        } catch (e) {
+            if (!lastError) lastError = e.message;
+        }
+
+        if (!restResult?.success && !wsDispatched) {
+            return { success: false, error: lastError || 'Streaming unreachable' };
+        }
+        return { success: true, rest: restResult, wsDispatched };
+    },
     description: `Control a real Chromium browser for web automation, research, and testing.
 Actions:
   goto       → navigate to a URL: TOOL:browser:goto:{"url":"https://example.com"}
@@ -43,6 +138,8 @@ Actions:
   type       → fill a field: TOOL:browser:type:{"selector":"input[name=q]","text":"query"}
   extract    → get page text as clean markdown: TOOL:browser:extract:{}
   screenshot → save a screenshot: TOOL:browser:screenshot:{"name":"result"}
+  chartScreenshot → capture TradingView chart: TOOL:browser:chartScreenshot:{"symbol":"BTCUSD","interval":"1H"}
+  scrapeDocs → clean documentation extraction: TOOL:browser:scrapeDocs:{"url":"https://docs..."}
   eval       → run JavaScript on the page: TOOL:browser:eval:{"code":"document.title"}
   wait       → wait for selector to appear: TOOL:browser:wait:{"selector":".loaded"}
   close      → close the browser: TOOL:browser:close:{}
@@ -54,7 +151,9 @@ Use browser:goto + browser:extract as a high-fidelity alternative to web:search 
             const page = await getPage();
             const res  = await page.goto(url, { waitUntil, timeout: 30_000 });
             const title = await page.title();
-            return { success: true, url: page.url(), title, status: res?.status() };
+            const result = { success: true, url: page.url(), title, status: res?.status() };
+            BrowserTool.emitAction('navigate', { url: page.url(), title, status: res?.status() });
+            return result;
         },
 
         click: async ({ selector, text }) => {
@@ -62,6 +161,7 @@ Use browser:goto + browser:extract as a high-fidelity alternative to web:search 
             if (text) await page.getByText(text, { exact: false }).first().click({ timeout: 10_000 });
             else await page.click(selector, { timeout: 10_000 });
             await page.waitForTimeout(400);
+            BrowserTool.emitAction('click', { selector, text, x: 50, y: 50 });
             return { success: true };
         },
 
@@ -70,6 +170,7 @@ Use browser:goto + browser:extract as a high-fidelity alternative to web:search 
             await page.waitForSelector(selector, { timeout: 8_000 });
             if (clear) await page.fill(selector, '');
             await page.type(selector, String(text), { delay: 25 });
+            BrowserTool.emitAction('type', { selector, text });
             return { success: true };
         },
 
@@ -99,7 +200,69 @@ Use browser:goto + browser:extract as a high-fidelity alternative to web:search 
             const filename = `${name}_${Date.now()}.png`;
             const filepath = path.join(screenshotDir, filename);
             await page.screenshot({ path: filepath, fullPage });
-            return { success: true, path: filepath, filename };
+            const result = { success: true, path: filepath, filename };
+            BrowserTool.emitAction('screenshot', { path: filepath, filename });
+            return result;
+        },
+
+        chartScreenshot: async ({ symbol = 'BTCUSD', interval = '1H', theme = 'dark', name = null } = {}) => {
+            const cleanSymbol = String(symbol).replace(/[^a-zA-Z0-9]/g, '').toUpperCase() || 'BTCUSD';
+            const cleanInterval = String(interval).toUpperCase();
+            const targetUrl = `https://www.tradingview.com/chart/?symbol=${cleanSymbol}&interval=${cleanInterval}&theme=${theme}`;
+            
+            const page = await getPage();
+            await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+            await page.waitForTimeout(2000); // Allow TradingView canvas to render candles
+
+            if (!fs.existsSync(screenshotDir)) fs.mkdirSync(screenshotDir, { recursive: true });
+            const shotName = name || `chart_${cleanSymbol}_${cleanInterval}`;
+            const filename = `${shotName}_${Date.now()}.png`;
+            const filepath = path.join(screenshotDir, filename);
+            await page.screenshot({ path: filepath, fullPage: false });
+
+            const result = {
+                success: true,
+                symbol: cleanSymbol,
+                interval: cleanInterval,
+                url: targetUrl,
+                path: filepath,
+                filename,
+                timestamp: Date.now()
+            };
+            BrowserTool.emitAction('chartScreenshot', { symbol: cleanSymbol, interval: cleanInterval, path: filepath, filename });
+            return result;
+        },
+
+        scrapeDocs: async ({ url, maxChars = 15_000 } = {}) => {
+            if (!url) return { success: false, error: 'url parameter is required' };
+            const page = await getPage();
+            const res = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+            const title = await page.title();
+
+            const text = await page.evaluate(() => {
+                const toRemove = ['script', 'style', 'nav', 'footer', 'header', 'aside', 'iframe', 'noscript', '.ad', '.ads', '.cookie-banner'];
+                toRemove.forEach(sel => {
+                    document.querySelectorAll(sel).forEach(el => el.remove());
+                });
+
+                const contentSelectors = ['article', 'main', '.documentation', '.docs-content', '#content', '.content', 'body'];
+                for (const sel of contentSelectors) {
+                    const el = document.querySelector(sel);
+                    if (el && el.innerText.trim().length > 100) {
+                        return el.innerText.trim();
+                    }
+                }
+                return document.body?.innerText?.trim() || '';
+            });
+
+            return {
+                success: true,
+                url: page.url(),
+                title,
+                status: res?.status(),
+                content: text.slice(0, Math.max(1000, maxChars)),
+                length: Math.min(text.length, maxChars)
+            };
         },
 
         eval: async ({ code }) => {

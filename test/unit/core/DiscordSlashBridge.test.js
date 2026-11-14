@@ -76,7 +76,7 @@ describe('DiscordSlashBridge Operator Commands', () => {
         expect(res.embeds[0].data.title).toContain('MAX Sovereign Cluster Status');
     });
 
-    it('dispatches /build-agent command and spawns Manus child agent', async () => {
+    it('dispatches /build-agent command and spawns autonomous child agent', async () => {
         const res = await executeDiscordOperatorCommand({
             commandContent: '/build-agent security-auditor Inspect JWT validation routines',
             isOperator: true,
@@ -85,7 +85,7 @@ describe('DiscordSlashBridge Operator Commands', () => {
 
         expect(res.handled).toBe(true);
         expect(res.embeds).toBeDefined();
-        expect(res.embeds[0].data.title).toContain('Manus Child Agent Deployed');
+        expect(res.embeds[0].data.title).toContain('Autonomous Child Agent Deployed');
         expect(res.embeds[0].data.description).toContain('security-auditor');
     });
 
@@ -110,7 +110,7 @@ describe('DiscordSlashBridge Operator Commands', () => {
 
         expect(res.handled).toBe(true);
         expect(res.embeds).toBeDefined();
-        expect(res.embeds[0].data.title).toContain('WarpDrive Workflow');
+        expect(res.embeds[0].data.title).toContain('NexusDrive Workflow');
     });
 
     it('blocks non-operator from deploying child agents or executing workflows', async () => {

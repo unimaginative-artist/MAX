@@ -16,9 +16,11 @@ import { applyProposal, isSomaHealthy } from '../core/SomaController.js';
 import { VirtualShell } from '../core/VirtualShell.js';
 import { getRunningProcesses, getProcessLog, setProcessLogBroadcast, setErrorExplainHandler, shutdownShellTool } from '../tools/ShellTool.js';
 import { createClusterRoutes } from './clusterRoutes.js';
+import { createBridgeRoutes } from './bridgeRoutes.js';
 import { SatelliteGateway } from './satelliteGateway.js';
 import { ExecutionJobStore } from '../core/ExecutionJobStore.js';
 import { ExecutionReporter } from '../core/ExecutionReporter.js';
+import { ListenerSupervisor } from './ListenerSupervisor.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const WORKSPACE_ROOT = resolve(process.cwd());
@@ -58,7 +60,9 @@ function trackRequest(sessionId, tokensUsed = 0) {
 }
 
 export async function createServer(max, portOrOptions = 3100) {
-    const port = typeof portOrOptions === 'object' ? (portOrOptions.port || 3100) : (portOrOptions || 3100);
+    const options = typeof portOrOptions === 'object' ? portOrOptions : { port: portOrOptions };
+    const port = options.port ?? 3100;
+    const host = options.host || process.env.MAX_HOST || '0.0.0.0';
     const API_KEY = loadOrCreateApiKey();
     const app = express();
     const tlsCertPath = process.env.MAX_TLS_CERT;
@@ -67,6 +71,11 @@ export async function createServer(max, portOrOptions = 3100) {
         ? createHttpsServer({ cert: readFileSync(tlsCertPath), key: readFileSync(tlsKeyPath) }, app)
         : createHttpServer(app);
     const wss = new WebSocketServer({ server: httpServer });
+    const transportSupervisor = new ListenerSupervisor(httpServer, {
+        listenOptions: { port, host, exclusive: true },
+        headers: { 'X-Api-Key': API_KEY }, tls: Boolean(tlsCertPath && tlsKeyPath)
+    });
+    httpServer.listenerSupervisor = transportSupervisor;
 
     // Maxwell streams unsaved editor buffers; the default 100kb JSON limit is too small.
     app.use(express.json({ limit: '8mb' }));
@@ -92,6 +101,9 @@ export async function createServer(max, portOrOptions = 3100) {
         apiKey: API_KEY
     }));
 
+    // Machine-to-machine LAN bridge routes for SOMA Queen (status, RSI architecture, RSI file bundle)
+    app.use('/api/bridge', createBridgeRoutes(max));
+
     // ── Auth middleware — protect all API routes ───────────────────────────
     // Dashboard HTML + /health are public. Everything else requires the key.
     const PUBLIC_PATHS = new Set(['/', '/health', '/favicon.ico', '/maxwell', '/maxwell.html', '/ide', '/preview', '/satellite', '/satellite.html']);
@@ -113,6 +125,10 @@ export async function createServer(max, portOrOptions = 3100) {
             keyLocation: '.max/api-key.txt'
         });
     });
+
+    // Cheap, authenticated transport probe: no model, database, or status scan.
+    app.get('/api/health/live', (req, res) => res.sendStatus(204));
+    app.get('/api/health/transport', (req, res) => res.json(transportSupervisor.getStatus()));
 
     // ── WebSocket & SSE client registry ──────────────────────────────────
     const sseClients = new Set();
@@ -2007,10 +2023,9 @@ ${basePersona ? 'BASE PERSONALITY:\n' + basePersona.replace(/\{\{USER_NAME\}\}/g
         res.json({ running: false });
     });
 
-    const host = process.env.MAX_HOST || '0.0.0.0';
     await new Promise((resolve, reject) => {
-        const server = httpServer.listen(port, host, () => {
-            console.log(`[MAX] 🌐 API  →  http://${host}:${port}`);
+        const server = httpServer.listen({ port, host, exclusive: true }, () => {
+            console.log(`[MAX] 🌐 API bound  →  http://${host}:${port}`);
             console.log(`[MAX]   POST /api/chat                    — streaming chat (SSE)`);
             console.log(`[MAX]   WS   /api/events                  — bidirectional (WebSockets)`);
             console.log(`[MAX]   GET  /api/events                  — SSE live feed`);
@@ -2034,10 +2049,24 @@ ${basePersona ? 'BASE PERSONALITY:\n' + basePersona.replace(/\{\{USER_NAME\}\}/g
             reject(err);
         });
     });
+    try {
+        await transportSupervisor.start();
+        console.log(`[MAX] ✅ API transport verified on ${httpServer.address().port}`);
+    } catch (err) {
+        await transportSupervisor.stop();
+        httpServer.closeAllConnections?.();
+        for (const client of wss.clients) client.terminate();
+        wss.close();
+        httpServer.close();
+        throw err;
+    }
 
     return {
         app,
-        close: () => {
+        address: () => httpServer.address(),
+        transport: transportSupervisor,
+        close: async () => {
+            await transportSupervisor.stop();
             clearInterval(_statusInterval);
             clearInterval(_somaInterval);
             clearTimeout(somaStatusTimeout);

@@ -88,6 +88,32 @@ async function post(path, body, opts = {}) {
 
 const authHeaders = { 'Authorization': `Bearer ${API_KEY}` };
 
+test('transport liveness requires authentication and confirms startup readiness', async () => {
+    expect((await get('/api/health/live')).status).toBe(401);
+    expect((await get('/api/health/live', { headers: authHeaders })).status).toBe(204);
+    expect(server.transport.getStatus().healthy).toBe(true);
+    expect((await get('/api/health/transport')).status).toBe(401);
+    const transport = await get('/api/health/transport', { headers: authHeaders }).then(r => r.json());
+    expect(transport.healthy).toBe(true);
+    expect(transport.recoveryAttempts).toBe(0);
+});
+
+test('explicit bind host overrides the environment and port zero selects a free port', async () => {
+    const previous = process.env.MAX_HOST;
+    let isolated;
+    try {
+        process.env.MAX_HOST = '192.0.2.1';
+        isolated = await createServer(makeMax(), { port: 0, host: '127.0.0.1' });
+        expect(isolated.address().address).toBe('127.0.0.1');
+        expect(isolated.address().port).toBeGreaterThan(0);
+        expect((await fetch(`http://127.0.0.1:${isolated.address().port}/health`)).status).toBe(200);
+    } finally {
+        if (previous === undefined) delete process.env.MAX_HOST;
+        else process.env.MAX_HOST = previous;
+        await isolated?.close();
+    }
+});
+
 describe('Server integration', () => {
     describe('GET /health — public, no auth required', () => {
         it('returns 200 with status field', async () => {

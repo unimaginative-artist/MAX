@@ -1,8 +1,8 @@
 // ═══════════════════════════════════════════════════════════════════════════
 // WarpTerminal.js — AI-Native Terminal Copilot & Workflow Notebook Engine
 //
-// The Warp Pillar: Context-aware terminal error recovery, automated fix
-// synthesis, and parameterized WarpDrive workflow notebooks.
+// The Nexus Terminal Copilot Pillar: Context-aware terminal error recovery, automated fix
+// synthesis, and parameterized NexusDrive workflow notebooks.
 // ═══════════════════════════════════════════════════════════════════════════
 
 import fs from 'fs';
@@ -15,6 +15,13 @@ export class WarpTerminal {
         this.workflowsDir = options.workflowsDir || path.join(process.cwd(), '.max', 'workflows');
         this.history = []; // Rolling execution blocks (last 50)
         this.maxHistory = options.maxHistory || 50;
+        this.stats = {
+            totalExecuted: 0,
+            successful: 0,
+            failed: 0,
+            healed: 0
+        };
+        this.repairHistory = [];
 
         if (!fs.existsSync(this.workflowsDir)) {
             fs.mkdirSync(this.workflowsDir, { recursive: true });
@@ -68,7 +75,7 @@ export class WarpTerminal {
     /**
      * Records a terminal execution block.
      */
-    recordExecution({ command, cwd, exitCode, stdout = '', stderr = '', durationMs = 0 }) {
+    recordExecution({ command, cwd, exitCode, stdout = '', stderr = '', durationMs = 0, healed = false }) {
         const block = {
             id: `exec_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
             command,
@@ -77,6 +84,7 @@ export class WarpTerminal {
             stdout: String(stdout || ''),
             stderr: String(stderr || ''),
             durationMs,
+            healed,
             timestamp: Date.now()
         };
 
@@ -86,6 +94,35 @@ export class WarpTerminal {
         }
 
         return block;
+    }
+
+    /**
+     * Returns terminal execution and self-healing statistics.
+     */
+    getStats() {
+        const failureCount = this.stats.failed;
+        const total = this.stats.totalExecuted;
+        const healRate = (this.stats.healed + failureCount) > 0
+            ? Math.round((this.stats.healed / (this.stats.healed + failureCount)) * 100) / 100
+            : 1.0;
+
+        return {
+            ...this.stats,
+            healRate,
+            historyCount: this.history.length,
+            repairCount: this.repairHistory.length
+        };
+    }
+
+    /**
+     * Returns recent execution blocks.
+     */
+    getHistory(limit = 10, filter = null) {
+        let items = [...this.history];
+        if (filter === 'failed') items = items.filter(b => b.exitCode !== 0);
+        if (filter === 'healed') items = items.filter(b => b.healed);
+        if (filter === 'successful') items = items.filter(b => b.exitCode === 0);
+        return items.slice(-Math.max(1, limit)).reverse();
     }
 
     /**
@@ -156,12 +193,204 @@ export class WarpTerminal {
             };
         }
 
+        // 6. Python missing module (ModuleNotFoundError / ImportError)
+        const pyModuleMatch = fullOutput.match(/ModuleNotFoundError:\s*No module named ['"]([^'"]+)['"]/i)
+            || fullOutput.match(/ImportError:\s*cannot import name .*? from ['"]([^'"]+)['"]/i);
+        if (pyModuleMatch) {
+            const mod = pyModuleMatch[1];
+            return {
+                type: 'missing_python_module',
+                diagnosis: `Python package "${mod}" is not installed in the active environment.`,
+                fixCommand: `pip install ${mod}`,
+                confidence: 0.94
+            };
+        }
+
+        // 7. Missing directory or path (ENOENT)
+        const enoentMatch = fullOutput.match(/ENOENT:\s*no such file or directory, (?:open|mkdir|scandir) ['"]([^'"]+)['"]/i);
+        if (enoentMatch) {
+            const rawPath = enoentMatch[1];
+            const dir = path.extname(rawPath) ? path.dirname(rawPath) : rawPath;
+            return {
+                type: 'enoent_directory',
+                diagnosis: `Target directory or path does not exist: "${rawPath}".`,
+                fixCommand: process.platform === 'win32'
+                    ? `powershell -Command "New-Item -ItemType Directory -Force -Path '${dir}'"`
+                    : `mkdir -p "${dir}"`,
+                confidence: 0.88
+            };
+        }
+
+        // 8. Node.js heap memory exhaustion (OOM)
+        if (/JavaScript heap out of memory/i.test(fullOutput) || /Ineffective mark-compacts near heap limit/i.test(fullOutput)) {
+            const fileMatch = command.match(/(?:node|npx)\s+(?:--[a-zA-Z0-9\-=\s]+\s+)*([a-zA-Z0-9_\-\.\/\\\:]+\.(?:js|mjs|cjs))/i);
+            const target = fileMatch ? fileMatch[1] : command;
+            return {
+                type: 'heap_out_of_memory',
+                diagnosis: 'Node.js process exhausted V8 heap memory limit.',
+                fixCommand: `node --max-old-space-size=8192 ${target}`,
+                confidence: 0.90
+            };
+        }
+
+        // 9. Command not found / unrecognized CLI
+        const cmdNotFoundMatch = fullOutput.match(/['"]?([^'"]+)['"]?\s+is not recognized as an internal or external command/i)
+            || fullOutput.match(/command not found:\s*([a-zA-Z0-9_\-]+)/i);
+        if (cmdNotFoundMatch) {
+            const missingBin = cmdNotFoundMatch[1].trim();
+            return {
+                type: 'command_not_found',
+                diagnosis: `CLI executable or tool "${missingBin}" is not found in system PATH.`,
+                fixCommand: null,
+                confidence: 0.85
+            };
+        }
+
+        // 10. File permission denied (EACCES)
+        if (/EACCES: permission denied/i.test(fullOutput)) {
+            return {
+                type: 'permission_denied',
+                diagnosis: 'Access denied: Target file or directory has restricted permissions.',
+                fixCommand: null,
+                confidence: 0.80
+            };
+        }
+
         // Fallback generic diagnosis
         return {
             type: 'generic_error',
             diagnosis: `Command exited with non-zero exit code (${exitCode}). Review error output for details.`,
             fixCommand: null,
             confidence: 0.40
+        };
+    }
+
+    /**
+     * Executes a command via shellExecutor with autonomous error triage and self-healing.
+     * If execution fails, diagnoses the error. If a high-confidence fixCommand is available,
+     * executes the fix and retries the command up to maxRetries.
+     *
+     * @param {string} command - The terminal command to run
+     * @param {Object} options - { cwd, maxRetries = 1, shellExecutor, allowFixes = true }
+     * @returns {Promise<Object>} Execution report with healed status and diagnostic trace
+     */
+    async executeWithAutoRepair(command, options = {}) {
+        const shellExecutor = options.shellExecutor || (async (cmd) => {
+            if (this.max?.tools?.execute) {
+                return this.max.tools.execute('shell', 'run', { command: cmd, cwd: options.cwd });
+            }
+            throw new Error('No shell executor provided for WarpTerminal');
+        });
+
+        const maxRetries = options.maxRetries ?? 1;
+        const allowFixes = options.allowFixes !== false;
+        let attempts = 0;
+        const trace = [];
+
+        while (attempts <= maxRetries) {
+            attempts++;
+            const startTime = Date.now();
+            let rawResult;
+            let errMessage = null;
+
+            try {
+                rawResult = await shellExecutor(command, { cwd: options.cwd });
+            } catch (err) {
+                errMessage = err.message;
+                rawResult = {
+                    exitCode: 1,
+                    stdout: err.stdout || '',
+                    stderr: err.stderr || err.message,
+                    success: false
+                };
+            }
+
+            const durationMs = Date.now() - startTime;
+            const isSuccess = (rawResult.exitCode === 0 || rawResult.success === true) && !errMessage;
+
+            const block = this.recordExecution({
+                command,
+                cwd: options.cwd,
+                exitCode: isSuccess ? 0 : (rawResult.exitCode || 1),
+                stdout: rawResult.stdout,
+                stderr: rawResult.stderr,
+                durationMs
+            });
+
+            if (isSuccess) {
+                this.stats.totalExecuted++;
+                this.stats.successful++;
+                if (attempts > 1) {
+                    this.stats.healed++;
+                    block.healed = true;
+                    this.repairHistory.push({
+                        command,
+                        timestamp: Date.now(),
+                        attempts,
+                        fixesApplied: trace.map(t => t.diagnosis?.fixCommand).filter(Boolean)
+                    });
+                }
+                return {
+                    success: true,
+                    command,
+                    healed: attempts > 1,
+                    attempts,
+                    durationMs,
+                    block,
+                    stdout: rawResult.stdout,
+                    stderr: rawResult.stderr,
+                    repairTrace: trace
+                };
+            }
+
+            // Failure
+            this.stats.totalExecuted++;
+            this.stats.failed++;
+            const diagnosis = this.diagnoseError(block);
+            trace.push({
+                attempt: attempts,
+                diagnosis,
+                error: block.stderr || block.stdout
+            });
+
+            if (allowFixes && attempts <= maxRetries && diagnosis.fixCommand && diagnosis.confidence >= 0.80) {
+                console.log(`[WarpTerminal] 🩺 Auto-Repair Triggered (Attempt ${attempts}): Applying fix "${diagnosis.fixCommand}"...`);
+                try {
+                    const fixStart = Date.now();
+                    const fixResult = await shellExecutor(diagnosis.fixCommand, { cwd: options.cwd });
+                    const fixDuration = Date.now() - fixStart;
+                    this.recordExecution({
+                        command: diagnosis.fixCommand,
+                        cwd: options.cwd,
+                        exitCode: fixResult.exitCode ?? (fixResult.success ? 0 : 1),
+                        stdout: fixResult.stdout,
+                        stderr: fixResult.stderr,
+                        durationMs: fixDuration
+                    });
+                    trace[trace.length - 1].fixExecuted = true;
+                    trace[trace.length - 1].fixSuccess = fixResult.success !== false;
+
+                    if (fixResult.success === false) {
+                        break; // Fix failed, avoid looping
+                    }
+                } catch (fixErr) {
+                    trace[trace.length - 1].fixExecuted = true;
+                    trace[trace.length - 1].fixSuccess = false;
+                    trace[trace.length - 1].fixError = fixErr.message;
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+
+        return {
+            success: false,
+            command,
+            healed: false,
+            attempts,
+            diagnosis: trace[trace.length - 1]?.diagnosis || null,
+            repairTrace: trace
         };
     }
 
@@ -286,3 +515,5 @@ export class WarpTerminal {
         };
     }
 }
+
+export { WarpTerminal as NexusTerminal };

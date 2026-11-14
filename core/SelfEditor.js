@@ -41,79 +41,367 @@ export class SelfEditor {
 
     // ─── Read a source file ───────────────────────────────────────────────
     async readSource(relPath) {
-        const abs  = this._resolve(relPath);
-        const code = await fs.readFile(abs, 'utf8');
+        const abs = this._resolve(relPath);
+
+        let code;
+        try {
+            code = await fs.readFile(abs, 'utf8');
+        } catch (err) {
+            const errCode = (err && err.code) ? err.code : 'UNKNOWN';
+            const errMsg  = (err && err.message) ? err.message : String(err);
+
+            const wrapped = new Error(
+                `SelfEditor.readSource failed to read "${relPath}" ` +
+                `(resolved: ${abs}) [${errCode}]: ${errMsg}`
+            );
+            wrapped.code    = errCode;   // ENOENT / EACCES / EISDIR / …
+            wrapped.path    = abs;       // resolved absolute path
+            wrapped.relPath = relPath;   // caller-supplied path, for logging
+            wrapped.cause   = err;       // original rejection
+
+            throw wrapped;
+        }
+
         return { path: relPath, code, lines: code.split('\n').length };
     }
 
-    // ─── Propose an edit via brain — returns proposed new code ───────────
-    async proposeEdit(relPath, instruction, brain) {
-        const { code } = await this.readSource(relPath);
+    // ─── Extract an 80-120 line window so prompts fit in 4K VRAM ──────────
+    extractTargetWindow(code, instruction = '', options = {}) {
+        const lines = code.split('\n');
+        const totalLines = lines.length;
+        const windowSize = Number(options.windowSize) || 75;
 
-        // Attempt 1: Fast, surgical block-level edit (Senior dev approach / Poseidon Rule 1)
-        try {
-            const surgicalPrompt = `You are a software engineer applying an autonomous edit to your own source code.
-FILE: ${relPath}
-INSTRUCTION: ${instruction}
-
-Analyze the file and provide the surgical modification.
-CRITICAL: The resulting file MUST be 100% syntactically valid JavaScript. If modifying an object literal, ensure correct comma separation between properties/methods and balanced brackets.
-You MUST output valid JSON with this exact schema:
-{
-  "mode": "replace" | "insert_after" | "insert_before",
-  "target": "exact lines from CURRENT CODE to match",
-  "content": "new code to insert or replace with"
-}
-
-CURRENT CODE:
-\`\`\`javascript
-${code}
-\`\`\`
-
-Return ONLY the raw JSON object. No explanation, no markdown backticks.`;
-
-            const surgicalRes = await brain.think(surgicalPrompt, { temperature: 0.1, maxTokens: 1200, tier: 'code' });
-            const cleaned = surgicalRes.text.trim().replace(/^```(?:json)?\n?/i, '').replace(/\n?```$/i, '');
-            const match = cleaned.match(/\{[\s\S]*\}/);
-            if (match) {
-                const spec = JSON.parse(match[0]);
-                if (spec.target && spec.content !== undefined && code.includes(spec.target)) {
-                    let surgicalCode = code;
-                    if (spec.mode === 'insert_after') {
-                        surgicalCode = code.replace(spec.target, spec.target + '\n' + spec.content);
-                    } else if (spec.mode === 'insert_before') {
-                        surgicalCode = code.replace(spec.target, spec.content + '\n' + spec.target);
-                    } else {
-                        surgicalCode = code.replace(spec.target, spec.content);
-                    }
-
-                    // Pre-validate syntax of surgical candidate
-                    const stageName = relPath.replace(/[\\/]/g, '__');
-                    const stagePath = path.join(STAGING_DIR, stageName);
-                    await fs.mkdir(STAGING_DIR, { recursive: true });
-                    await fs.writeFile(stagePath, surgicalCode, 'utf8');
-
-                    const checkProc = await new Promise(res => {
-                        const proc = spawn('node', ['--check', stagePath], { timeout: 5000, windowsHide: true });
-                        let errStr = '';
-                        proc.stderr.on('data', d => { errStr += d.toString(); });
-                        proc.on('close', c => res({ ok: c === 0, error: errStr.trim() }));
-                        proc.on('error', err => res({ ok: false, error: err.message }));
-                    });
-
-                    if (checkProc.ok) {
-                        console.log(`[SelfEditor] ⚡ Applied surgical block edit (${spec.mode || 'replace'}) to ${relPath}`);
-                        return surgicalCode;
-                    } else {
-                        console.warn(`[SelfEditor] Surgical block had syntax error (${checkProc.error.split('\n')[0]}), falling back to full-file generation...`);
-                    }
-                }
-            }
-        } catch (e) {
-            console.warn(`[SelfEditor] Surgical edit failed (${e.message}), falling back to full-file generation...`);
+        if (totalLines <= 140) {
+            return {
+                windowCode: code,
+                startLine: 1,
+                endLine: totalLines,
+                totalLines,
+                importsContext: '',
+                isFullFile: true
+            };
         }
 
-        // Attempt 2: Full-file regeneration fallback
+        const importsContext = lines
+            .slice(0, 35)
+            .filter(l => /^\s*(import\s|const\s+\{.*\}\s*=\s*require)/.test(l))
+            .slice(0, 12)
+            .join('\n');
+
+        // 1. Explicit line window from stack trace or diagnostic scanner
+        const lineMatch = String(instruction).match(/(?:line|L)(\d{1,5})/i);
+        const explicitStart = Number(options.startLine) || (lineMatch ? Math.max(1, Number(lineMatch[1]) - 35) : 0);
+        if (explicitStart > 0) {
+            const startLine = Math.max(1, Math.min(explicitStart, totalLines - windowSize + 1));
+            const endLine = Math.min(totalLines, Number(options.endLine) || (startLine + windowSize - 1));
+            return {
+                windowCode: lines.slice(startLine - 1, endLine).join('\n'),
+                startLine,
+                endLine,
+                totalLines,
+                importsContext,
+                isFullFile: false
+            };
+        }
+
+        // 2. Keyword & identifier scoring across sliding windows
+        const stopWords = new Set([
+            'the', 'and', 'for', 'with', 'that', 'this', 'from', 'into', 'when', 'where',
+            'file', 'code', 'function', 'method', 'class', 'should', 'must', 'make', 'update',
+            'fix', 'error', 'issue', 'improve', 'core', 'add', 'ensure', 'return', 'async'
+        ]);
+        const rawTokens = String(instruction)
+            .replace(/[^a-zA-Z0-9_$.]/g, ' ')
+            .split(/\s+/)
+            .filter(t => t.length >= 3 && !stopWords.has(t.toLowerCase()));
+
+        // 2. Direct method/function definition match (places signature near top of window so full body is included)
+        for (const tok of rawTokens) {
+            if (!tok || tok.length < 4) continue;
+            const escaped = tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            const defRegex = new RegExp(`^\\s*(?:async\\s+)?(?:function\\s+)?${escaped}\\s*\\(`, 'i');
+            const defIdx = lines.findIndex(l => defRegex.test(l));
+            if (defIdx !== -1) {
+                const startLine = Math.max(1, Math.min(defIdx + 1 - 15, totalLines - windowSize + 1));
+                const endLine = Math.min(totalLines, startLine + windowSize - 1);
+                return {
+                    windowCode: lines.slice(startLine - 1, endLine).join('\n'),
+                    startLine,
+                    endLine,
+                    totalLines,
+                    importsContext,
+                    isFullFile: false
+                };
+            }
+        }
+
+        // 3. Keyword & identifier scoring across sliding windows
+        let bestStart = 1;
+        let bestScore = -1;
+        const step = 20;
+
+        for (let start = 0; start < totalLines; start += step) {
+            const end = Math.min(totalLines, start + windowSize);
+            const sliceLines = lines.slice(start, end);
+            const sliceText = sliceLines.join('\n');
+            const coreSliceText = sliceLines.slice(0, Math.floor(windowSize * 0.75)).join('\n');
+            let score = 0;
+
+            for (const tok of rawTokens) {
+                if (!tok) continue;
+                const isCamelOrSymbol = /[A-Z_.]/.test(tok);
+                if (coreSliceText.includes(tok)) {
+                    score += isCamelOrSymbol ? 8 : 3;
+                } else if (sliceText.includes(tok)) {
+                    score += isCamelOrSymbol ? 4 : 1;
+                } else if (sliceText.toLowerCase().includes(tok.toLowerCase())) {
+                    score += 1;
+                }
+            }
+
+            if (score > bestScore) {
+                bestScore = score;
+                bestStart = start + 1;
+            }
+            if (end === totalLines) break;
+        }
+
+        const startLine = Math.max(1, Math.min(bestStart, totalLines - windowSize + 1));
+        const endLine = Math.min(totalLines, startLine + windowSize - 1);
+
+        return {
+            windowCode: lines.slice(startLine - 1, endLine).join('\n'),
+            startLine,
+            endLine,
+            totalLines,
+            importsContext,
+            isFullFile: false
+        };
+    }
+
+    // ─── Apply surgical block with normalized line fallback ───────────────
+    _applySurgicalSpec(fullCode, spec) {
+        if (!spec || typeof spec.target !== 'string' || spec.content === undefined) return null;
+        const normFull = fullCode.replace(/\r\n/g, '\n');
+        const normTarget = spec.target.replace(/\r\n/g, '\n').trim();
+        const normContent = String(spec.content).replace(/\r\n/g, '\n');
+        if (!normTarget) return null;
+
+        const applyMode = (source, targetStr, replacementStr) => {
+            const idx = source.indexOf(targetStr);
+            if (idx === -1) return null;
+            const before = source.slice(0, idx);
+            const after = source.slice(idx + targetStr.length);
+            if (spec.mode === 'insert_after') {
+                return before + targetStr + '\n' + replacementStr + after;
+            }
+            if (spec.mode === 'insert_before') {
+                return before + replacementStr + '\n' + targetStr + after;
+            }
+            return before + replacementStr + after;
+        };
+
+        // 1. Exact substring match
+        if (fullCode.includes(spec.target)) {
+            const applied = applyMode(fullCode, spec.target, spec.content);
+            if (applied !== null) return applied;
+        }
+        if (normFull.includes(normTarget)) {
+            const applied = applyMode(normFull, normTarget, normContent);
+            if (applied !== null) return applied;
+        }
+
+        // 2. Whitespace-trimmed line sequence match (handles 7B indentation drift)
+        const srcLines = normFull.split('\n');
+        const targetLines = normTarget.split('\n').map(l => l.trim()).filter(Boolean);
+        if (targetLines.length === 0) return null;
+
+        for (let i = 0; i < srcLines.length; i++) {
+            if (srcLines[i].trim() !== targetLines[0]) continue;
+            let k = i;
+            let matched = true;
+            for (let j = 0; j < targetLines.length; j++) {
+                while (k < srcLines.length && srcLines[k].trim() === '' && targetLines[j] !== '') k++;
+                if (k >= srcLines.length || srcLines[k].trim() !== targetLines[j]) {
+                    matched = false;
+                    break;
+                }
+                k++;
+            }
+            if (matched) {
+                const exactBlock = srcLines.slice(i, k).join('\n');
+                const applied = applyMode(normFull, exactBlock, normContent);
+                if (applied !== null) return applied;
+            }
+        }
+        return null;
+    }
+
+    // ─── Parse SEARCH/REPLACE, JSON, or boundary-anchored code window ────
+    _parseSurgicalResponse(rawText, win = null) {
+        const text = String(rawText || '').trim();
+        if (!text) return null;
+
+        // 1. Standard Aider/OpenHands SEARCH/REPLACE block
+        const srMatch = text.match(/<{5,9}\s*SEARCH\s*\r?\n([\s\S]*?)\r?\n={5,9}\s*\r?\n([\s\S]*?)\r?\n>{5,9}\s*REPLACE/i);
+        if (srMatch) {
+            return {
+                mode: 'replace',
+                target: srMatch[1],
+                content: srMatch[2]
+            };
+        }
+
+        // 2. TARGET_BLOCK / REPLACEMENT_BLOCK format
+        const tbMatch = text.match(/TARGET_BLOCK:\s*\r?\n```(?:javascript|js)?\r?\n([\s\S]*?)\r?\n```\s*\r?\nREPLACEMENT_BLOCK:\s*\r?\n```(?:javascript|js)?\r?\n([\s\S]*?)\r?\n```/i);
+        if (tbMatch) {
+            return {
+                mode: 'replace',
+                target: tbMatch[1],
+                content: tbMatch[2]
+            };
+        }
+
+        // 3. JSON schema fallback
+        const cleaned = text.replace(/^```(?:json)?\n?/i, '').replace(/\n?```$/i, '');
+        if (cleaned.startsWith('{')) {
+            const jsonMatch = cleaned.match(/\{[\s\S]*\}/);
+            if (jsonMatch) {
+                try {
+                    const spec = JSON.parse(jsonMatch[0]);
+                    if (spec && typeof spec.target === 'string' && spec.content !== undefined) {
+                        return spec;
+                    }
+                } catch {}
+            }
+        }
+
+        // 4. Native max-coder:v2 fenced javascript window output (boundary-anchored splice)
+        const fenceMatch = text.match(/```(?:javascript|js)?\r?\n([\s\S]*?)\r?\n```/i);
+        const candidateBlock = fenceMatch ? fenceMatch[1] : null;
+        if (candidateBlock && win && win.windowCode) {
+            const winLines = win.windowCode.replace(/\r\n/g, '\n').split('\n');
+            const outLines = candidateBlock.replace(/\r\n/g, '\n').split('\n');
+            const firstNonEmptyIdx = outLines.findIndex(l => l.trim().length > 0);
+            let lastNonEmptyIdx = -1;
+            for (let i = outLines.length - 1; i >= 0; i--) {
+                if (outLines[i].trim().length > 0) {
+                    lastNonEmptyIdx = i;
+                    break;
+                }
+            }
+
+            if (firstNonEmptyIdx !== -1 && lastNonEmptyIdx >= firstNonEmptyIdx) {
+                const firstAnchor = outLines[firstNonEmptyIdx].trim();
+                const lastAnchor = outLines[lastNonEmptyIdx].trim();
+
+                const sIdx = winLines.findIndex(l => l.trim() === firstAnchor);
+                let eIdx = -1;
+                for (let i = winLines.length - 1; i >= Math.max(0, sIdx); i--) {
+                    if (winLines[i].trim() === lastAnchor) {
+                        eIdx = i;
+                        break;
+                    }
+                }
+
+                if (sIdx !== -1 && eIdx > sIdx) {
+                    return {
+                        mode: 'replace',
+                        target: winLines.slice(sIdx, eIdx + 1).join('\n'),
+                        content: outLines.slice(firstNonEmptyIdx, lastNonEmptyIdx + 1).join('\n')
+                    };
+                }
+            }
+        }
+        return null;
+    }
+
+    // ─── Propose an edit via brain — returns proposed new code ───────────
+    async proposeEdit(relPath, instruction, brain, options = {}) {
+        const { code } = await this.readSource(relPath);
+        const origLineCount = code.split('\n').length;
+        const win = this.extractTargetWindow(code, instruction, options);
+
+        let lastError = options.compilerFeedback || '';
+
+        // Up to 2 surgical passes on the extracted 75-line window (fits inside 4K VRAM)
+        for (let attempt = 1; attempt <= 2; attempt++) {
+            try {
+                const feedbackBlock = lastError
+                    ? `\nPREVIOUS ATTEMPT FAILED VERIFICATION — FIX THIS EXACT ERROR:\n${lastError.slice(0, 600)}\n`
+                    : '';
+                const importsHeader = win.importsContext
+                    ? `FILE IMPORTS (read-only context):\n\`\`\`javascript\n${win.importsContext}\n\`\`\`\n\n`
+                    : '';
+
+                const surgicalPrompt = `You are a senior software engineer applying a surgical edit to your own source code.
+FILE: ${relPath} (Showing lines ${win.startLine}–${win.endLine} of ${win.totalLines})
+INSTRUCTION: ${instruction}
+${feedbackBlock}
+${importsHeader}TARGET WINDOW (lines ${win.startLine}–${win.endLine}):
+\`\`\`javascript
+${win.windowCode}
+\`\`\`
+
+CRITICAL RULES:
+1. Apply the instruction to TARGET WINDOW above.
+2. Preserve all surrounding lines, methods, and exact first/last boundary lines of TARGET WINDOW.
+3. Return either a SEARCH/REPLACE block OR the complete updated TARGET WINDOW inside a \`\`\`javascript code block.`;
+
+                const surgicalRes = await brain.think(surgicalPrompt, { temperature: 0.1, maxTokens: 1200, tier: 'code' });
+                const spec = this._parseSurgicalResponse(surgicalRes?.text, win);
+                if (!spec) {
+                    lastError = 'Model response did not match boundary lines of TARGET WINDOW or SEARCH/REPLACE format.';
+                    continue;
+                }
+
+                const surgicalCode = this._applySurgicalSpec(code, spec);
+                if (!surgicalCode || surgicalCode === code) {
+                    lastError = 'Proposed block did not match TARGET WINDOW or produced no changes.';
+                    continue;
+                }
+
+                // Poseidon Rule 2: 5% Line-Drop Guard
+                const newLineCount = surgicalCode.split('\n').length;
+                const allowDelete = /\b(delete|remove\s+dead|cleanup)\b/i.test(instruction);
+                if (origLineCount > 100 && !allowDelete && (origLineCount - newLineCount) / origLineCount > 0.05) {
+                    lastError = `Poseidon Guard blocked edit: line count dropped by >5% (${origLineCount} -> ${newLineCount}). Preserve existing methods.`;
+                    continue;
+                }
+
+                // Pre-validate syntax of surgical candidate
+                const stageName = relPath.replace(/[\\/]/g, '__');
+                const stagePath = path.join(STAGING_DIR, stageName);
+                await fs.mkdir(STAGING_DIR, { recursive: true });
+                await fs.writeFile(stagePath, surgicalCode, 'utf8');
+
+                const checkProc = await new Promise(res => {
+                    const proc = spawn('node', ['--check', stagePath], { timeout: 5000, windowsHide: true });
+                    let errStr = '';
+                    proc.stderr.on('data', d => { errStr += d.toString(); });
+                    proc.on('close', c => res({ ok: c === 0, error: errStr.trim() }));
+                    proc.on('error', err => res({ ok: false, error: err.message }));
+                });
+
+                if (checkProc.ok) {
+                    console.log(`[SelfEditor] ⚡ Applied windowed surgical edit (${spec.mode || 'replace'}, L${win.startLine}-L${win.endLine}, attempt ${attempt}) to ${relPath}`);
+                    return surgicalCode;
+                } else {
+                    lastError = `Syntax error in proposed block:\n${checkProc.error.split('\n').slice(0, 5).join('\n')}`;
+                    console.warn(`[SelfEditor] Surgical attempt ${attempt} had syntax error (${checkProc.error.split('\n')[0]}), retrying with compiler feedback...`);
+                }
+            } catch (e) {
+                lastError = e.message;
+                console.warn(`[SelfEditor] Surgical attempt ${attempt} error (${e.message})`);
+            }
+        }
+
+        // Poseidon Rule 1: NEVER run full-file overwrite on files > 150 lines (prevents 4K VRAM truncation)
+        if (origLineCount > 150) {
+            throw new Error(`Windowed surgical edit could not be verified for ${relPath} (${origLineCount} lines) — full-file regeneration is disabled on files >150 lines to prevent truncation. Last error: ${lastError}`);
+        }
+
+        // Small-file fallback (<= 150 lines only)
         const result = await brain.think(
             `You are editing your own source code. Apply the instruction precisely.
 
@@ -125,16 +413,12 @@ CURRENT CODE:
 ${code}
 \`\`\`
 
-Return ONLY the complete modified file. No explanation. No markdown fences.
-No truncation — output the entire file even if most lines are unchanged.
-The output must be valid JavaScript that can directly replace the original file.`,
-            { temperature: 0.1, maxTokens: 6000, tier: 'code' }
+Return ONLY the complete modified file. No explanation. No markdown fences.`,
+            { temperature: 0.1, maxTokens: 3000, tier: 'code' }
         );
 
-        // Strip accidental markdown fences
-        let newCode = result.text.trim();
+        let newCode = (result?.text || '').trim();
         newCode = newCode.replace(/^```(?:javascript|js)?\n?/i, '').replace(/\n?```$/i, '');
-
         return newCode;
     }
 
@@ -181,13 +465,92 @@ The output must be valid JavaScript that can directly replace the original file.
         });
     }
 
-    // ─── Full validation pipeline ─────────────────────────────────────────
-    async validate(relPath) {
+    // ─── Discover matching Jest unit test for a relative file path ────────
+    findUnitTest(relPath) {
+        const norm = relPath.replace(/\\/g, '/');
+        const base = path.basename(norm).replace(/\.js$/, '.test.js');
+        const candidates = [
+            path.join(PROJECT_ROOT, 'test', 'unit', norm.replace(/\.js$/, '.test.js')),
+            path.join(PROJECT_ROOT, 'test', 'unit', 'core', base),
+            path.join(PROJECT_ROOT, 'test', norm.replace(/\.js$/, '.test.js'))
+        ];
+        const found = candidates.find(f => existsSync(f));
+        return found ? path.relative(PROJECT_ROOT, found).replace(/\\/g, '/') : null;
+    }
+
+    // ─── Pre-proposal Unit Test Gate (atomic swap-test-restore) ───────────
+    async validateUnitTest(relPath) {
+        const entry = this._staged.get(relPath);
+        if (!entry) throw new Error(`No staged version of ${relPath}`);
+
+        const testRel = this.findUnitTest(relPath);
+        if (!testRel) {
+            return { ok: true, skipped: true, testFile: null };
+        }
+
+        if (this._unitTestRunning) {
+            return { ok: true, skipped: true, testFile: testRel, reason: 'busy' };
+        }
+
+        this._unitTestRunning = true;
+        const absTarget = this._resolve(relPath);
+        const originalCode = await fs.readFile(absTarget, 'utf8');
+        const startTime = Date.now();
+
+        try {
+            await fs.writeFile(absTarget, entry.newCode, 'utf8');
+            const testResult = await new Promise(resolve => {
+                const proc = spawn(
+                    process.execPath,
+                    ['--experimental-vm-modules', 'node_modules/jest/bin/jest.js', '--runInBand', '--forceExit', testRel],
+                    { cwd: PROJECT_ROOT, timeout: 60_000, windowsHide: true }
+                );
+                let stderr = '';
+                let stdout = '';
+                proc.stderr.on('data', d => { stderr += d.toString(); });
+                proc.stdout.on('data', d => { stdout += d.toString(); });
+                proc.on('close', code => resolve({
+                    ok: code === 0,
+                    error: (stderr || stdout).trim().slice(-1000)
+                }));
+                proc.on('error', err => resolve({ ok: false, error: err.message }));
+            });
+
+            return {
+                ok: testResult.ok,
+                skipped: false,
+                testFile: testRel,
+                durationMs: Date.now() - startTime,
+                error: testResult.ok ? null : testResult.error
+            };
+        } finally {
+            await fs.writeFile(absTarget, originalCode, 'utf8').catch(() => {});
+            this._unitTestRunning = false;
+        }
+    }
+
+    // ─── Full validation pipeline (Syntax + Unit Test Gate) ───────────────
+    async validate(relPath, { runUnitTests = true } = {}) {
         const syntax = await this.validateSyntax(relPath);
         if (!syntax.ok) return { ok: false, stage: 'syntax', error: syntax.error };
-        // Staged files live under .max/staging, so their relative imports cannot
-        // resolve as they would from the source directory. Validate behavior
-        // against the live file after approval and restore its backup on failure.
+
+        if (runUnitTests) {
+            const unit = await this.validateUnitTest(relPath);
+            if (!unit.ok) {
+                return {
+                    ok: false,
+                    stage: 'unit_test',
+                    testFile: unit.testFile,
+                    error: unit.error
+                };
+            }
+            return {
+                ok: true,
+                testFile: unit.testFile,
+                testPassed: !unit.skipped,
+                durationMs: unit.durationMs || 0
+            };
+        }
         return { ok: true };
     }
 

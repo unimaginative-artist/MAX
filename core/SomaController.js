@@ -32,7 +32,7 @@ function resolveDefaultSomaDir() {
 let resolvedSomaDir = resolveDefaultSomaDir();
 
 const SOMA_DIR   = resolvedSomaDir;
-const SOMA_URL   = process.env.SOMA_URL   || 'http://127.0.0.1:3001';
+const SOMA_URL   = process.env.SOMA_URL   || 'http://192.168.1.254:3001';
 const SOMA_START = process.env.SOMA_START || 'launcher_ULTRA.mjs';
 const SOMA_LOG_DIR = process.env.MAX_SOMA_LOG_DIR || join(__dirname, '../.max/logs');
 const SOMA_LOG = join(SOMA_LOG_DIR, 'soma.log');
@@ -85,8 +85,22 @@ export async function createFileCheckpoint({ rootDir, filePath, backupDir, taskI
     return checkpoint;
 }
 
-export async function restoreFileCheckpoint(checkpoint) {
-    if (!checkpoint?.backupPath || !checkpoint?.targetPath) throw new Error('Invalid SOMA checkpoint');
+export async function restoreFileCheckpoint(checkpoint, rootDir = SOMA_DIR) {
+    if (!checkpoint?.backupPath || !checkpoint?.targetPath || !checkpoint?.file) throw new Error('Invalid SOMA checkpoint');
+
+    // The checkpoint manifest is untrusted input at restore time. It is plain
+    // JSON on disk and may be stale, hand-edited, or written against a
+    // different root. Re-resolve the recorded relative path against the live
+    // root and refuse the restore unless it still lands exactly where the
+    // manifest claims. This gates the backup read AND the restored write.
+    const target = resolveSomaFilePath(rootDir, checkpoint.file);
+    if (target.absolute !== resolve(checkpoint.targetPath)) {
+        throw new Error(
+            `SOMA checkpoint target mismatch for ${checkpoint.file}: ` +
+            `manifest=${checkpoint.targetPath} resolved=${target.absolute}`
+        );
+    }
+
     const original = await readFile(checkpoint.backupPath);
     if (sha256(original) !== checkpoint.originalHash) throw new Error('Checkpoint backup hash mismatch');
     const tempPath = `${checkpoint.targetPath}.max-restore-${process.pid}`;
@@ -232,6 +246,18 @@ export async function stopSoma() {
 export async function startSoma() {
     if (await isSomaHealthy()) {
         return { started: false, alreadyRunning: true, healthy: true, url: SOMA_URL };
+    }
+
+    const endpoint = getSomaEndpoint();
+    if (!endpoint.local || process.env.SOMA_ALLOW_LOCAL_SPAWN !== 'true') {
+        console.log(`[SomaController] Remote SOMA mode (${SOMA_URL}) — skipping local SOMA spawn on Machine B.`);
+        return {
+            started: false,
+            remoteOnly: true,
+            healthy: false,
+            url: SOMA_URL,
+            message: `SOMA runs on clustered Machine A (${SOMA_URL}); local spawn on Machine B is disabled.`
+        };
     }
 
     const launcherPath = join(SOMA_DIR, SOMA_START);

@@ -9,6 +9,7 @@
     "chat": "node --max-old-space-size=8192 launcher.mjs --mode chat",
     "swarm": "node --max-old-space-size=8192 launcher.mjs --mode swarm",
     "api": "node --max-old-space-size=8192 launcher.mjs --mode api",
+    "api:daemon": "node scripts/run-max-api.cjs",
     "electron": "electron .",
     "electron:dev": "cross-env NODE_ENV=development electron .",
     "build:win": "electron-builder --win",

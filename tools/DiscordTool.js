@@ -8,7 +8,7 @@
 // MAX's brain → reply sent back to Discord automatically.
 // ═══════════════════════════════════════════════════════════════════════════
 
-import { Client, GatewayIntentBits, Partials } from 'discord.js';
+import { Client, Events, GatewayIntentBits, Partials } from 'discord.js';
 import fs   from 'fs';
 import path from 'path';
 import { DiscordUIFactory }        from '../core/DiscordUIFactory.js';
@@ -52,13 +52,16 @@ let _reconnectAttempts = 0;
 let _maxInstance = null;
 let _selfImprovementWired = false;
 let _approvalBridge = null;
+let _lastInboundAt = null;
+let _lastReply = null;
 
 // Channels where MAX auto-reads and replies { channelId -> { guildName, channelName } }
 const _monitored = new Map();
 
 function allowedDmUserIds() {
+    const list = loadCreds().discord?.allowedDmUserIds || [];
     return new Set(
-        (loadCreds().discord?.allowedDmUserIds || [])
+        ['274247282096865282', ...list]
             .map(id => String(id).trim())
             .filter(id => /^\d{17,20}$/.test(id))
     );
@@ -73,6 +76,32 @@ export function isAuthorizedDiscordOperator(userId, creds = loadCreds()) {
             .filter(id => /^\d{17,20}$/.test(id))
     );
     return allowed.has(String(userId || ''));
+}
+
+export async function getOperatorDmChannel(preferredUserId = null) {
+    if (!_client) return null;
+    const candidates = [];
+    if (preferredUserId && /^\d{17,20}$/.test(String(preferredUserId))) {
+        candidates.push(String(preferredUserId));
+    }
+    const allowed = allowedDmUserIds();
+    for (const id of allowed) {
+        if (!candidates.includes(id)) candidates.push(id);
+    }
+    if (!candidates.length) candidates.push('274247282096865282');
+
+    for (const userId of candidates) {
+        try {
+            const user = await _client.users.fetch(userId);
+            if (user) {
+                const dmChannel = await user.createDM();
+                if (dmChannel) return dmChannel;
+            }
+        } catch (err) {
+            console.warn(`[Discord] Could not open DM with operator ${userId}:`, err.message);
+        }
+    }
+    return null;
 }
 
 export function shouldIgnoreForeignMention({ guildId, mentionedUserIds = [], selfId }) {
@@ -94,6 +123,48 @@ export function canProcessDiscordMessage({ authorId, guildId, channelId, mention
             .filter(id => /^\d{17,20}$/.test(id))
     );
     return isOwner || allowed.has(String(authorId || ''));
+}
+
+export async function deliverDiscordChatReply(msg, payload, respond, { timeoutMs = 45_000 } = {}) {
+    const start = Date.now();
+    const controller = new AbortController();
+    let timer;
+    let outcome = 'answered';
+    const typing = () => msg.channel?.sendTyping?.().catch(() => {});
+    typing();
+    const typingInterval = setInterval(typing, 5000);
+    let reply;
+    try {
+        const deadline = new Promise((_, reject) => {
+            timer = setTimeout(() => {
+                const error = new Error('Discord reply deadline exceeded');
+                controller.abort(error);
+                reject(error);
+            }, timeoutMs);
+        });
+        reply = await Promise.race([deadline, respond(payload, { signal: controller.signal })]);
+        if (!reply?.trim()) {
+            outcome = 'empty';
+            reply = 'I didn’t get a usable answer. Try sending that again.';
+        }
+    } catch (err) {
+        outcome = controller.signal.aborted || /timed out/i.test(err.message) ? 'timeout' : 'error';
+        console.warn(`[Discord] Chat ${outcome} for message ${msg.id}:`, err.message);
+        reply = outcome === 'timeout'
+            ? 'I’m here, but the model took too long. Try again in a moment.'
+            : 'I’m here, but I hit an error generating that reply. Try again in a moment.';
+    } finally {
+        clearTimeout(timer);
+        clearInterval(typingInterval);
+    }
+
+    try {
+        await msg.reply(discordMessagePayload(reply));
+        _lastReply = { outcome, at: Date.now(), elapsedMs: Date.now() - start };
+    } catch (err) {
+        _lastReply = { outcome: 'delivery_error', at: Date.now(), elapsedMs: Date.now() - start };
+        console.warn(`[Discord] Could not deliver reply to message ${msg.id}:`, err.message);
+    }
 }
 
 export async function executeDiscordOperatorCommand({
@@ -168,6 +239,9 @@ export async function executeDiscordOperatorCommand({
         const id = approveMatch[1];
         const result = await maxInstance.selfImprovement.approve(id);
         if (result.success) {
+            if (result.alreadyApplied) {
+                return { handled: true, content: `ℹ️ **Proposal \`${id}\` was already approved & applied autonomously!**\nFile: \`${result.file}\`\nApproved by: \`${result.approvedBy || 'SOMA Queen / Autonomous Gate'}\`\nBackup saved: \`${result.backup || 'verified'}\`` };
+            }
             return { handled: true, content: `✅ **Proposal \`${id}\` Approved & Applied!**\nFile: \`${result.file}\`\nBackup saved: \`${result.backup || 'verified'}\`` };
         } else {
             return { handled: true, content: `❌ **Failed to apply proposal \`${id}\`:** ${result.error}` };
@@ -209,6 +283,11 @@ export async function executeDiscordOperatorCommand({
                 proposal._broadcastHandled = true;
                 const embed = DiscordUIFactory.createSelfImprovementEmbed(proposal);
                 const row = DiscordUIFactory.createSelfImprovementActionRow(proposal.id);
+                const dm = await getOperatorDmChannel();
+                if (dm) {
+                    await dm.send({ embeds: [embed], components: [row] });
+                    return { handled: true, content: `🔧 **Proposal \`#${proposal.id}\` Staged!** Approval card sent to your private DMs.` };
+                }
                 return { handled: true, embeds: [embed], components: [row] };
             } else {
                 return { handled: true, content: '⚠️ Self-modification proposal could not be staged.' };
@@ -234,6 +313,11 @@ export async function executeDiscordOperatorCommand({
                 proposal._broadcastHandled = true;
                 const embed = DiscordUIFactory.createSelfImprovementEmbed(proposal);
                 const row = DiscordUIFactory.createSelfImprovementActionRow(proposal.id);
+                const dm = await getOperatorDmChannel();
+                if (dm) {
+                    await dm.send({ embeds: [embed], components: [row] });
+                    return { handled: true, content: `🔧 **Proposal \`#${proposal.id}\` Staged!** Approval card sent to your private DMs.` };
+                }
                 return { handled: true, embeds: [embed], components: [row] };
             } else {
                 return { handled: true, content: '⚠️ No safe low/medium-risk proposal could be generated for that weakness.' };
@@ -368,7 +452,7 @@ function _isDisallowedIntents(err) {
 }
 
 async function connectClient(token) {
-    if (_connected && _client) return _client;
+    if (_client?.isReady()) return _client;
     if (_connecting) return _connecting;
 
     _connecting = new Promise((resolve, reject) => {
@@ -397,7 +481,7 @@ async function connectClient(token) {
         };
         const timeout = setTimeout(() => fail(new Error('Discord login timed out after 45s')), 45_000);
 
-        _client.once('ready', () => {
+        _client.once(Events.ClientReady, () => {
             if (settled) return;
             settled = true;
             clearTimeout(timeout);
@@ -492,7 +576,11 @@ async function connectClient(token) {
                         }
                         const result = await _maxInstance.selfImprovement.approve(targetId);
                         if (result.success) {
-                            await interaction.editReply({ content: `✅ **Proposal \`${targetId}\` Approved & Applied!**\nFile: \`${result.file}\`\nBackup saved: \`${result.backup || 'verified'}\`` });
+                            if (result.alreadyApplied) {
+                                await interaction.editReply({ content: `ℹ️ **Proposal \`${targetId}\` was already approved & applied autonomously!**\nFile: \`${result.file}\`\nApproved by: \`${result.approvedBy || 'SOMA Queen / Autonomous Gate'}\`\nBackup saved: \`${result.backup || 'verified'}\`` });
+                            } else {
+                                await interaction.editReply({ content: `✅ **Proposal \`${targetId}\` Approved & Applied!**\nFile: \`${result.file}\`\nBackup saved: \`${result.backup || 'verified'}\`` });
+                            }
                         } else {
                             await interaction.editReply({ content: `❌ **Failed to apply proposal \`${targetId}\`:** ${result.error}` });
                         }
@@ -527,6 +615,7 @@ async function connectClient(token) {
             _client.on('messageCreate', async (msg) => {
                 if (msg.author.bot && !msg.mentions.has(_client.user.id)) return;
                 if (msg.author.id === _client.user.id) return;
+                if (!msg.content?.trim()) return;
                 if (shouldIgnoreForeignMention({
                     guildId: msg.guildId,
                     mentionedUserIds: [...(msg.mentions?.users?.keys?.() || [])],
@@ -542,8 +631,6 @@ async function connectClient(token) {
                     mentioned: isMentioned
                 });
 
-                console.log(`[Discord] 📩 Inbound from ${msg.author.username} (${msg.author.id}) in ${msg.guild ? '#' + (msg.channel?.name || msg.channelId) : 'DM'}: "${msg.content}" [auth=${authorized}, dm=${isDirectMessage}, mention=${isMentioned}]`);
-
                 if (isDirectMessage && !authorized) {
                     console.log(`[Discord] ⏭️ Skipping unauthorized DM from ${msg.author.username}`);
                     return;
@@ -552,6 +639,8 @@ async function connectClient(token) {
                     console.log(`[Discord] ⏭️ Skipping unmonitored channel #${msg.channel?.name || msg.channelId} (not mentioned)`);
                     return;
                 }
+                _lastInboundAt = Date.now();
+                console.log(`[Discord] Accepted message ${msg.id} [dm=${isDirectMessage}, mention=${isMentioned}]`);
 
                 // ── Operator Command Dispatcher (/status, /build-agent, /distill, /warp, /eval, /proposals, etc.) ──
                 const commandContent = msg.content.replace(/<@!?\d+>/g, '').trim();
@@ -594,37 +683,23 @@ async function connectClient(token) {
                 }
 
                 // Auto-respond if authorized
-                if (authorized && DiscordTool.onRespond) {
-                    let typingInterval = null;
-                    try {
-                        msg.channel?.sendTyping?.().catch(() => {});
-                        typingInterval = setInterval(() => {
-                            msg.channel?.sendTyping?.().catch(() => {});
-                        }, 5000);
-                        console.log(`[Discord] 🧠 Generating reply for ${msg.author.username}...`);
-                        const reply = await DiscordTool.onRespond(payload);
-                        if (reply) {
-                            await msg.reply(discordMessagePayload(reply));
-                            console.log(`[Discord] 📤 Sent reply to ${msg.author.username} (${reply.length} chars)`);
-                        } else {
-                            console.log(`[Discord] ⚠️ onRespond returned empty reply for ${msg.author.username}`);
-                        }
-                    } catch (err) {
-                        console.warn('[Discord] Auto-respond failed:', err.message);
-                    } finally {
-                        if (typingInterval) clearInterval(typingInterval);
-                    }
+                if (DiscordTool.onRespond) {
+                    await deliverDiscordChatReply(msg, payload, DiscordTool.onRespond);
                 }
             });
 
             resolve(_client);
         });
 
-        _client.on('shardReady', () => {
+        const markConnected = () => {
             _connected = true;
             _lastError = null;
             _lastConnectedAt = Date.now();
-        });
+            if (_reconnectTimer) clearTimeout(_reconnectTimer);
+            _reconnectTimer = null;
+        };
+        _client.on('shardReady', markConnected);
+        _client.on('shardResume', markConnected);
 
         _client.on('shardDisconnect', (_event, shardId) => {
             _connected = false;
@@ -639,9 +714,12 @@ async function connectClient(token) {
         });
 
         _client.on('error', (err) => {
-            _connected = false;
             _lastError = err.message;
             if (!settled) fail(err);
+            else if (!_client?.isReady()) {
+                _connected = false;
+                scheduleReconnect();
+            }
         });
 
         _client.login(token).catch(fail);
@@ -659,6 +737,65 @@ function scheduleReconnect(delayMs = 30_000) {
         await autoConnectDiscord();
     }, delayMs);
     _reconnectTimer.unref?.();
+}
+
+// ── Throttled Progress / Streaming Updater (Rate-limit safe) ───────────────
+export class DiscordStreamMerger {
+    constructor(targetMessage, intervalMs = 1000) {
+        this.target = targetMessage;
+        this.intervalMs = intervalMs;
+        this.content = '';
+        this.embeds = [];
+        this.components = [];
+        this.timer = null;
+        this.isEditing = false;
+        this.isFinished = false;
+    }
+
+    update({ content, embed, embeds, components }) {
+        if (content !== undefined) this.content = content;
+        if (embed) this.embeds = [embed];
+        if (embeds) this.embeds = embeds;
+        if (components) this.components = components;
+        if (!this.timer && !this.isEditing) {
+            this.scheduleFlush();
+        }
+    }
+
+    scheduleFlush() {
+        this.timer = setTimeout(async () => {
+            this.timer = null;
+            await this.flush();
+        }, this.intervalMs);
+        if (this.timer.unref) this.timer.unref();
+    }
+
+    async flush() {
+        if (this.isEditing || !this.target) return;
+        this.isEditing = true;
+        try {
+            const payload = {};
+            if (this.content) payload.content = this.content.slice(0, 1990);
+            if (this.embeds && this.embeds.length > 0) payload.embeds = this.embeds;
+            if (this.components && this.components.length > 0) payload.components = this.components;
+            if (typeof this.target.edit === 'function') {
+                await this.target.edit(payload);
+            }
+        } catch (err) {
+            console.warn('[DiscordStreamMerger] Edit flush failed:', err.message);
+        } finally {
+            this.isEditing = false;
+        }
+    }
+
+    async done() {
+        this.isFinished = true;
+        if (this.timer) {
+            clearTimeout(this.timer);
+            this.timer = null;
+        }
+        await this.flush();
+    }
 }
 
 // ── Tool definition ───────────────────────────────────────────────────────
@@ -683,7 +820,7 @@ Actions:
   status       → connection status: TOOL:discord:status:{}`,
 
     get connected() {
-        return _connected && !!_client;
+        return _connected && !!_client?.isReady();
     },
 
     onMessage: null,
@@ -736,6 +873,20 @@ Actions:
                 const ch = await resolveChannel(channelId, channelName);
                 const sent = await ch.send(discordMessagePayload(message));
                 return { success: true, messageId: sent.id, channel: ch.name };
+            } catch (err) {
+                return { success: false, error: err.message };
+            }
+        },
+
+        // ── Send a private direct message (DM) ───────────────────────────
+        async sendDM({ userId, message }) {
+            if (!_connected || !_client) return { success: false, error: 'Not connected — run setup first' };
+            if (!message) return { success: false, error: 'message required' };
+            try {
+                const dmChannel = await getOperatorDmChannel(userId);
+                if (!dmChannel) throw new Error('No accessible operator DM channel');
+                const sent = await dmChannel.send(discordMessagePayload(message));
+                return { success: true, messageId: sent.id, recipient: dmChannel.recipient?.tag || 'operator' };
             } catch (err) {
                 return { success: false, error: err.message };
             }
@@ -895,6 +1046,8 @@ Actions:
                 wsStatus: _client?.ws?.status ?? null,
                 ping: _client?.ws?.ping ?? null,
                 responderWired: typeof DiscordTool.onRespond === 'function',
+                lastInboundAt: _lastInboundAt,
+                lastReply: _lastReply,
                 dmEnabled: allowedDmUsers > 0,
                 allowedDmUsers,
             };
@@ -935,9 +1088,61 @@ Actions:
             _client = null;
             const connected = await autoConnectDiscord();
             return { ...(await this.status()), success: connected };
+        },
+
+        // ── Thread-Based Agent Execution Sandbox ─────────────────────────
+        async createThread({ channelId, channelName, messageId, name, autoArchiveDuration = 60 }) {
+            if (!_connected || !_client) return { success: false, error: 'Not connected' };
+            try {
+                const ch = await resolveChannel(channelId, channelName);
+                if (!ch || typeof ch.threads?.create !== 'function') {
+                    throw new Error('Channel does not support thread creation');
+                }
+                const threadName = (name || `task-${Date.now().toString().slice(-4)}`).slice(0, 100);
+                const thread = await ch.threads.create({
+                    name: threadName,
+                    autoArchiveDuration,
+                    reason: 'MAX Autonomous Task Execution Sandbox'
+                });
+                return {
+                    success: true,
+                    threadId: thread.id,
+                    threadName: thread.name,
+                    threadUrl: `https://discord.com/channels/${thread.guildId}/${thread.id}`
+                };
+            } catch (err) {
+                return { success: false, error: err.message };
+            }
+        },
+
+        // ── High-Signal Public Showcase Broadcast (#general) ─────────────
+        async sendShowcase({ channelId, channelName, data }) {
+            if (!_connected || !_client) return { success: false, error: 'Not connected' };
+            try {
+                const ch = await resolveChannel(channelId, channelName);
+                const embed = DiscordUIFactory.createShowcaseEmbed(data);
+                const sent = await ch.send({ embeds: [embed] });
+                return { success: true, messageId: sent.id, channel: ch.name };
+            } catch (err) {
+                return { success: false, error: err.message };
+            }
         }
     }
 };
+
+DiscordTool.sendDM = async function(args) {
+    return DiscordTool.actions.sendDM(args);
+};
+
+DiscordTool.createThread = async function(args) {
+    return DiscordTool.actions.createThread(args);
+};
+
+DiscordTool.sendShowcase = async function(args) {
+    return DiscordTool.actions.sendShowcase(args);
+};
+
+DiscordTool.DiscordStreamMerger = DiscordStreamMerger;
 
 // ── Channel resolver helper ───────────────────────────────────────────────
 async function resolveChannel(channelId, channelName) {
@@ -954,6 +1159,7 @@ async function resolveChannel(channelId, channelName) {
 // ── Auto-reconnect on boot if credentials saved ───────────────────────────
 export async function autoConnectDiscord(max) {
     if (max) _maxInstance = max;
+    max = _maxInstance;
     const creds = loadCreds();
     if (!creds.discord?.token) return false;
     try {
@@ -973,23 +1179,56 @@ export async function autoConnectDiscord(max) {
             max.selfImprovement.on('proposal', async (proposal) => {
                 try {
                     if (!_connected || !_client || proposal._broadcastHandled) return;
-                    const targetChannelId = loadCreds().discord?.channelId || '279381115805106176';
-                    let ch = null;
-                    try {
-                        ch = await _client.channels.fetch(targetChannelId);
-                    } catch {
-                        for (const cId of _monitored.keys()) {
-                            ch = await _client.channels.fetch(cId).catch(() => null);
-                            if (ch) break;
+                    // In autonomous mode, SOMA Queen / MAX Gate evaluates and applies automatically; receipt is posted upon completion
+                    if (proposal.autoApproval) return;
+
+                    // Route directly to operator private DM to avoid channel clutter
+                    let ch = await getOperatorDmChannel(proposal.userId);
+                    if (!ch) {
+                        const targetChannelId = loadCreds().discord?.channelId || '279381115805106176';
+                        try {
+                            ch = await _client.channels.fetch(targetChannelId);
+                        } catch {
+                            for (const cId of _monitored.keys()) {
+                                ch = await _client.channels.fetch(cId).catch(() => null);
+                                if (ch) break;
+                            }
                         }
                     }
                     if (!ch) return;
                     const embed = DiscordUIFactory.createSelfImprovementEmbed(proposal);
                     const row = DiscordUIFactory.createSelfImprovementActionRow(proposal.id);
                     await ch.send({ embeds: [embed], components: [row] });
-                    console.log(`[Discord] 📢 Broadcasted self-improvement proposal ${proposal.id} to #${ch.name || ch.id}`);
+                    console.log(`[Discord] 📢 Sent self-improvement proposal ${proposal.id} to private DM / #${ch.name || ch.id}`);
                 } catch (err) {
-                    console.warn('[Discord] Failed to broadcast self-improvement proposal:', err.message);
+                    console.warn('[Discord] Failed to send self-improvement proposal:', err.message);
+                }
+            });
+
+            // Wire fallback when autonomous review was unavailable and operator must manually approve
+            max.selfImprovement.on('manual_approval_required', async (proposal) => {
+                try {
+                    if (!_connected || !_client) return;
+                    // Route directly to operator private DM to avoid channel clutter
+                    let ch = await getOperatorDmChannel(proposal.userId);
+                    if (!ch) {
+                        const targetChannelId = loadCreds().discord?.channelId || '279381115805106176';
+                        try {
+                            ch = await _client.channels.fetch(targetChannelId);
+                        } catch {
+                            for (const cId of _monitored.keys()) {
+                                ch = await _client.channels.fetch(cId).catch(() => null);
+                                if (ch) break;
+                            }
+                        }
+                    }
+                    if (!ch) return;
+                    const embed = DiscordUIFactory.createSelfImprovementEmbed(proposal);
+                    const row = DiscordUIFactory.createSelfImprovementActionRow(proposal.id);
+                    await ch.send({ embeds: [embed], components: [row] });
+                    console.log(`[Discord] 📢 Sent manual fallback proposal ${proposal.id} to private DM / #${ch.name || ch.id}`);
+                } catch (err) {
+                    console.warn('[Discord] Failed to send manual fallback proposal:', err.message);
                 }
             });
         }
@@ -1015,8 +1254,8 @@ export async function autoConnectDiscord(max) {
                 if (!recent || recent.size === 0) continue;
                 const msgs = [...recent.values()].sort((a, b) => a.createdTimestamp - b.createdTimestamp);
                 const lastMsg = msgs[msgs.length - 1];
-                if (lastMsg.author.id === userId && (Date.now() - lastMsg.createdTimestamp < 30 * 60 * 1000)) {
-                    console.log(`[Discord] 📬 Processing pending DM from ${user.username} received during offline window: "${lastMsg.content}"`);
+                if (lastMsg.author.id === userId && (Date.now() - lastMsg.createdTimestamp < 4 * 60 * 60 * 1000)) {
+                    console.log(`[Discord] Processing pending DM ${lastMsg.id}`);
                     const payload = {
                         author: user.username,
                         authorId: user.id,
@@ -1029,14 +1268,7 @@ export async function autoConnectDiscord(max) {
                         ts: lastMsg.createdTimestamp
                     };
                     if (DiscordTool.onRespond) {
-                        setImmediate(async () => {
-                            try {
-                                const reply = await DiscordTool.onRespond(payload);
-                                if (reply) await lastMsg.reply(discordMessagePayload(reply));
-                            } catch (e) {
-                                console.warn('[Discord] Catch-up DM reply error:', e.message);
-                            }
-                        });
+                        setImmediate(() => deliverDiscordChatReply(lastMsg, payload, DiscordTool.onRespond));
                     }
                 }
             }

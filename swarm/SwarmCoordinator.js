@@ -22,7 +22,7 @@ export class SwarmCoordinator extends EventEmitter {
         this.config   = {
             maxWorkers:   config.maxWorkers   || 4,
             workerTimeout: config.workerTimeout || 120000,  // 2 min per worker
-            useWorkers:   config.useWorkers   ?? true,      // Set to true for true parallel
+            useWorkers:   config.useWorkers   ?? (process.env.SWARM_USE_WORKERS !== 'false'), // Enabled by default with graceful local fallback
             ...config
         };
 
@@ -145,42 +145,56 @@ export class SwarmCoordinator extends EventEmitter {
         if (this.config.useWorkers) {
             try {
                 const worker = await this._getWorker(subtask.id, persona);
-                
-                return new Promise((resolve, reject) => {
+                if (!worker) throw new Error('Worker thread could not be created');
+
+                const workerResult = await new Promise((resolve, reject) => {
                     const taskId = `task_${Date.now()}`;
+                    const timeout = setTimeout(() => {
+                        try { worker.terminate(); } catch {}
+                        reject(new Error(`Worker timed out after ${this.config.workerTimeout}ms`));
+                    }, this.config.workerTimeout);
+
+                    worker.on('message', (msg) => {
+                        if (msg.taskId === taskId) {
+                            clearTimeout(timeout);
+                            try { worker.terminate(); } catch {}
+                            if (msg.type === 'success') {
+                                resolve({ id: subtask.id, result: msg.result, discoveries: msg.discoveries });
+                            } else {
+                                reject(new Error(msg.error || 'Worker execution failed'));
+                            }
+                        }
+                    });
+
+                    worker.on('error', (err) => {
+                        clearTimeout(timeout);
+                        try { worker.terminate(); } catch {}
+                        reject(err);
+                    });
+
+                    worker.on('exit', (code) => {
+                        clearTimeout(timeout);
+                        if (code !== 0) reject(new Error(`Worker stopped with exit code ${code}`));
+                    });
+
                     worker.postMessage({
                         type: 'run',
                         taskId,
                         payload: {
                             prompt: subtask.prompt,
-                            systemPrompt: `You are the ${persona.role} in MAX's engineering swarm.
-Job: "${job.name}"
-Focus: ${persona.focus}
-Instruction: ${persona.instruction}`,
+                            systemPrompt: `You are the ${persona.role} in MAX's engineering swarm.\nJob: "${job.name}"\nFocus: ${persona.focus}\nInstruction: ${persona.instruction}`,
                             tier: subtask.tier || 'fast'
                         }
                     });
-
-                    worker.on('message', (msg) => {
-                        if (msg.taskId === taskId) {
-                            if (msg.type === 'success') {
-                                subtask.status = 'complete';
-                                subtask.result = msg.result;
-                                subtask.endedAt = Date.now();
-                                console.log(`  [Swarm] ✅ ${subtask.id} done via worker (${subtask.endedAt - subtask.startedAt}ms)`);
-                                worker.terminate(); // Release resources
-                                resolve({ id: subtask.id, result: msg.result, discoveries: msg.discoveries });
-                            } else {
-                                worker.terminate();
-                                reject(new Error(msg.error));
-                            }
-                        }
-                    });
-
-                    worker.on('error', (err) => { worker.terminate(); reject(err); });
                 });
+
+                subtask.status = 'complete';
+                subtask.result = workerResult.result;
+                subtask.endedAt = Date.now();
+                console.log(`  [Swarm] ✅ ${subtask.id} done via worker (${subtask.endedAt - subtask.startedAt}ms)`);
+                return workerResult;
             } catch (err) {
-                console.warn(`  [Swarm] ⚠️  Worker failed, falling back to local for ${subtask.id}: ${err.message}`);
+                console.warn(`  [Swarm] ⚠️  Worker failed, gracefully falling back to parent execution for ${subtask.id}: ${err.message}`);
             }
         }
 

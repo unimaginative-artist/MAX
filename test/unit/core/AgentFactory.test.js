@@ -1,6 +1,7 @@
 import os from 'os';
 import path from 'path';
 import fs from 'fs';
+import { jest } from '@jest/globals';
 import { AgentFactory } from '../../../core/AgentFactory.js';
 import { AgentManager } from '../../../core/AgentManager.js';
 
@@ -27,6 +28,13 @@ describe('AgentFactory & ChildAgent Suite', () => {
     afterEach(() => {
         try {
             fs.rmSync(tempDir, { recursive: true, force: true });
+        } catch {}
+    });
+
+    afterAll(async () => {
+        try {
+            const { Embedder } = await import('../../../memory/Embedder.js');
+            Embedder.terminate();
         } catch {}
     });
 
@@ -112,5 +120,142 @@ describe('AgentFactory & ChildAgent Suite', () => {
         const shutdownOk = await manager.shutdown('AuditMicroAgent');
         expect(shutdownOk).toBe(true);
         expect(manager.getStatus().activeCount).toBe(0);
+    });
+
+    test('ChildAgent executes autonomous task with iterative think-and-act steps', async () => {
+        const bp = factory.synthesizeBlueprint({
+            name: 'TaskWorker',
+            role: 'Specialized Worker',
+            tools: ['file']
+        });
+
+        const agent = await factory.createAgent(bp);
+        
+        // Mock brain think response
+        agent.brain = {
+            think: jest.fn().mockResolvedValue({
+                text: 'FINAL_ANSWER: Task completed successfully with zero defects.'
+            }),
+            getStatus: () => ({ model: 'mock-model' })
+        };
+
+        const res = await agent.executeTask('Inspect and optimize the cache configuration');
+        expect(res.success).toBe(true);
+        expect(res.agent).toBe('TaskWorker');
+        expect(res.role).toBe('Specialized Worker');
+        expect(res.summary).toContain('Task completed successfully with zero defects.');
+        expect(res.metrics.steps).toBe(1);
+
+        await agent.shutdown();
+    });
+
+    test('ChildAgent executes task within CandidateSandbox without disk leakage', async () => {
+        const bp = factory.synthesizeBlueprint({
+            name: 'SandboxCoder',
+            role: 'Sandbox Code Specialist',
+            tools: ['file', 'shell']
+        });
+
+        const agent = await factory.createAgent(bp);
+
+        agent.brain = {
+            think: jest.fn().mockResolvedValue({
+                text: 'FINAL_ANSWER: Sandbox operations executed cleanly.'
+            }),
+            getStatus: () => ({ model: 'mock-model' })
+        };
+
+        const mockSandboxDir = path.join(tempDir, 'sandbox-worktree');
+        fs.mkdirSync(mockSandboxDir, { recursive: true });
+
+        const mockSandboxMgr = {
+            create: jest.fn().mockResolvedValue({
+                id: 'sb-test-123',
+                dir: mockSandboxDir
+            }),
+            destroy: jest.fn().mockResolvedValue(true)
+        };
+
+        const res = await agent.executeInSandbox('Compile test binary in isolated worktree', {
+            sandboxManager: mockSandboxMgr
+        });
+
+        expect(res.success).toBe(true);
+        expect(res.sandboxed).toBe(true);
+        expect(res.sandboxDir).toBe(mockSandboxDir);
+        expect(mockSandboxMgr.create).toHaveBeenCalledWith(expect.stringContaining('agent-SandboxCoder'));
+        expect(mockSandboxMgr.destroy).toHaveBeenCalledWith('sb-test-123');
+
+        await agent.shutdown();
+    });
+
+    test('AgentFactory decomposes high-level prompt into a cooperative team based on domain intent', async () => {
+        // Coding prompt
+        const codeTeam = await factory.decomposeTaskToTeam('Refactor database connection pool and patch memory leak');
+        expect(codeTeam.length).toBe(3);
+        expect(codeTeam.some(m => m.role.includes('Explorer'))).toBe(true);
+        expect(codeTeam.some(m => m.role.includes('Implementation'))).toBe(true);
+        expect(codeTeam.some(m => m.role.includes('Auditor') || m.role.includes('Verifier'))).toBe(true);
+
+        // Audit prompt
+        const testTeam = await factory.decomposeTaskToTeam('Audit and verify unit test regression coverage');
+        expect(testTeam.length).toBe(2);
+        expect(testTeam.some(m => m.role.includes('Inspector'))).toBe(true);
+        expect(testTeam.some(m => m.role.includes('Assertion Runner'))).toBe(true);
+
+        // Research prompt
+        const researchTeam = await factory.decomposeTaskToTeam('Research high frequency DEX arbitrage protocols');
+        expect(researchTeam.length).toBe(2);
+        expect(researchTeam.some(m => m.role.includes('Harvester'))).toBe(true);
+        expect(researchTeam.some(m => m.role.includes('Synthesis'))).toBe(true);
+    });
+
+    test('AgentManager executes task with multi-agent squad and accumulates findings', async () => {
+        const manager = new AgentManager(mockMax);
+        manager.factory = factory;
+
+        const customTeamSpecs = [
+            {
+                name: 'ScoutBot',
+                role: 'Reconnaissance Scout',
+                goal: 'Scan for missing modules',
+                tools: ['file']
+            },
+            {
+                name: 'PatchBot',
+                role: 'Patch Engineer',
+                goal: 'Apply module updates',
+                tools: ['file']
+            }
+        ];
+
+        // Override factory createAgent to hook mock brain
+        const origCreate = factory.createAgent.bind(factory);
+        factory.createAgent = async (blueprint, options) => {
+            const agent = await origCreate(blueprint, options);
+            agent.brain = {
+                think: jest.fn().mockImplementation(async (conv) => {
+                    return {
+                        text: `FINAL_ANSWER: Completed subtask for ${agent.name} (${agent.role}).`
+                    };
+                }),
+                getStatus: () => ({ model: 'mock-model' })
+            };
+            return agent;
+        };
+
+        const report = await manager.executeTaskWithTeam('Upgrade system dependencies', {
+            teamSpecs: customTeamSpecs,
+            autoCleanup: true
+        });
+
+        expect(report.success).toBe(true);
+        expect(report.teamSize).toBe(2);
+        expect(report.results.length).toBe(2);
+        expect(report.results[0].name).toBe('ScoutBot');
+        expect(report.results[1].name).toBe('PatchBot');
+        expect(report.accumulatedContext).toContain('Completed subtask for ScoutBot');
+        expect(report.accumulatedContext).toContain('Completed subtask for PatchBot');
+        expect(report.finalSummary).toContain('Completed subtask for PatchBot');
     });
 });

@@ -127,5 +127,19 @@ export class Embedder {
         for (let i = 0; i < a.length; i++) dot += a[i] * b[i];
         return dot;
     }
+
+    /**
+     * Terminate the background HeavyWorker thread.
+     */
+    static terminate() {
+        if (_worker) {
+            try {
+                _worker.terminate();
+            } catch (_) {}
+            _worker = null;
+            _workerInitPromise = null;
+            _pendingTasks.clear();
+        }
+    }
 }
 

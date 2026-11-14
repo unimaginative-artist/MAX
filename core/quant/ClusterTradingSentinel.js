@@ -12,6 +12,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import EventEmitter from 'node:events';
+import WebSocket from 'ws';
 import {
     calculateRSI,
     calculateBollingerBands,
@@ -23,9 +24,13 @@ export class ClusterTradingSentinel extends EventEmitter {
     constructor(options = {}) {
         super();
         this.somaCoreUrl = options.somaCoreUrl || 'http://192.168.1.254:3001';
+        this.wsUrl = options.wsUrl || (this.somaCoreUrl.replace(/^http/, 'ws') + '/ws');
+        this.enableWebSocket = options.enableWebSocket !== false;
+        this.apiKey = options.apiKey || process.env.MAX_PRIME_API_KEY || process.env.SOMA_API_KEY || '';
         this.pollIntervalMs = options.pollIntervalMs || 60000; // 60s poll
         this.cooldownMs = options.cooldownMs || 3600000; // 1 hr signal cooldown per pair
         this.monitoredPairs = options.monitoredPairs || [
+            { okxInstId: 'BTC-USDT-SWAP', somaSymbol: 'BTC-USD', timeframe: '1H', quantity: 0.003 },
             { okxInstId: 'ETH-USDT-SWAP', somaSymbol: 'ETH-USD', timeframe: '1H', quantity: 0.1 },
             { okxInstId: 'SOL-USDT-SWAP', somaSymbol: 'SOL-USD', timeframe: '1H', quantity: 1.0 }
         ];
@@ -34,9 +39,15 @@ export class ClusterTradingSentinel extends EventEmitter {
         this.candleBufferLimit = options.candleBufferLimit || 100;
         this.isPaperTrading = options.isPaperTrading !== undefined ? options.isPaperTrading : true;
         this.dryRun = Boolean(options.dryRun);
+        this.minConfidenceThreshold = options.minConfidenceThreshold !== undefined ? options.minConfidenceThreshold : 0.70;
 
         this.timer = null;
         this.isRunning = false;
+        this.unrefTimer = options.unrefTimer !== undefined ? options.unrefTimer : false;
+        this.ws = null;
+        this.wsConnected = false;
+        this._wsReconnectTimer = null;
+        this._wsStopped = false;
         this.lastSignals = new Map(); // okxInstId -> { timestamp, signal }
         this.candleCache = new Map(); // okxInstId -> candles[]
         this.indicatorState = new Map(); // okxInstId -> { rsi, bb, atr, lastUpdate }
@@ -48,6 +59,9 @@ export class ClusterTradingSentinel extends EventEmitter {
             failedPolls: 0,
             signalsDetected: 0,
             signalsDispatched: 0,
+            signalsDispatchedWs: 0,
+            signalsDispatchedHttp: 0,
+            signalsAcknowledged: 0,
             dispatchFailures: 0,
             lastPollAt: null
         };
@@ -70,13 +84,106 @@ export class ClusterTradingSentinel extends EventEmitter {
     }
 
     /**
+     * Connects to SOMA WebSocket signal bridge.
+     */
+    async connectWs(timeoutMs = 2500) {
+        if (!this.enableWebSocket || this._wsStopped) return false;
+        if (this.ws && this.wsConnected) return true;
+
+        return new Promise((resolve) => {
+            let settled = false;
+            const done = (status) => {
+                if (!settled) {
+                    settled = true;
+                    clearTimeout(connTimer);
+                    resolve(status);
+                }
+            };
+
+            const connTimer = setTimeout(() => done(false), timeoutMs);
+            if (connTimer.unref) connTimer.unref();
+
+            try {
+                if (this.ws) {
+                    try { this.ws.terminate(); } catch {}
+                    this.ws = null;
+                }
+
+                const ws = new WebSocket(this.wsUrl);
+                this.ws = ws;
+
+                ws.on('open', () => {
+                    this.wsConnected = true;
+                    clearTimeout(this._wsReconnectTimer);
+                    console.log(`[Sentinel] 🔌 WebSocket connected to SOMA at ${this.wsUrl}`);
+                    try {
+                        ws.send(JSON.stringify({
+                            type: 'register',
+                            name: 'MAX_SENTINEL',
+                            role: 'quantitative_sentinel',
+                            source: 'machine_b',
+                            version: '1.0'
+                        }));
+                    } catch {}
+                    done(true);
+                });
+
+                ws.on('message', (raw) => {
+                    try {
+                        const msg = JSON.parse(raw.toString());
+                        if (msg.type === 'signal_ack' || msg.topic === 'trading.signal.ack') {
+                            this.stats.signalsAcknowledged = (this.stats.signalsAcknowledged || 0) + 1;
+                            console.log(`[Sentinel] 🎯 SOMA Auto-Executed: ${msg.decision || 'ACK'} | Order: ${msg.orderId || 'N/A'} (Fill: $${msg.fillPrice || 'N/A'}, Fee: $${msg.fee || '0'}, Notional: $${msg.notionalValue || '0'})`);
+                            this.emit('signal_ack', msg);
+                            this._recordAckToLedger(msg);
+                        }
+                    } catch {}
+                });
+
+                ws.on('close', () => {
+                    this.wsConnected = false;
+                    if (!this._wsStopped && this.isRunning) {
+                        this._scheduleWsReconnect();
+                    }
+                    done(false);
+                });
+
+                ws.on('error', () => {
+                    this.wsConnected = false;
+                    done(false);
+                });
+            } catch {
+                this.wsConnected = false;
+                done(false);
+            }
+        });
+    }
+
+    _scheduleWsReconnect() {
+        clearTimeout(this._wsReconnectTimer);
+        this._wsReconnectTimer = setTimeout(() => {
+            if (!this._wsStopped && this.isRunning) {
+                this.connectWs().catch(() => {});
+            }
+        }, 10000);
+        if (this._wsReconnectTimer.unref) {
+            this._wsReconnectTimer.unref();
+        }
+    }
+
+    /**
      * Starts the 24/7 background polling cycle.
      */
     async start() {
         if (this.isRunning) return;
         this.isRunning = true;
+        this._wsStopped = false;
         this.stats.startedAt = new Date().toISOString();
         console.log(`[ClusterTradingSentinel] Started 24/7 sentinel on Machine B (Poll: ${this.pollIntervalMs}ms)`);
+
+        if (this.enableWebSocket) {
+            await this.connectWs().catch(() => {});
+        }
 
         // Immediate first evaluation
         await this.pollCycle();
@@ -90,19 +197,26 @@ export class ClusterTradingSentinel extends EventEmitter {
             }
         }, this.pollIntervalMs);
 
-        if (this.timer.unref) {
-            this.timer.unref(); // Avoid holding test loops open
+        if (this.unrefTimer && this.timer.unref) {
+            this.timer.unref(); // Avoid holding test loops open when requested
         }
     }
 
     /**
-     * Stops the sentinel background polling.
+     * Stops the sentinel background polling and cleans up connections.
      */
     stop() {
         this.isRunning = false;
+        this._wsStopped = true;
+        clearTimeout(this._wsReconnectTimer);
         if (this.timer) {
             clearInterval(this.timer);
             this.timer = null;
+        }
+        if (this.ws) {
+            try { this.ws.terminate(); } catch {}
+            this.ws = null;
+            this.wsConnected = false;
         }
         console.log('[ClusterTradingSentinel] Stopped');
     }
@@ -174,6 +288,20 @@ export class ClusterTradingSentinel extends EventEmitter {
 
         const primaryDiv = recentDivergences[recentDivergences.length - 1];
 
+        // Multi-Factor Confluence Scoring
+        const confluence = this.computeConfluenceScore({
+            primaryDiv,
+            currentPercentB,
+            currentAtr,
+            atr,
+            candles
+        });
+
+        // Ignore low-conviction signals below threshold
+        if (confluence.confidence < this.minConfidenceThreshold) {
+            return;
+        }
+
         // Cooldown check
         const lastSignal = this.lastSignals.get(pair.okxInstId);
         const now = Date.now();
@@ -201,14 +329,21 @@ export class ClusterTradingSentinel extends EventEmitter {
             symbol: pair.somaSymbol,
             side: side,
             quantity: pair.quantity,
+            price: latestCandle.close,
+            timestamp: now,
+            confidence: confluence.confidence,
+            confluence: confluence.factors,
+            stopLoss: Number(stopLoss.toFixed(2)),
+            takeProfit: Number(takeProfit.toFixed(2)),
             type: 'market',
-            confidence: primaryDiv.conviction,
             metadata: {
                 source: 'machine_b_sentinel',
                 strategy: 'rsi_divergence',
                 signalType: primaryDiv.type,
                 price: latestCandle.close,
                 rsi: currentRsi ? Number(currentRsi.toFixed(2)) : null,
+                percentB: currentPercentB ? Number(currentPercentB.toFixed(3)) : null,
+                atr: Number(currentAtr.toFixed(2)),
                 stopLoss: Number(stopLoss.toFixed(2)),
                 takeProfit: Number(takeProfit.toFixed(2)),
                 swing1Price: primaryDiv.swing1.price,
@@ -226,34 +361,154 @@ export class ClusterTradingSentinel extends EventEmitter {
     }
 
     /**
-     * Dispatches signal across LAN to Machine A (SOMA Core) and logs to local ledger.
+     * Computes a multi-factor confluence score combining:
+     * - RSI Divergence Conviction (weight 0.40)
+     * - Bollinger %B Band Piercing (weight 0.25)
+     * - ATR Volatility Expansion Ratio (weight 0.15)
+     * - Volume Exhaustion Confirmation (weight 0.20)
+     */
+    computeConfluenceScore({ primaryDiv, currentPercentB, currentAtr, atr, candles }) {
+        const isBullish = primaryDiv.type === 'bullish_divergence';
+        const rsiFactor = Math.min(1.0, Math.max(0.0, primaryDiv.conviction || 0.6));
+
+        // Bollinger %B factor
+        let bbFactor = 0.2;
+        if (currentPercentB !== null && currentPercentB !== undefined) {
+            if (isBullish) {
+                if (currentPercentB <= 0.0) bbFactor = 1.0;
+                else if (currentPercentB <= 0.15) bbFactor = 0.85;
+                else if (currentPercentB <= 0.35) bbFactor = 0.60;
+                else bbFactor = 0.30;
+            } else {
+                if (currentPercentB >= 1.0) bbFactor = 1.0;
+                else if (currentPercentB >= 0.85) bbFactor = 0.85;
+                else if (currentPercentB >= 0.65) bbFactor = 0.60;
+                else bbFactor = 0.30;
+            }
+        }
+
+        // ATR Volatility Expansion factor
+        let atrRatio = 1.0;
+        let atrFactor = 0.5;
+        if (Array.isArray(atr) && atr.length >= 20) {
+            const validAtrs = atr.slice(-20).filter(v => v !== null && !isNaN(v));
+            if (validAtrs.length > 0) {
+                const avgAtr = validAtrs.reduce((a, b) => a + b, 0) / validAtrs.length;
+                atrRatio = avgAtr > 0 ? currentAtr / avgAtr : 1.0;
+                atrFactor = Math.min(1.0, Math.max(0.2, atrRatio * 0.7));
+            }
+        }
+
+        // Volume Exhaustion Divergence factor
+        let volumeExhaustionConfirmed = false;
+        let volFactor = 0.5;
+        const s1Idx = primaryDiv.swing1?.index;
+        const s2Idx = primaryDiv.swing2?.index;
+        if (s1Idx !== undefined && s2Idx !== undefined && candles && candles[s1Idx] && candles[s2Idx]) {
+            const vol1 = candles[s1Idx].volume || 0;
+            const vol2 = candles[s2Idx].volume || 0;
+            if (vol1 > 0 && vol2 > 0) {
+                volumeExhaustionConfirmed = vol2 < vol1;
+                volFactor = volumeExhaustionConfirmed ? 1.0 : 0.4;
+            }
+        }
+
+        const composite = (0.40 * rsiFactor) + (0.25 * bbFactor) + (0.15 * atrFactor) + (0.20 * volFactor);
+        const finalConfidence = Math.min(1.0, Math.max(0.0, Number(composite.toFixed(3))));
+
+        return {
+            confidence: finalConfidence,
+            factors: {
+                rsiFactor: Number(rsiFactor.toFixed(3)),
+                bbFactor: Number(bbFactor.toFixed(3)),
+                atrFactor: Number(atrFactor.toFixed(3)),
+                volFactor: Number(volFactor.toFixed(3)),
+                atrRatio: Number(atrRatio.toFixed(3)),
+                volumeExhaustionConfirmed
+            }
+        };
+    }
+
+    /**
+     * Dispatches signal across LAN to Machine A (SOMA Core) via WebSocket or HTTP fallback,
+     * and logs to local ledger.
      */
     async dispatchSignal(signalPayload) {
         let dispatchSuccess = false;
         let responseStatus = null;
         let responseBody = null;
-
-        const endpoint = `${this.somaCoreUrl}/api/finance/execute`;
+        let dispatchChannel = 'none';
+        let targetEndpoint = null;
 
         if (this.dryRun) {
-            console.log(`[Sentinel] 🔬 Dry-run probe: skipping LAN dispatch to Machine A (${endpoint}) for ${signalPayload.side.toUpperCase()} ${signalPayload.symbol}`);
+            console.log(`[Sentinel] 🔬 Dry-run probe: skipping LAN dispatch to Machine A for ${signalPayload.side.toUpperCase()} ${signalPayload.symbol}`);
             this._recordToLedger({
                 ...signalPayload,
                 dispatched: false,
                 dryRun: true,
-                targetEndpoint: endpoint,
+                channel: 'dry_run',
+                targetEndpoint: this.wsUrl,
                 recordedAt: new Date().toISOString()
             });
             return;
         }
 
+        // 1. Primary Channel: SOMA WebSocket Signal Bridge (zero auth required, real-time)
+        if (this.enableWebSocket) {
+            if (!this.wsConnected && !this._wsStopped) {
+                await this.connectWs(1500).catch(() => {});
+            }
+
+            if (this.wsConnected && this.ws) {
+                try {
+                    const wsMessage = {
+                        type: 'market_signal',
+                        topic: 'trading.signal',
+                        source: 'machine_b_sentinel',
+                        data: signalPayload,
+                        payload: signalPayload,
+                        ts: Date.now()
+                    };
+                    this.ws.send(JSON.stringify(wsMessage));
+                    dispatchSuccess = true;
+                    dispatchChannel = 'websocket';
+                    targetEndpoint = this.wsUrl;
+                    this.stats.signalsDispatched++;
+                    this.stats.signalsDispatchedWs = (this.stats.signalsDispatchedWs || 0) + 1;
+                    console.log(`[Sentinel] 🚀 Signal dispatched to Machine A via WebSocket (${this.wsUrl}): ${signalPayload.side.toUpperCase()} ${signalPayload.symbol} (Conviction: ${(signalPayload.confidence * 100).toFixed(1)}%)`);
+
+                    this._recordToLedger({
+                        ...signalPayload,
+                        dispatched: true,
+                        channel: 'websocket',
+                        targetEndpoint: this.wsUrl,
+                        recordedAt: new Date().toISOString()
+                    });
+                    return;
+                } catch (wsErr) {
+                    console.warn(`[Sentinel] ⚠️ WebSocket dispatch error: ${wsErr.message}. Falling back to HTTP.`);
+                }
+            }
+        }
+
+        // 2. Secondary Channel: HTTP REST /api/finance/execute fallback
+        const endpoint = `${this.somaCoreUrl}/api/finance/execute`;
+        targetEndpoint = endpoint;
+
         try {
+            const headers = {
+                'Content-Type': 'application/json',
+                'X-Source-Node': 'machine_b_sentinel'
+            };
+            if (this.apiKey) {
+                headers['Authorization'] = `Bearer ${this.apiKey}`;
+                headers['X-Api-Key'] = this.apiKey;
+                headers['x-api-key'] = this.apiKey;
+            }
+
             const res = await fetch(endpoint, {
                 method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'X-Source-Node': 'machine_b_sentinel'
-                },
+                headers,
                 body: JSON.stringify(signalPayload),
                 signal: AbortSignal.timeout(5000)
             });
@@ -263,22 +518,34 @@ export class ClusterTradingSentinel extends EventEmitter {
 
             if (res.ok) {
                 dispatchSuccess = true;
+                dispatchChannel = 'http';
                 this.stats.signalsDispatched++;
-                console.log(`[Sentinel] ✅ Signal successfully dispatched to Machine A (${endpoint}): ${signalPayload.side.toUpperCase()} ${signalPayload.symbol}`);
+                this.stats.signalsDispatchedHttp = (this.stats.signalsDispatchedHttp || 0) + 1;
+                console.log(`[Sentinel] ✅ Signal successfully dispatched to Machine A via HTTP (${endpoint}): ${signalPayload.side.toUpperCase()} ${signalPayload.symbol}`);
             } else {
                 this.stats.dispatchFailures++;
-                console.warn(`[Sentinel] ⚠️ Machine A returned HTTP ${res.status}: ${responseBody.slice(0, 100)}`);
+                dispatchChannel = 'ledger_fallback';
+                if (res.status === 401 || res.status === 403) {
+                    if (!this._authWarningLogged) {
+                        this._authWarningLogged = true;
+                        console.warn(`[Sentinel] ⚠️ Machine A SOMA requires paired SOMA_API_KEY (HTTP ${res.status}). Recording paper signals locally in ledger.`);
+                    }
+                } else {
+                    console.warn(`[Sentinel] ⚠️ Machine A returned HTTP ${res.status}: ${responseBody.slice(0, 100)}`);
+                }
             }
         } catch (err) {
             this.stats.dispatchFailures++;
-            console.warn(`[Sentinel] ⚠️ LAN dispatch to Machine A failed (${err.message}). Logging paper signal locally.`);
+            dispatchChannel = 'ledger_fallback';
+            console.warn(`[Sentinel] ⚠️ LAN HTTP dispatch to Machine A failed (${err.message}). Logging paper signal locally.`);
         }
 
         // Persist to local ledger regardless of network state
         this._recordToLedger({
             ...signalPayload,
             dispatched: dispatchSuccess,
-            targetEndpoint: endpoint,
+            channel: dispatchChannel,
+            targetEndpoint,
             responseStatus,
             responsePreview: responseBody ? responseBody.slice(0, 150) : null,
             recordedAt: new Date().toISOString()
@@ -300,6 +567,26 @@ export class ClusterTradingSentinel extends EventEmitter {
             fs.writeFileSync(this.ledgerPath, JSON.stringify(ledger, null, 2), 'utf-8');
         } catch (err) {
             console.error('[Sentinel] Failed to write to local ledger:', err.message);
+        }
+    }
+
+    _recordAckToLedger(ack) {
+        try {
+            if (!fs.existsSync(this.ledgerPath)) return;
+            const content = fs.readFileSync(this.ledgerPath, 'utf-8');
+            const ledger = JSON.parse(content || '[]');
+            if (ledger.length === 0) return;
+            const latest = ledger[ledger.length - 1];
+            latest.ack = ack;
+            latest.orderId = ack.orderId;
+            latest.fillPrice = ack.fillPrice;
+            latest.fee = ack.fee;
+            latest.decision = ack.decision;
+            latest.status = ack.ok ? 'EXECUTED_BY_SOMA' : 'REJECTED_BY_SOMA';
+            latest.acknowledgedAt = new Date().toISOString();
+            fs.writeFileSync(this.ledgerPath, JSON.stringify(ledger, null, 2), 'utf-8');
+        } catch (err) {
+            console.error('[Sentinel] Failed to update ledger with ACK:', err.message);
         }
     }
 
@@ -344,6 +631,9 @@ export class ClusterTradingSentinel extends EventEmitter {
             isPaperTrading: this.isPaperTrading,
             dryRun: this.dryRun,
             somaCoreUrl: this.somaCoreUrl,
+            wsUrl: this.wsUrl,
+            wsConnected: this.wsConnected,
+            enableWebSocket: this.enableWebSocket,
             pollIntervalMs: this.pollIntervalMs,
             stats: this.stats,
             indicators: Object.fromEntries(this.indicatorState),

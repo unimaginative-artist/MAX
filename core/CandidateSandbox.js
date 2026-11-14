@@ -52,12 +52,15 @@ export class CandidateSandbox {
      * @param {boolean} [opts.mirrorWorkingTree] copy dirty + untracked files (default true)
      * @param {Function} [opts.run]     injectable execFile for tests
      */
-    constructor({ repoRoot = process.cwd(), root = process.env.MAX_SANDBOX_ROOT || DEFAULT_ROOT, mirrorWorkingTree = true, run = null } = {}) {
+    constructor({ repoRoot = process.cwd(), root = process.env.MAX_SANDBOX_ROOT || DEFAULT_ROOT, mirrorWorkingTree = true, run = null, autoPrune = true } = {}) {
         this.repoRoot = path.resolve(repoRoot);
         this.root = path.resolve(root);
         this.mirrorWorkingTree = mirrorWorkingTree;
         this._run = run || ((cmd, args, opts) => execFileAsync(cmd, args, { windowsHide: true, maxBuffer: 64 * 1024 * 1024, ...opts }));
         this._active = new Map(); // id -> sandbox
+        if (autoPrune) {
+            this.pruneStaleSandboxes().catch(() => {});
+        }
     }
 
     async _git(args, cwd = this.repoRoot) {
@@ -173,6 +176,38 @@ export class CandidateSandbox {
 
     async destroyAll() {
         for (const sb of [...this._active.values()]) await this.destroy(sb).catch(() => {});
+    }
+
+    /**
+     * Prune orphaned or stale sandboxes older than maxAgeMs (default: 1 hour).
+     * Unlinks node_modules junctions first to prevent accidental deletion of real node_modules.
+     */
+    async pruneStaleSandboxes(maxAgeMs = 60 * 60 * 1000) {
+        if (!existsSync(this.root)) return { pruned: 0 };
+        let pruned = 0;
+        const now = Date.now();
+        try {
+            const entries = await fs.readdir(this.root, { withFileTypes: true }).catch(() => []);
+            for (const entry of entries) {
+                if (!entry.isDirectory()) continue;
+                const dir = path.join(this.root, entry.name);
+                try {
+                    const st = await fs.stat(dir).catch(() => null);
+                    if (st && (now - st.mtimeMs > maxAgeMs)) {
+                        const linkPath = path.join(dir, 'node_modules');
+                        try {
+                            const linkStat = lstatSync(linkPath);
+                            if (linkStat.isSymbolicLink()) await fs.unlink(linkPath);
+                        } catch {}
+                        await this._git(['worktree', 'remove', '--force', dir]).catch(() => {});
+                        if (!existsSync(linkPath)) await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+                        pruned++;
+                    }
+                } catch {}
+            }
+            await this._git(['worktree', 'prune']).catch(() => {});
+        } catch {}
+        return { pruned };
     }
 
     list() {

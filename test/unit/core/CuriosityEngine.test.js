@@ -63,6 +63,7 @@ describe('CuriosityEngine', () => {
             max: mockMax,
             curiosityLogPath: testLogPath,
             outreachCooldownMs: 1000,
+            discordOutreach: true,
             quietHoursStart: 24, // disable quiet hours in test
             quietHoursEnd: 0
         });
@@ -165,6 +166,14 @@ describe('CuriosityEngine', () => {
         expect(parsed.synthesis).toBe(synthesis);
     });
 
+    test('evaluateOutreach() stays silent unless enabled', async () => {
+        engine.config.discordOutreach = false;
+        const vector = { topic: 'Node.js performance', targetType: 'web' };
+        const synthesis = 'Discovered a critical issue with workspace indexing during the startup sequence.';
+        expect(await engine.evaluateOutreach(mockMax, vector, synthesis)).toBe(false);
+        expect(mockMax.notifier.notify).not.toHaveBeenCalled();
+    });
+
     test('evaluateOutreach() sends genuine check-in when tension is elevated', async () => {
         const vector = { topic: 'Neural Architecture Search', targetType: 'web' };
         const synthesis = 'Discovered critical optimization for autonomous memory retrieval.';
@@ -184,6 +193,17 @@ describe('CuriosityEngine', () => {
 
         const delivered = await engine.evaluateOutreach(mockMax, vector, synthesis);
         expect(delivered).toBe(false);
+        expect(mockMax.notifier.notify).not.toHaveBeenCalled();
+    });
+
+    test.each([
+        'The event loop has several bottlenecks. Let’s map out some potential bottlenecks in our current Node.js setup.',
+        'The event loop has several bottlenecks.\n\n1.'
+    ])('evaluateOutreach() rejects unfinished technical drafts', async text => {
+        mockMax.brain.think.mockResolvedValueOnce({ text });
+        const vector = { topic: 'Node.js performance', targetType: 'web' };
+        const synthesis = 'Discovered a critical issue with workspace indexing during the startup sequence.';
+        expect(await engine.evaluateOutreach(mockMax, vector, synthesis)).toBe(false);
         expect(mockMax.notifier.notify).not.toHaveBeenCalled();
     });
 

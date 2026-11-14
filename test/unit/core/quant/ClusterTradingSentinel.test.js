@@ -78,8 +78,47 @@ describe('ClusterTradingSentinel Distributed Quantitative Worker', () => {
         expect(typeof indicator.price).toBe('number');
     });
 
+    it('dispatches signal via WebSocket when available', async () => {
+        let sentMessage = null;
+        sentinel.enableWebSocket = true;
+        sentinel.wsConnected = true;
+        sentinel.ws = {
+            send: (msg) => { sentMessage = JSON.parse(msg); }
+        };
+
+        const mockSignal = {
+            symbol: 'SOL-USD',
+            side: 'buy',
+            quantity: 1.0,
+            type: 'market',
+            confidence: 0.81,
+            metadata: {
+                source: 'machine_b_sentinel',
+                strategy: 'rsi_divergence',
+                signalType: 'bullish_divergence',
+                price: 101.23,
+                stopLoss: 97.18,
+                takeProfit: 103.13
+            }
+        };
+
+        await sentinel.dispatchSignal(mockSignal);
+
+        expect(sentinel.stats.signalsDispatched).toBe(1);
+        expect(sentinel.stats.signalsDispatchedWs).toBe(1);
+        expect(sentMessage).not.toBeNull();
+        expect(sentMessage.type).toBe('market_signal');
+        expect(sentMessage.topic).toBe('trading.signal');
+        expect(sentMessage.payload.symbol).toBe('SOL-USD');
+
+        const ledgerContent = JSON.parse(fs.readFileSync(testLedgerPath, 'utf-8'));
+        expect(ledgerContent.length).toBe(1);
+        expect(ledgerContent[0].channel).toBe('websocket');
+        expect(ledgerContent[0].dispatched).toBe(true);
+    });
+
     it('records dispatched signals into local JSON ledger even when LAN connection fails', async () => {
-        // Mock network fetch to fail (simulating Machine A SOMA offline)
+        sentinel.enableWebSocket = false; // Isolate HTTP fallback path
         const originalFetch = global.fetch;
         global.fetch = async () => {
             throw new Error('Connection refused (Machine A sleeping)');
@@ -111,9 +150,59 @@ describe('ClusterTradingSentinel Distributed Quantitative Worker', () => {
             expect(ledgerContent.length).toBe(1);
             expect(ledgerContent[0].symbol).toBe('ETH-USD');
             expect(ledgerContent[0].dispatched).toBe(false);
+            expect(ledgerContent[0].channel).toBe('ledger_fallback');
             expect(ledgerContent[0].metadata.strategy).toBe('rsi_divergence');
         } finally {
             global.fetch = originalFetch;
         }
+    });
+
+    it('computes multi-factor confluence score combining RSI, BB, ATR, and Volume', () => {
+        const mockPrimaryDiv = {
+            type: 'bullish_divergence',
+            conviction: 0.9,
+            swing1: { index: 10, price: 2000 },
+            swing2: { index: 25, price: 1900 }
+        };
+
+        const mockCandles = new Array(30).fill(null).map((_, i) => ({
+            volume: i === 10 ? 1000 : (i === 25 ? 500 : 800) // Lower volume on swing2 confirms exhaustion!
+        }));
+
+        const result = sentinel.computeConfluenceScore({
+            primaryDiv: mockPrimaryDiv,
+            currentPercentB: -0.05, // Pierced lower band
+            currentAtr: 50,
+            atr: new Array(25).fill(40),
+            candles: mockCandles
+        });
+
+        expect(result.confidence).toBeGreaterThan(0.70);
+        expect(result.factors.bbFactor).toBe(1.0); // Pierced lower band
+        expect(result.factors.volumeExhaustionConfirmed).toBe(true);
+        expect(result.factors.atrRatio).toBeGreaterThan(1.0);
+    });
+
+    it('filters out signals below minConfidenceThreshold', async () => {
+        sentinel.minConfidenceThreshold = 0.95; // Unattainably high threshold
+
+        const mockCandles = [];
+        for (let i = 0; i < 40; i++) {
+            mockCandles.push({
+                timestamp: 1700000000000 + i * 3600000,
+                open: 2000,
+                high: 2050,
+                low: 1950,
+                close: 2000,
+                volume: 500
+            });
+        }
+        sentinel.fetchRecentCandles = async () => mockCandles;
+
+        let signalEmitted = false;
+        sentinel.on('signal', () => { signalEmitted = true; });
+
+        await sentinel.pollCycle();
+        expect(signalEmitted).toBe(false);
     });
 });

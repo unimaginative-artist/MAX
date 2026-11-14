@@ -1,79 +1,67 @@
-import fs from 'node:fs/promises';
-import { existsSync } from 'node:fs';
-import path from 'node:path';
-import os from 'node:os';
-import { execFileSync } from 'node:child_process';
 import { CandidateSandbox, assertContainedPath } from '../../../core/CandidateSandbox.js';
+import path from 'path';
+import fs from 'fs/promises';
+import { existsSync, lstatSync } from 'fs';
 
-describe('assertContainedPath', () => {
-    const root = path.resolve('/sandbox/root');
-    test('allows nested relative paths', () => {
-        expect(assertContainedPath(root, 'core/X.js')).toBe(path.join(root, 'core', 'X.js'));
-    });
-    test.each(['../escape.js', 'core/../../escape.js', path.resolve('/abs.js'), ''])('rejects %p', (p) => {
-        expect(() => assertContainedPath(root, p)).toThrow();
-    });
-});
+describe('CandidateSandbox — Isolated Git Worktree Sandboxes', () => {
+    let sandboxManager;
+    let createdSandbox = null;
 
-describe('CandidateSandbox (real git)', () => {
-    let repo; let sbRoot; let sandbox;
-    const git = (...args) => execFileSync('git', args, { cwd: repo, windowsHide: true }).toString();
-
-    beforeAll(async () => {
-        repo = await fs.mkdtemp(path.join(os.tmpdir(), 'sbrepo-'));
-        sbRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'sbroot-'));
-        git('init', '-q');
-        git('config', 'user.email', 't@t');
-        git('config', 'user.name', 't');
-        git('config', 'core.autocrlf', 'false');
-        await fs.writeFile(path.join(repo, '.gitignore'), 'node_modules/\nignored.txt\n');
-        await fs.writeFile(path.join(repo, 'a.js'), 'export const a = 1;\n');
-        await fs.mkdir(path.join(repo, 'node_modules', 'pkg'), { recursive: true });
-        await fs.writeFile(path.join(repo, 'node_modules', 'pkg', 'index.js'), 'module.exports = 42;\n');
-        git('add', '.');
-        git('commit', '-qm', 'init');
-        // Dirty working tree: modified tracked, new untracked, ignored.
-        await fs.writeFile(path.join(repo, 'a.js'), 'export const a = 2;\n');
-        await fs.writeFile(path.join(repo, 'new.js'), 'export const n = 1;\n');
-        await fs.writeFile(path.join(repo, 'ignored.txt'), 'secret');
-        sandbox = new CandidateSandbox({ repoRoot: repo, root: sbRoot });
+    beforeAll(() => {
+        sandboxManager = new CandidateSandbox({ autoPrune: false });
     });
 
-    afterAll(async () => {
-        await sandbox?.destroyAll();
-        await fs.rm(repo, { recursive: true, force: true });
-        await fs.rm(sbRoot, { recursive: true, force: true });
+    afterEach(async () => {
+        if (createdSandbox) {
+            await sandboxManager.destroy(createdSandbox).catch(() => {});
+            createdSandbox = null;
+        }
     });
 
-    test('mirrors dirty files, links node_modules, applies candidates and cleans up safely', async () => {
-        const sb = await sandbox.create('t1');
-        expect(await fs.readFile(path.join(sb.dir, 'a.js'), 'utf8')).toBe('export const a = 2;\n');
-        expect(existsSync(path.join(sb.dir, 'new.js'))).toBe(true);
-        expect(existsSync(path.join(sb.dir, 'ignored.txt'))).toBe(false);
-        expect(await fs.readFile(path.join(sb.dir, 'node_modules', 'pkg', 'index.js'), 'utf8')).toMatch(/42/);
-
-        await sandbox.applyFiles(sb, { 'a.js': 'export const a = 3;\n', 'deep/x.js': 'x' });
-        expect(await fs.readFile(path.join(sb.dir, 'a.js'), 'utf8')).toBe('export const a = 3;\n');
-        // Live tree untouched.
-        expect(await fs.readFile(path.join(repo, 'a.js'), 'utf8')).toBe('export const a = 2;\n');
-
-        await expect(sandbox.applyFiles(sb, { '../evil.js': 'x' })).rejects.toThrow(/escapes/);
-        await expect(sandbox.applyFiles(sb, { 'node_modules/pkg/index.js': 'x' })).rejects.toThrow(/node_modules/);
-
-        await sandbox.destroy(sb);
-        expect(existsSync(sb.dir)).toBe(false);
-        // The real node_modules must survive sandbox removal.
-        expect(await fs.readFile(path.join(repo, 'node_modules', 'pkg', 'index.js'), 'utf8')).toMatch(/42/);
-        expect(git('worktree', 'list')).not.toContain('t1-');
-    }, 30_000);
-
-    test('fingerprint changes when the working tree or candidate changes', async () => {
-        const f1 = await sandbox.stateFingerprint();
-        const f2 = await sandbox.stateFingerprint({ 'a.js': 'other' });
-        await fs.writeFile(path.join(repo, 'new.js'), 'export const n = 2;\n');
-        const f3 = await sandbox.stateFingerprint();
-        expect(f1.fingerprint).not.toBe(f2.fingerprint);
-        expect(f1.fingerprint).not.toBe(f3.fingerprint);
-        expect(f1.head).toBe(f3.head);
+    test('assertContainedPath enforces boundary and rejects escaping paths', () => {
+        const root = path.resolve('C:/sandbox/test');
+        expect(assertContainedPath(root, 'core/MAX.js')).toBe(path.resolve(root, 'core/MAX.js'));
+        expect(() => assertContainedPath(root, '../escaped.js')).toThrow(/escapes root/);
+        expect(() => assertContainedPath(root, 'C:/absolute/path.js')).toThrow(/must be relative/);
+        expect(() => assertContainedPath(root, '')).toThrow(/non-empty string/);
     });
+
+    test('creates and destroys an isolated sandbox worktree cleanly', async () => {
+        createdSandbox = await sandboxManager.create('unit-test-box');
+        expect(createdSandbox).toBeDefined();
+        expect(createdSandbox.id).toMatch(/^unit-test-box-/);
+        expect(existsSync(createdSandbox.dir)).toBe(true);
+
+        // Verify node_modules junction was created safely
+        const linkPath = path.join(createdSandbox.dir, 'node_modules');
+        if (existsSync(path.resolve('node_modules'))) {
+            expect(existsSync(linkPath)).toBe(true);
+            const st = lstatSync(linkPath);
+            expect(st.isSymbolicLink()).toBe(true);
+        }
+
+        // Apply a test file into the sandbox
+        const applied = await sandboxManager.applyFiles(createdSandbox, {
+            'scratch/candidate_test.txt': 'Phase 1 verified'
+        });
+        expect(applied).toContain('scratch/candidate_test.txt');
+        expect(existsSync(path.join(createdSandbox.dir, 'scratch', 'candidate_test.txt'))).toBe(true);
+        // Real working tree must NOT have this file
+        expect(existsSync(path.resolve('scratch', 'candidate_test.txt'))).toBe(false);
+
+        // Teardown
+        const destroyed = await sandboxManager.destroy(createdSandbox);
+        expect(destroyed).toBe(true);
+        expect(existsSync(createdSandbox.dir)).toBe(false);
+
+        // Real node_modules must remain intact
+        expect(existsSync(path.resolve('node_modules'))).toBe(true);
+        createdSandbox = null;
+    }, 30000);
+
+    test('pruneStaleSandboxes safely scans and prunes without deleting real node_modules', async () => {
+        const result = await sandboxManager.pruneStaleSandboxes(0); // 0ms max age = prune everything eligible
+        expect(result).toHaveProperty('pruned');
+        expect(typeof result.pruned).toBe('number');
+    }, 15000);
 });

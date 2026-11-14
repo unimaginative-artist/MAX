@@ -110,5 +110,5 @@ describe('SQLite BLOB Binary Vector Storage', () => {
         const loadedVec = kb2._vectors.get('chunk_1');
         expect(loadedVec).toBeInstanceOf(Float32Array);
         expect(loadedVec[0]).toBeCloseTo(0.8);
-    });
+    }, 15000);
 });

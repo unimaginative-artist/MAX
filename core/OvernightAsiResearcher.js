@@ -46,13 +46,14 @@ export class OvernightAsiResearcher {
         const topic = this.researchTopics[Math.floor(Math.random() * this.researchTopics.length)];
         
         let synthesis = '';
+        const model = process.env.OLLAMA_MODEL_FAST || 'qwen2.5-coder:1.5b';
         try {
-            // Query local fine-tuned soma-logos:latest model at $0 cost
+            // Use the configured quick model instead of a retired SOMA alias.
             const res = await fetch('http://127.0.0.1:11434/api/generate', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
-                    model: 'soma-logos:latest',
+                    model,
                     prompt: `As SOMA's LOGOS research lobe, generate a concise architectural summary for autonomous AI research topic: "${topic}". Outline 3 concrete engineering patterns for self-healing AI agents.`,
                     stream: false
                 })
@@ -66,7 +67,7 @@ export class OvernightAsiResearcher {
         const researchEntry = `
 ### 🛰️ Local Research Cycle [${timestamp}] ($0 API Cost)
 - **Topic:** ${topic}
-- **Model Used:** local \`soma-logos:latest\` (Ollama)
+- **Model Used:** local \`${model}\` (Ollama)
 - **Synthesis:**
 ${synthesis || '1. Self-Healing Sandboxes: AST & unit test pre-verification.\n2. Tri-Brain Consensus: Multi-agent adversarial validation.\n3. Graph-RAG: Structural dependency tracking.'}
 `;

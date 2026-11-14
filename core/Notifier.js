@@ -64,7 +64,7 @@ export class Notifier {
             this.stats.dropped++;
             return false;
         }
-        return this._send(message);
+        return this._send(message, options.force, options);
     }
 
     async onInsight(insight) {
@@ -113,8 +113,8 @@ export class Notifier {
 
     // ── Internal ──────────────────────────────────────────────────────────
 
-    async _send(content, force = false) {
-        if (!this._discord || !this._channelId) return false;
+    async _send(content, force = false, options = {}) {
+        if (!this._discord) return false;
 
         const now = Date.now();
         if (!force && now - this._lastSent < this.cooldownMs) {
@@ -123,10 +123,29 @@ export class Notifier {
         }
 
         try {
-            const result = await this._discord.actions.send({
-                channelId: this._channelId,
-                message:   content
-            });
+            let result = null;
+            if (options.dm || options.directMessage) {
+                if (typeof this._discord.actions?.sendDM === 'function') {
+                    result = await this._discord.actions.sendDM({
+                        userId: options.userId,
+                        message: content
+                    });
+                } else if (typeof this._discord.sendDM === 'function') {
+                    result = await this._discord.sendDM({
+                        userId: options.userId,
+                        message: content
+                    });
+                }
+            }
+
+            if (!result || !result.success) {
+                if (!this._channelId) return false;
+                result = await this._discord.actions.send({
+                    channelId: this._channelId,
+                    message:   content
+                });
+            }
+
             if (result.success) {
                 this._lastSent = Date.now();
                 this.stats.sent++;

@@ -7,14 +7,17 @@ import path  from 'path';
 import { execFileSync } from 'child_process';
 
 export function assertSafeWorkspacePath(targetPath) {
-    if (!targetPath || typeof targetPath !== 'string') {
+    const raw = (targetPath && typeof targetPath === 'object')
+        ? (targetPath.filePath || targetPath.path || targetPath.file || targetPath.filename || targetPath.targetPath || '')
+        : targetPath;
+    if (!raw || typeof raw !== 'string') {
         throw new Error('Invalid path: path must be a non-empty string');
     }
     const root = path.resolve(process.cwd());
-    const resolved = path.resolve(root, targetPath);
+    const resolved = path.resolve(root, raw);
     const rel = path.relative(root, resolved);
     if (rel.startsWith('..') || path.isAbsolute(rel)) {
-        throw new Error(`Path traversal denied: ${targetPath} is outside workspace root`);
+        throw new Error(`Path traversal denied: ${raw} is outside workspace root`);
     }
     return resolved;
 }
@@ -24,9 +27,11 @@ export const FileTools = {
     description: 'Read, write, list, and search files on disk',
 
     actions: {
-        async read({ filePath, maxLines = 500, maxBytes = 10 * 1024 * 1024, startLine = null, endLine = null }) {
+        async read(params = {}) {
+            const { maxLines = 500, maxBytes = 10 * 1024 * 1024, startLine = null, endLine = null } = params;
+            let filePath = params.filePath || params.path || params.file || params.filename || params.targetPath;
             try {
-                assertSafeWorkspacePath(filePath);
+                filePath = assertSafeWorkspacePath(filePath);
             } catch (err) {
                 return { success: false, error: err.message };
             }
@@ -79,7 +84,9 @@ export const FileTools = {
             };
         },
 
-        async write({ filePath, content, append = false, aegisOverride = false }) {
+        async write(params = {}) {
+            const { content, append = false, aegisOverride = false } = params;
+            let filePath = params.filePath || params.path || params.file || params.filename || params.targetPath;
             try {
                 filePath = assertSafeWorkspacePath(filePath);
             } catch (err) {
@@ -119,7 +126,9 @@ export const FileTools = {
             return { success: true, path: filePath, bytes: Buffer.byteLength(content) };
         },
 
-        async replace({ filePath, oldText, newText, all = false }) {
+        async replace(params = {}) {
+            const { oldText, newText, all = false } = params;
+            let filePath = params.filePath || params.path || params.file || params.filename || params.targetPath;
             try {
                 filePath = assertSafeWorkspacePath(filePath);
             } catch (err) {
@@ -211,7 +220,9 @@ export const FileTools = {
             return { success: false, error: 'No blocks matched. Check your search context.' };
         },
 
-        async list({ dir = '.', pattern = null, recursive = false }) {
+        async list(params = {}) {
+            const { pattern = null, recursive = false } = params;
+            let dir = params.dir || params.path || params.folder || params.directory || '.';
             try {
                 dir = assertSafeWorkspacePath(dir);
             } catch (err) {
@@ -238,7 +249,9 @@ export const FileTools = {
             return { success: true, dir, files: files.slice(0, 200), total: files.length };
         },
 
-        async search({ dir = '.', query, filePattern = null }) {
+        async search(params = {}) {
+            const { query, filePattern = null } = params;
+            let dir = params.dir || params.path || params.folder || params.directory || '.';
             try {
                 dir = assertSafeWorkspacePath(dir);
             } catch (err) {
@@ -340,7 +353,9 @@ export const FileTools = {
         //     {"anchor":"import { DiscoverySwarm }","position":"after",
         //      "content":"import { ProactiveCouncil } from './ProactiveCouncil.js';"}
         //   ]}
-        async patch({ filePath, hunks = [], createIfMissing = false }) {
+        async patch(params = {}) {
+            const { hunks = [], createIfMissing = false } = params;
+            let filePath = params.filePath || params.path || params.file || params.filename || params.targetPath;
             try {
                 filePath = assertSafeWorkspacePath(filePath);
             } catch (err) {
@@ -426,7 +441,8 @@ export const FileTools = {
             };
         },
 
-        async delete({ filePath }) {
+        async delete(params = {}) {
+            let filePath = params.filePath || params.path || params.file || params.filename || params.targetPath;
             try {
                 filePath = assertSafeWorkspacePath(filePath);
             } catch (err) {

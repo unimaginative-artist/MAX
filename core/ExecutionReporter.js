@@ -29,6 +29,7 @@ export class ExecutionReporter {
             }
         });
         this._outboxTimer = null;
+        this._curationTimer = null;
         this._isProcessingOutbox = false;
     }
 
@@ -130,7 +131,7 @@ export class ExecutionReporter {
 
         if (hasDiscord) {
             try {
-                await this._dispatchDiscord(job, formattedMessage);
+                await this._dispatchDiscord(job, formattedMessage, isSuccess);
                 deliveryResult.discord = 'sent';
             } catch (err) {
                 console.warn(`[ExecutionReporter] Discord direct dispatch failed for ${jobId}: ${err.message}. Enqueuing to outbox.`);
@@ -146,10 +147,14 @@ export class ExecutionReporter {
             deliveryResult.discord = 'skipped';
         }
 
-        // ── Notifier Delivery ──
-        if (this.max?.notifier?.notify) {
+        // ── Notifier Delivery (Fallback only if discord tool wasn't active to prevent double-dispatch) ──
+        if (deliveryResult.discord !== 'sent' && this.max?.notifier?.notify) {
             try {
-                await this.max.notifier.notify(formattedMessage, { force: true });
+                await this.max.notifier.notify(formattedMessage, {
+                    force: true,
+                    dm: !isSuccess || job.visibility === 'internal',
+                    userId: '274247282096865282'
+                });
                 deliveryResult.notifier = 'sent';
             } catch (err) {
                 console.warn(`[ExecutionReporter] Notifier direct dispatch failed for ${jobId}: ${err.message}. Enqueuing to outbox.`);
@@ -175,7 +180,29 @@ export class ExecutionReporter {
             }
         });
 
+        // ── 4. Continuous Ground-Truth Trajectory Ingestion ───────────────
+        if (isSuccess && job.verification?.passed === true) {
+            this._scheduleTrajectoryCuration();
+        }
+
         return deliveryResult;
+    }
+
+    _scheduleTrajectoryCuration(debounceMs = 5000) {
+        if (this._curationTimer) clearTimeout(this._curationTimer);
+        this._curationTimer = setTimeout(async () => {
+            try {
+                const curator = this.max?.datasetCurator;
+                if (curator?.curateFromExecutionJobs) {
+                    await curator.curateFromExecutionJobs();
+                } else {
+                    const { compileAndSaveTrajectories } = await import('../tools/compile_trajectory_dataset.mjs');
+                    compileAndSaveTrajectories();
+                }
+            } catch (err) {
+                console.warn('[ExecutionReporter] Trajectory curation failed:', err.message);
+            }
+        }, debounceMs);
     }
 
     _formatReportMessage(job, isSuccess, summaryText) {
@@ -185,7 +212,7 @@ export class ExecutionReporter {
         return `${icon} **[MAX] ${label}**: **${title}**\n> ${summaryText.slice(0, 600)}`;
     }
 
-    async _dispatchDiscord(job, message) {
+    async _dispatchDiscord(job, message, isSuccess = true) {
         if (!this.max?.tools?.execute) {
             throw new Error('Tool execution unavailable for Discord dispatch');
         }
@@ -208,11 +235,26 @@ export class ExecutionReporter {
             });
         }
 
-        return await this.max.tools.execute('discord', 'send', {
-            message,
-            __approvedExternal: true,
-            __source: 'discord'
-        });
+        // Background errors, timeouts, or internal executions route strictly to Barry's private DM
+        if (!isSuccess || job.visibility === 'internal') {
+            return await this.max.tools.execute('discord', 'sendDM', {
+                userId: '274247282096865282',
+                message,
+                __approvedExternal: true,
+                __source: 'discord'
+            });
+        }
+
+        // Only high-signal verified completions broadcast to public channel
+        if (job.verification?.passed === true || job.mode === 'self_mod' || job.showcase) {
+            return await this.max.tools.execute('discord', 'send', {
+                message,
+                __approvedExternal: true,
+                __source: 'discord'
+            });
+        }
+
+        return { success: true, skipped: true, reason: 'unsolicited_routine_completion' };
     }
 
     /**
