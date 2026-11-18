@@ -158,14 +158,50 @@ export function compileAndSaveTrajectories(dbPath = DB_PATH, datasetDir = DATASE
     fs.mkdirSync(datasetDir, { recursive: true });
     const { alpaca, sharegpt, dpo } = extractTrajectoriesFromDb(dbPath);
 
-    fs.writeFileSync(OUT_ALPACA, JSON.stringify(alpaca, null, 2), 'utf8');
-    fs.writeFileSync(OUT_SHAREGPT, JSON.stringify(sharegpt, null, 2), 'utf8');
-    fs.writeFileSync(OUT_DPO, JSON.stringify(dpo, null, 2), 'utf8');
+    // Merge closed-loop RSI DPO pairs from SelfImprovementEngine if present
+    const rsiDpoPath = path.join(datasetDir, 'rsi_dpo_pairs.json');
+    if (fs.existsSync(rsiDpoPath)) {
+        try {
+            const rsiPairs = JSON.parse(fs.readFileSync(rsiDpoPath, 'utf8'));
+            if (Array.isArray(rsiPairs)) {
+                for (const rec of rsiPairs) {
+                    if (!rec || typeof rec !== 'object') continue;
+                    const prompt = rec.prompt || rec.instruction || '';
+                    if (prompt && rec.chosen && rec.rejected) {
+                        dpo.push({
+                            prompt,
+                            chosen: rec.chosen,
+                            rejected: rec.rejected,
+                            metadata: { source: 'rsi_self_improvement', file: rec.file || null }
+                        });
+                    }
+                    if (rec.outcome === 'approved' && prompt && rec.chosen) {
+                        alpaca.push({
+                            instruction: prompt,
+                            input: rec.file ? `Target file: ${rec.file}` : '',
+                            output: rec.chosen,
+                            metadata: { source: 'rsi_self_improvement', file: rec.file || null }
+                        });
+                    }
+                }
+            }
+        } catch (err) {
+            console.warn('[TrajectoryCurator] Could not merge rsi_dpo_pairs.json:', err.message);
+        }
+    }
+
+    const outAlpaca = path.join(datasetDir, 'trajectories_alpaca.json');
+    const outSharegpt = path.join(datasetDir, 'trajectories_sharegpt.json');
+    const outDpo = path.join(datasetDir, 'trajectories_dpo.json');
+
+    fs.writeFileSync(outAlpaca, JSON.stringify(alpaca, null, 2), 'utf8');
+    fs.writeFileSync(outSharegpt, JSON.stringify(sharegpt, null, 2), 'utf8');
+    fs.writeFileSync(outDpo, JSON.stringify(dpo, null, 2), 'utf8');
 
     console.log(`[TrajectoryCurator] ✅ Extracted:`);
-    console.log(`  - ${alpaca.length} verified SFT Alpaca samples → ${OUT_ALPACA}`);
-    console.log(`  - ${sharegpt.length} verified SFT ShareGPT samples → ${OUT_SHAREGPT}`);
-    console.log(`  - ${dpo.length} DPO preference pairs → ${OUT_DPO}`);
+    console.log(`  - ${alpaca.length} verified SFT Alpaca samples → ${outAlpaca}`);
+    console.log(`  - ${sharegpt.length} verified SFT ShareGPT samples → ${outSharegpt}`);
+    console.log(`  - ${dpo.length} DPO preference pairs → ${outDpo}`);
 
     return { alpacaCount: alpaca.length, sharegptCount: sharegpt.length, dpoCount: dpo.length };
 }

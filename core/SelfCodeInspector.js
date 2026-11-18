@@ -18,21 +18,21 @@ const SCAN_DIRS = ['core', 'tools', 'memory', 'personas', 'onboarding', 'swarm',
 
 // Patterns that indicate incomplete or improvable code
 const MARKERS = [
-    { pattern: /\/\/\s*TODO[:\s]/gi,        label: 'TODO',       priority: 0.65 },
-    { pattern: /\/\/\s*FIXME[:\s]/gi,       label: 'FIXME',      priority: 0.80 },
-    { pattern: /\/\/\s*HACK[:\s]/gi,        label: 'HACK',       priority: 0.70 },
-    { pattern: /\/\/\s*INCOMPLETE/gi,       label: 'INCOMPLETE', priority: 0.75 },
-    { pattern: /throw new Error\('not implemented'\)/gi, label: 'NOT_IMPL', priority: 0.85 },
+    { pattern: /\/\/\s*TODO[:\s]/gi,        label: 'TODO',        priority: 0.65 },
+    { pattern: /\/\/\s*FIXME[:\s]/gi,       label: 'FIXME',       priority: 0.85 },
+    { pattern: /\/\/\s*HACK[:\s]/gi,        label: 'HACK',        priority: 0.75 },
+    { pattern: /\/\/\s*INCOMPLETE/gi,       label: 'INCOMPLETE',  priority: 0.75 },
+    { pattern: /throw new Error\(['"]not implemented['"]\)/gi, label: 'NOT_IMPL', priority: 0.90 },
     { pattern: /case\s+[^:]+:\s*(?!\s*break;|\s*return\s+|\s*throw\s+|\s*\/\*\s*fall\s*through\s*\*\/)/gi, label: 'MISSING_BREAK', priority: 0.60 },
-    { pattern: /console\.log\(/g,           label: 'LOG_NOISE',  priority: 0.30 },
-    { pattern: /return null;\s*\/\/ placeholder/gi,     label: 'PLACEHOLDER', priority: 0.60 }
+    { pattern: /return null;\s*\/\/ placeholder/gi, label: 'PLACEHOLDER', priority: 0.70 }
 ];
 
 export class SelfCodeInspector {
-    constructor(goalEngine) {
-        this.goals    = goalEngine;
-        this._lastRun = 0;
-        this._findings = [];
+    constructor(goalEngine = null, selfImprovement = null) {
+        this.goals           = goalEngine?.addGoal ? goalEngine : (goalEngine?.goals || null);
+        this.selfImprovement = selfImprovement || goalEngine?.selfImprovement || null;
+        this._lastRun        = 0;
+        this._findings       = [];
     }
 
     // ─── Run a full inspection pass ───────────────────────────────────────
@@ -121,6 +121,34 @@ export class SelfCodeInspector {
         }
 
         return queued;
+    }
+
+    async inspectAndPropose({ maxProposals = 1 } = {}) {
+        await this.inspect();
+        if (!this.selfImprovement || this._findings.length === 0) return [];
+
+        const cooldowns = this.selfImprovement._fileCooldowns || new Map();
+        const cooldownMs = Number(process.env.MAX_FILE_RSI_COOLDOWN_MS || 4 * 60 * 60 * 1000);
+        const now = Date.now();
+
+        const candidates = [...this._findings]
+            .sort((a, b) => b.priority - a.priority)
+            .filter(f => {
+                const normFile = f.file.replace(/\\/g, '/');
+                const lastMod = cooldowns.get(normFile) || cooldowns.get(f.file) || 0;
+                return (now - lastMod) >= cooldownMs;
+            });
+
+        const proposed = [];
+        for (const finding of candidates.slice(0, maxProposals)) {
+            const normFile = finding.file.replace(/\\/g, '/');
+            const startLine = Math.max(1, finding.line - 15);
+            const endLine = finding.line + 25;
+            const insight = `Resolve ${finding.label} at ${normFile}:${finding.line} (${finding.text})`;
+            const res = await this.selfImprovement.onCuriosityInsight(normFile, insight, { startLine, endLine });
+            if (res) proposed.push({ finding, proposal: res });
+        }
+        return proposed;
     }
 
     // ─── Summarize findings for display ───────────────────────────────────

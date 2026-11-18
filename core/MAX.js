@@ -878,7 +878,7 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
         this.evolution.swarm = this.swarm; // Link swarm for adversarial reviews
         this.evolution.max   = this;       // Link MAX so UserProxy can read user profile
         this.toolCreator = new ToolCreator(this.brain, this.tools, path.join(__dirname, '..', 'tools', 'generated'));
-        this.selfInspector = new SelfCodeInspector(this.brain, this.memory);
+        this.selfInspector = new SelfCodeInspector(this.goals, this.selfImprovement);
         this.reflection = new ReflectionEngine(this.brain, this.goals, this.outcomes, this.kb, this, this.directiveRegistry);
 
         // Initialize long-horizon planner (loads persisted DAG maps from disk)
@@ -1369,6 +1369,7 @@ Actions:
         this.scheduler.addJob({ id: 'soma_curiosity_sync', label: 'SOMA: sync curiosity goals', every: '30m', type: 'custom', handler: () => { if (this.soma?.available) this.soma.syncCuriosityGoals(this.goals).catch(() => {}); } });
         this.scheduler.addJob({ id: 'health_monitor_check', label: 'HealthMonitor: component self-checks', every: '5m', type: 'custom', handler: () => this.healthMonitor?.runChecks?.() });
         this.scheduler.addJob({ id: 'longitudinal_snapshot', label: 'LongitudinalSelf: state snapshot', every: '24h', type: 'custom', handler: () => this.longitudinal?.takeSnapshot?.() });
+        this.scheduler.addJob({ id: 'rsi_autonomous_scan', label: 'RSI: autonomous code inspection & proposal', every: '6h', type: 'custom', handler: () => this.selfImprovement?.runAutonomousCycle?.() });
 
         if (!isLocalFirst) {
             this.scheduler.addJob({ id: 'reflection', label: 'System self-reflection', every: '30m', handler: () => this.reflection.forceReflect() });
@@ -1467,8 +1468,10 @@ Actions:
         }
 
         if (this.clusterRole === 'worker' && process.env.MAX_AUTONOMOUS_GOALS !== 'true') {
-            console.log(`[MAX] 🧰 Worker-only mode active (${this.nodeId}). Starting heartbeat for curiosity cycles; heavy scheduler and eager goals are disabled.`);
+            console.log(`[MAX] 🧰 Worker-only mode active (${this.nodeId}). Starting heartbeat and lean maintenance scheduler.`);
             this.heartbeat.start();
+            this.scheduler.initialize();
+            this.scheduler.start();
             if (process.env.MAX_DISCORD_ENABLED !== 'false') {
                 autoConnectDiscord(this).catch(() => {});
             }

@@ -350,11 +350,11 @@ export class ClusterTradingSentinel extends EventEmitter {
         const isBullish = primaryDiv.type === 'bullish_divergence';
         const side = isBullish ? 'buy' : 'sell';
 
-        // Calculate risk parameters based on ATR
+        // Calculate risk parameters based on ATR (capped at 2.5% max distance)
         const swingLowPrice = primaryDiv.swing2.price;
         const stopLoss = isBullish
-            ? Math.min(swingLowPrice - (1.5 * currentAtr), latestCandle.close * 0.96)
-            : Math.max(primaryDiv.swing2.price + (1.5 * currentAtr), latestCandle.close * 1.04);
+            ? Math.max(Math.min(swingLowPrice - (1.5 * currentAtr), latestCandle.close * 0.99), latestCandle.close * 0.975)
+            : Math.min(Math.max(primaryDiv.swing2.price + (1.5 * currentAtr), latestCandle.close * 1.01), latestCandle.close * 1.025);
         const takeProfit = isBullish
             ? latestCandle.close + (2.5 * currentAtr)
             : latestCandle.close - (2.5 * currentAtr);

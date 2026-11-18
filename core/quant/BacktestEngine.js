@@ -53,6 +53,19 @@ export class BacktestEngine {
     }
 
     /**
+     * Compares all built-in strategies on the same candle series, ranked by net return.
+     */
+    compareAllStrategies(candles, params = {}) {
+        const strategies = ['static_rsi', 'boozy_bee', 'rsi_divergence'];
+        const results = strategies.map(name => this.run(name, candles, params));
+        results.sort((a, b) => b.netReturnPct - a.netReturnPct);
+        return {
+            bestStrategy: results[0]?.strategy || 'rsi_divergence',
+            ranked: results
+        };
+    }
+
+    /**
      * Strategy 1: Static RSI (Wilder 14)
      * Buy when RSI < 30, Exit when RSI > 70 or stop loss.
      */
@@ -353,6 +366,8 @@ export class BacktestEngine {
         const atrPeriod = params.atrPeriod || 14;
         const atrStopMultiplier = params.atrStopMultiplier || 1.5;
         const atrTargetMultiplier = params.atrTargetMultiplier || 2.5;
+        const allowShorts = params.allowShorts !== false;
+        const minConviction = params.minConviction !== undefined ? params.minConviction : 0.65;
 
         const closes = candles.map(c => c.close);
         const rsiValues = calculateRSI(closes, period);
@@ -364,6 +379,7 @@ export class BacktestEngine {
             minDistance: params.minDistance || 4,
             maxDistance: params.maxDistance || 30,
             oversoldThreshold: params.oversoldThreshold || 42,
+            overboughtThreshold: params.overboughtThreshold || 58,
             minRsiDelta: params.minRsiDelta || 1.5
         });
 
@@ -377,7 +393,7 @@ export class BacktestEngine {
         }
 
         let cash = this.initialCapital;
-        let position = null; // { entryPrice, size, stopPrice, targetPrice, trailingActivated, highestPrice }
+        let position = null;
         const trades = [];
         const equityCurve = [];
 
@@ -393,105 +409,196 @@ export class BacktestEngine {
                 let exitReason = '';
                 let rawExitPrice = candle.close;
 
-                // Track highest price reached while holding
-                if (candle.high > position.highestPrice) {
-                    position.highestPrice = candle.high;
-                }
-
-                // Check trailing stop activation: if price reaches 1.5 * ATR profit, lock in trailing stop at high - 1.2 * ATR
-                const profitDistance = position.highestPrice - position.entryPrice;
-                if (profitDistance >= 1.5 * position.entryATR) {
-                    const trailedStop = position.highestPrice - (1.2 * position.entryATR);
-                    if (trailedStop > position.stopPrice) {
-                        position.stopPrice = trailedStop;
-                        position.trailingActivated = true;
+                if (position.side === 'short') {
+                    if (candle.low < position.lowestPrice) {
+                        position.lowestPrice = candle.low;
                     }
-                }
+                    const profitDistance = position.entryPrice - position.lowestPrice;
+                    if (profitDistance >= 1.5 * position.entryATR) {
+                        const trailedStop = position.lowestPrice + (1.2 * position.entryATR);
+                        if (trailedStop < position.stopPrice) {
+                            position.stopPrice = trailedStop;
+                            position.trailingActivated = true;
+                        }
+                    }
 
-                // 1. Check Stop Loss
-                if (candle.low <= position.stopPrice) {
-                    shouldExit = true;
-                    exitReason = position.trailingActivated ? 'trailing_stop' : 'stop_loss';
-                    rawExitPrice = position.stopPrice;
-                }
-                // 2. Check Target Take Profit
-                else if (candle.high >= position.targetPrice) {
-                    shouldExit = true;
-                    exitReason = 'target_take_profit';
-                    rawExitPrice = position.targetPrice;
-                }
+                    if (candle.high >= position.stopPrice) {
+                        shouldExit = true;
+                        exitReason = position.trailingActivated ? 'trailing_stop' : 'stop_loss';
+                        rawExitPrice = position.stopPrice;
+                    } else if (candle.low <= position.targetPrice) {
+                        shouldExit = true;
+                        exitReason = 'target_take_profit';
+                        rawExitPrice = position.targetPrice;
+                    }
 
-                if (shouldExit) {
-                    const exitPrice = rawExitPrice * (1 - this.slippage);
-                    const grossValue = position.size * exitPrice;
-                    const fee = grossValue * this.feeRate;
-                    const netProceeds = grossValue - fee;
-                    const pnl = netProceeds - position.costBasis;
-                    const pnlPercent = (pnl / position.costBasis) * 100;
+                    if (shouldExit) {
+                        const exitPrice = rawExitPrice * (1 + this.slippage);
+                        const coverValue = position.size * exitPrice;
+                        const exitFee = coverValue * this.feeRate;
+                        const pnl = position.notionalProceeds - coverValue - exitFee - position.entryFee;
+                        const pnlPercent = (pnl / position.marginAllocated) * 100;
 
-                    cash += netProceeds;
+                        cash += position.marginAllocated + pnl;
 
-                    trades.push({
-                        strategy: 'rsi_divergence',
-                        entryIndex: position.entryBar,
-                        entryTime: position.entryTime,
-                        entryPrice: position.entryPrice,
-                        exitIndex: i,
-                        exitTime: candle.timestamp,
-                        exitPrice: exitPrice,
-                        size: position.size,
-                        pnl: Number(pnl.toFixed(2)),
-                        pnlPercent: Number(pnlPercent.toFixed(2)),
-                        fee: Number((position.entryFee + fee).toFixed(2)),
-                        exitReason: exitReason,
-                        holdingBars: i - position.entryBar
-                    });
+                        trades.push({
+                            strategy: 'rsi_divergence',
+                            side: 'short',
+                            entryIndex: position.entryBar,
+                            entryTime: position.entryTime,
+                            entryPrice: position.entryPrice,
+                            exitIndex: i,
+                            exitTime: candle.timestamp,
+                            exitPrice: exitPrice,
+                            size: position.size,
+                            pnl: Number(pnl.toFixed(2)),
+                            pnlPercent: Number(pnlPercent.toFixed(2)),
+                            fee: Number((position.entryFee + exitFee).toFixed(2)),
+                            exitReason: exitReason,
+                            holdingBars: i - position.entryBar
+                        });
 
-                    position = null;
+                        position = null;
+                    }
+                } else {
+                    if (candle.high > position.highestPrice) {
+                        position.highestPrice = candle.high;
+                    }
+
+                    const profitDistance = position.highestPrice - position.entryPrice;
+                    if (profitDistance >= 1.5 * position.entryATR) {
+                        const trailedStop = position.highestPrice - (1.2 * position.entryATR);
+                        if (trailedStop > position.stopPrice) {
+                            position.stopPrice = trailedStop;
+                            position.trailingActivated = true;
+                        }
+                    }
+
+                    if (candle.low <= position.stopPrice) {
+                        shouldExit = true;
+                        exitReason = position.trailingActivated ? 'trailing_stop' : 'stop_loss';
+                        rawExitPrice = position.stopPrice;
+                    } else if (candle.high >= position.targetPrice) {
+                        shouldExit = true;
+                        exitReason = 'target_take_profit';
+                        rawExitPrice = position.targetPrice;
+                    }
+
+                    if (shouldExit) {
+                        const exitPrice = rawExitPrice * (1 - this.slippage);
+                        const grossValue = position.size * exitPrice;
+                        const fee = grossValue * this.feeRate;
+                        const netProceeds = grossValue - fee;
+                        const pnl = netProceeds - position.costBasis;
+                        const pnlPercent = (pnl / position.costBasis) * 100;
+
+                        cash += netProceeds;
+
+                        trades.push({
+                            strategy: 'rsi_divergence',
+                            side: 'long',
+                            entryIndex: position.entryBar,
+                            entryTime: position.entryTime,
+                            entryPrice: position.entryPrice,
+                            exitIndex: i,
+                            exitTime: candle.timestamp,
+                            exitPrice: exitPrice,
+                            size: position.size,
+                            pnl: Number(pnl.toFixed(2)),
+                            pnlPercent: Number(pnlPercent.toFixed(2)),
+                            fee: Number((position.entryFee + fee).toFixed(2)),
+                            exitReason: exitReason,
+                            holdingBars: i - position.entryBar
+                        });
+
+                        position = null;
+                    }
                 }
             }
 
-            // Entry evaluation if flat
+            // Entry evaluation if flat (bidirectional + conviction gate)
             if (!position && divByBar.has(i)) {
-                const signals = divByBar.get(i).filter(d => d.type === 'bullish_divergence');
+                const signals = divByBar.get(i).filter(d =>
+                    (d.conviction || 0.7) >= minConviction &&
+                    (d.type === 'bullish_divergence' || (allowShorts && d.type === 'bearish_divergence'))
+                );
 
                 if (signals.length > 0) {
                     const signal = signals[0];
-                    const rawEntryPrice = candle.close;
-                    const entryPrice = rawEntryPrice * (1 + this.slippage);
                     const allocatable = cash * this.positionSizeRatio;
 
                     if (allocatable >= 50 && currentATR > 0) {
-                        const size = allocatable / entryPrice;
-                        const entryFee = allocatable * this.feeRate;
-                        const costBasis = allocatable + entryFee;
+                        if (signal.type === 'bullish_divergence') {
+                            const entryPrice = candle.close * (1 + this.slippage);
+                            const size = allocatable / entryPrice;
+                            const entryFee = allocatable * this.feeRate;
+                            const costBasis = allocatable + entryFee;
 
-                        // Dynamic Stop: Swing Low - 1.5 * ATR
-                        const swingLowPrice = signal.swing2.price;
-                        const stopPrice = Math.min(swingLowPrice - (atrStopMultiplier * currentATR), entryPrice * 0.96);
-                        // Dynamic Target: Entry + 2.5 * ATR
-                        const targetPrice = entryPrice + (atrTargetMultiplier * currentATR);
+                            // Tighter 2.5% max stop floor + ATR stop
+                            const stopPrice = Math.max(
+                                Math.min(signal.swing2.price - (atrStopMultiplier * currentATR), entryPrice * 0.99),
+                                entryPrice * 0.975
+                            );
+                            const targetPrice = entryPrice + (atrTargetMultiplier * currentATR);
 
-                        cash -= costBasis;
-                        position = {
-                            entryPrice,
-                            size,
-                            costBasis,
-                            entryFee,
-                            entryBar: i,
-                            entryTime: candle.timestamp,
-                            entryATR: currentATR,
-                            stopPrice,
-                            targetPrice,
-                            highestPrice: candle.high,
-                            trailingActivated: false,
-                            signalConviction: signal.conviction
-                        };
+                            cash -= costBasis;
+                            position = {
+                                side: 'long',
+                                entryPrice,
+                                size,
+                                costBasis,
+                                entryFee,
+                                entryBar: i,
+                                entryTime: candle.timestamp,
+                                entryATR: currentATR,
+                                stopPrice,
+                                targetPrice,
+                                highestPrice: candle.high,
+                                trailingActivated: false,
+                                signalConviction: signal.conviction
+                            };
+                        } else {
+                            const entryPrice = candle.close * (1 - this.slippage);
+                            const size = allocatable / entryPrice;
+                            const entryFee = allocatable * this.feeRate;
+
+                            const stopPrice = Math.min(
+                                Math.max(signal.swing2.price + (atrStopMultiplier * currentATR), entryPrice * 1.01),
+                                entryPrice * 1.025
+                            );
+                            const targetPrice = entryPrice - (atrTargetMultiplier * currentATR);
+
+                            cash -= allocatable;
+                            position = {
+                                side: 'short',
+                                entryPrice,
+                                size,
+                                marginAllocated: allocatable,
+                                notionalProceeds: allocatable,
+                                entryFee,
+                                entryBar: i,
+                                entryTime: candle.timestamp,
+                                entryATR: currentATR,
+                                stopPrice,
+                                targetPrice,
+                                lowestPrice: candle.low,
+                                trailingActivated: false,
+                                signalConviction: signal.conviction
+                            };
+                        }
                     }
                 }
             }
 
-            const currentEquity = cash + (position ? position.size * candle.close : 0);
+            let openEquity = 0;
+            if (position) {
+                if (position.side === 'short') {
+                    openEquity = position.marginAllocated + (position.notionalProceeds - (position.size * candle.close) - position.entryFee);
+                } else {
+                    openEquity = position.size * candle.close;
+                }
+            }
+            const currentEquity = cash + openEquity;
             equityCurve.push({
                 bar: i,
                 timestamp: candle.timestamp,
@@ -501,29 +608,56 @@ export class BacktestEngine {
 
         if (position) {
             const finalCandle = candles[candles.length - 1];
-            const exitPrice = finalCandle.close * (1 - this.slippage);
-            const grossValue = position.size * exitPrice;
-            const fee = grossValue * this.feeRate;
-            const netProceeds = grossValue - fee;
-            const pnl = netProceeds - position.costBasis;
-            const pnlPercent = (pnl / position.costBasis) * 100;
-            cash += netProceeds;
+            if (position.side === 'short') {
+                const exitPrice = finalCandle.close * (1 + this.slippage);
+                const coverValue = position.size * exitPrice;
+                const exitFee = coverValue * this.feeRate;
+                const pnl = position.notionalProceeds - coverValue - exitFee - position.entryFee;
+                const pnlPercent = (pnl / position.marginAllocated) * 100;
+                cash += position.marginAllocated + pnl;
 
-            trades.push({
-                strategy: 'rsi_divergence',
-                entryIndex: position.entryBar,
-                entryTime: position.entryTime,
-                entryPrice: position.entryPrice,
-                exitIndex: candles.length - 1,
-                exitTime: finalCandle.timestamp,
-                exitPrice: exitPrice,
-                size: position.size,
-                pnl: Number(pnl.toFixed(2)),
-                pnlPercent: Number(pnlPercent.toFixed(2)),
-                fee: Number((position.entryFee + fee).toFixed(2)),
-                exitReason: 'backtest_end',
-                holdingBars: candles.length - 1 - position.entryBar
-            });
+                trades.push({
+                    strategy: 'rsi_divergence',
+                    side: 'short',
+                    entryIndex: position.entryBar,
+                    entryTime: position.entryTime,
+                    entryPrice: position.entryPrice,
+                    exitIndex: candles.length - 1,
+                    exitTime: finalCandle.timestamp,
+                    exitPrice: exitPrice,
+                    size: position.size,
+                    pnl: Number(pnl.toFixed(2)),
+                    pnlPercent: Number(pnlPercent.toFixed(2)),
+                    fee: Number((position.entryFee + exitFee).toFixed(2)),
+                    exitReason: 'backtest_end',
+                    holdingBars: candles.length - 1 - position.entryBar
+                });
+            } else {
+                const exitPrice = finalCandle.close * (1 - this.slippage);
+                const grossValue = position.size * exitPrice;
+                const fee = grossValue * this.feeRate;
+                const netProceeds = grossValue - fee;
+                const pnl = netProceeds - position.costBasis;
+                const pnlPercent = (pnl / position.costBasis) * 100;
+                cash += netProceeds;
+
+                trades.push({
+                    strategy: 'rsi_divergence',
+                    side: 'long',
+                    entryIndex: position.entryBar,
+                    entryTime: position.entryTime,
+                    entryPrice: position.entryPrice,
+                    exitIndex: candles.length - 1,
+                    exitTime: finalCandle.timestamp,
+                    exitPrice: exitPrice,
+                    size: position.size,
+                    pnl: Number(pnl.toFixed(2)),
+                    pnlPercent: Number(pnlPercent.toFixed(2)),
+                    fee: Number((position.entryFee + fee).toFixed(2)),
+                    exitReason: 'backtest_end',
+                    holdingBars: candles.length - 1 - position.entryBar
+                });
+            }
         }
 
         return this._computeMetrics('rsi_divergence', trades, equityCurve);

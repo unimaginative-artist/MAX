@@ -37,18 +37,28 @@ const PROPOSALS_FILE = path.join(process.cwd(), '.max', 'pending_proposals.json'
 // Core files MAX can propose changes to — mapped to plain-language descriptions
 // so the brain knows what each file controls
 const EDITABLE_FILES = {
-    'core/Brain.js':             'LLM routing, timeouts, temperature defaults, tier selection',
-    'core/MAX.js':               'Main agent think() loop, context management, system prompt assembly',
-    'core/AgentLoop.js':         'Autonomous task execution, step retry logic, error recovery',
-    'core/GoalEngine.js':        'Goal planning, decomposition prompts, priority scoring',
-    'core/ReflectionEngine.js':  'Self-reflection scoring, pattern detection, improvement goals',
-    'core/Heartbeat.js':         'Background pulse timing, tension-driven scheduling',
-    'core/CognitiveFilter.js':   'Belief state logic, verification triggers',
-    'core/DriveSystem.js':       'Tension/satisfaction rates, action thresholds',
-    'core/SovereignLoop.js':     'Long-horizon autonomous reasoning cadence',
-    'core/CuriosityEngine.js':   'Curiosity signal generation and exploration',
-    'tools/ShellTool.js':        'Shell execution, blocked command patterns',
-    'tools/WebTool.js':          'Web search and page fetching logic',
+    'core/Brain.js':                        'LLM routing, timeouts, temperature defaults, tier selection',
+    'core/MAX.js':                          'Main agent think() loop, context management, system prompt assembly',
+    'core/AgentLoop.js':                    'Autonomous task execution, step retry logic, error recovery',
+    'core/GoalEngine.js':                   'Goal planning, decomposition prompts, priority scoring',
+    'core/ReflectionEngine.js':             'Self-reflection scoring, pattern detection, improvement goals',
+    'core/Heartbeat.js':                    'Background pulse timing, tension-driven scheduling',
+    'core/CognitiveFilter.js':              'Belief state logic, verification triggers',
+    'core/DriveSystem.js':                  'Tension/satisfaction rates, action thresholds',
+    'core/SovereignLoop.js':                'Long-horizon autonomous reasoning cadence',
+    'core/CuriosityEngine.js':              'Curiosity signal generation and exploration',
+    'core/OdysseyDAG.js':                   'Multi-file DAG task decomposition, parallel levels, and sandbox rollbacks',
+    'core/SomaBridge.js':                   'Cross-machine WebSocket/HTTP bridge, exponential backoff, offline queue',
+    'core/ModelTrainer.js':                 'Autonomous Unsloth fine-tuning, pre-flight VRAM inspection, distillation gate',
+    'core/quant/ClusterTradingSentinel.js': '24/7 OKX market sentinel, RSI divergence, confluence scoring',
+    'core/quant/BacktestEngine.js':         'Quantitative strategy backtester, bidirectional RSI divergence, metrics',
+    'core/LiveBenchmarkScraper.js':         'GitHub trending, arXiv, and HackerNews AI benchmark scraper',
+    'core/DeepUserModel.js':                'Long-term operator cognitive and temporal user model',
+    'core/PoseidonResearch.js':             'Deep research discovery and SOMA capability architecting',
+    'core/SelfCodeInspector.js':            'Source code inspection and structural marker detection',
+    'tools/BrowserTool.js':                 'Playwright headless browser automation and SOMA copilot streaming',
+    'tools/ShellTool.js':                   'Shell execution, blocked command patterns',
+    'tools/WebTool.js':                     'Web search and page fetching logic',
 };
 
 export class SelfImprovementEngine extends EventEmitter {
@@ -123,6 +133,43 @@ export class SelfImprovementEngine extends EventEmitter {
         }
 
         return null;
+    }
+
+    _recordRsiDpoSample({ file, instruction, chosenCode, rejectedCode = null, diff = '', outcome = 'approved', testReceipt = '' } = {}) {
+        try {
+            const dpoPath = path.join(process.cwd(), '.max', 'dataset', 'rsi_dpo_pairs.json');
+            const dir = path.dirname(dpoPath);
+            if (!existsSync(dir)) {
+                mkdirSync(dir, { recursive: true });
+            }
+            let samples = [];
+            if (existsSync(dpoPath)) {
+                try {
+                    const parsed = JSON.parse(readFileSync(dpoPath, 'utf8'));
+                    if (Array.isArray(parsed)) samples = parsed;
+                } catch {}
+            }
+            samples.push({
+                id: crypto.randomBytes(4).toString('hex'),
+                timestamp: new Date().toISOString(),
+                file,
+                prompt: `Modify ${file}: ${instruction}`,
+                instruction,
+                chosen: chosenCode || diff,
+                rejected: rejectedCode,
+                diff,
+                outcome,
+                testReceipt
+            });
+            if (samples.length > 500) {
+                samples = samples.slice(-500);
+            }
+            writeFileSync(dpoPath, JSON.stringify(samples, null, 2), 'utf8');
+            return true;
+        } catch (err) {
+            console.warn('[SelfImprovement] Failed to record RSI DPO sample:', err.message);
+            return false;
+        }
     }
 
     _findAppliedProposal(id) {
@@ -512,6 +559,7 @@ Return ONLY JSON:
         let newCode = null;
         let validation = null;
         let compilerFeedback = '';
+        let firstPassFailedCode = null;
 
         // Verifiable Pass/Fail Loop: up to 2 passes (Attempt 1 + 1-shot test/compiler stderr feedback retry)
         for (let pass = 1; pass <= 2; pass++) {
@@ -530,6 +578,7 @@ Return ONLY JSON:
             if (!lobotomy.safe) {
                 console.warn(`[SelfImprovement] 🛑 Lobotomy check failed for ${file}: ${lobotomy.error}`);
                 compilerFeedback = lobotomy.error;
+                if (pass === 1) firstPassFailedCode = newCode;
                 if (pass === 2) return null;
                 continue;
             }
@@ -540,9 +589,19 @@ Return ONLY JSON:
             // Validate — syntax + pre-proposal Jest unit test gate
             validation = await selfEditor.validate(file, { runUnitTests: true });
             if (validation.ok) {
+                if (pass === 2 && firstPassFailedCode) {
+                    this._recordRsiDpoSample({
+                        file,
+                        instruction,
+                        chosenCode: newCode,
+                        rejectedCode: firstPassFailedCode,
+                        outcome: 'pass2_recovered'
+                    });
+                }
                 break;
             }
 
+            if (pass === 1) firstPassFailedCode = newCode;
             console.warn(`[SelfImprovement] ❌ Verification failed on pass ${pass} (${validation.stage}): ${String(validation.error || '').slice(0, 240)}`);
             compilerFeedback = `${validation.stage.toUpperCase()} FAILURE:\n${validation.error}`;
             await selfEditor.rollback(file);
@@ -865,6 +924,14 @@ Respond ONLY in JSON format:
             }
             this._savePersistedProposals();
             this.stats.approved++;
+            this._recordRsiDpoSample({
+                file: proposal.file,
+                instruction: proposal.instruction,
+                chosenCode: proposal.newCode || proposal.diff,
+                diff: proposal.diff,
+                outcome: 'approved',
+                testReceipt: proposal.testReceipt || ''
+            });
 
             // Store in KB
             this.max.kb?.remember(
@@ -978,6 +1045,22 @@ Respond ONLY in JSON format:
             console.warn(`[SelfImprovement] Curiosity proposal failed: ${err.message}`);
             return null;
         });
+    }
+
+    async runAutonomousCycle() {
+        if (this.max?._chatBusy || this.max?.agentLoop?._running) {
+            return { ran: false, reason: 'busy' };
+        }
+        const inspector = this.max?.selfInspector;
+        if (!inspector) return { ran: false, reason: 'no_inspector' };
+
+        const proposals = await inspector.inspectAndPropose({ maxProposals: 1 });
+        return {
+            ran: true,
+            findingsCount: inspector._findings?.length || 0,
+            proposalsCreated: proposals.length,
+            proposals
+        };
     }
 
     // ─── Internal helpers ─────────────────────────────────────────────────
