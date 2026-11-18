@@ -12,34 +12,66 @@ export class DiscordFinanceRadar {
     }
 
     /**
-     * Dispatch a market opportunity into a designated Discord channel.
+     * Dispatch a market opportunity or SOMA execution receipt into a Discord channel.
      */
-    async dispatchSignal(signal, discordClient = null) {
-        const client = discordClient || this.max?.tools?.get('discord')?.getClient?.();
-        const embed = DiscordUIFactory.createFinanceSignalEmbed(signal);
+    async dispatchSignal(signal = {}, discordClient = null) {
+        const normalized = {
+            symbol:     signal.symbol || 'ASSET',
+            action:     signal.action || signal.side || signal.decision || 'SIGNAL',
+            price:      signal.fillPrice || signal.price || signal.metadata?.price || '0.00',
+            confidence: signal.confidence != null
+                ? (signal.confidence <= 1 ? Math.round(signal.confidence * 100) : signal.confidence)
+                : 85,
+            strategy:   signal.strategy || signal.metadata?.strategy || 'RSI Divergence',
+            indicator:  signal.signalType || signal.metadata?.signalType || 'Multi-Factor Confluence',
+            reason:     signal.orderId
+                ? `Paper fill confirmed (${signal.orderId}) — Fee: $${signal.fee || 0}`
+                : (signal.reason || 'High-conviction setup detected by Machine B Sentinel.')
+        };
+
+        const embed = DiscordUIFactory.createFinanceSignalEmbed(normalized);
 
         this.signalsHistory.push({
             id: 'sig_' + Date.now(),
             timestamp: new Date().toISOString(),
-            ...signal
+            ...normalized
         });
         if (this.signalsHistory.length > 50) this.signalsHistory.shift();
 
-        if (client) {
+        // Priority 1: explicit/attached Discord.js client cache lookup (#finance/#market/#signals/#trading)
+        const client = discordClient || this.max?.tools?.get?.('discord')?.getClient?.();
+        if (client?.channels?.cache) {
             try {
-                // Look for #market-signals or #finance or default channel
-                const channel = client.channels.cache.find(c => /finance|market|signals|trading/i.test(c.name))
+                const channel = client.channels.cache.find(c => /finance|market|signals|trading/i.test(c.name || ''))
                     || client.channels.cache.first();
                 if (channel && typeof channel.send === 'function') {
                     await channel.send({ embeds: [embed] });
-                    console.log(`[FinanceRadar] 📈 Dispatched ${signal.symbol} signal to #${channel.name}`);
-                    return { dispatched: true, channel: channel.name };
+                    console.log(`[FinanceRadar] 📈 Dispatched ${normalized.symbol} signal to #${channel.name}`);
+                    return { dispatched: true, channel: channel.name, normalized, embed };
                 }
             } catch (err) {
-                console.warn('[FinanceRadar] Could not send signal to Discord:', err.message);
+                console.warn('[FinanceRadar] Could not send signal via client:', err.message);
             }
         }
 
-        return { dispatched: false, embed };
+        // Priority 2: active DiscordTool singleton sendEmbed (operator channel)
+        try {
+            const { DiscordTool } = await import('../tools/DiscordTool.js');
+            const targetChannel = signal.channelId
+                || this.max?.notifier?._channelId
+                || DiscordTool.primaryChannelId
+                || 'general';
+            if (DiscordTool.connected && typeof DiscordTool.sendEmbed === 'function') {
+                const sent = await DiscordTool.sendEmbed(targetChannel, embed);
+                if (sent?.success) {
+                    console.log(`[FinanceRadar] 📈 Dispatched ${normalized.symbol} signal via DiscordTool`);
+                    return { dispatched: true, channel: String(targetChannel), normalized, embed };
+                }
+            }
+        } catch (err) {
+            console.warn('[FinanceRadar] DiscordTool embed fallback warning:', err.message);
+        }
+
+        return { dispatched: false, normalized, embed };
     }
 }

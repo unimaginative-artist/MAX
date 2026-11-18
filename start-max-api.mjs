@@ -128,6 +128,9 @@ if (process.env.MAX_QUANT_SENTINEL !== 'false') {
             console.warn(`[QuantSentinel] Background cycle warning: ${err.message}`);
         });
         max.quantSentinel = sentinel;
+        sentinel.on('signal_ack', (ack) => {
+            max.financeRadar?.dispatchSignal?.(ack).catch(() => {});
+        });
         shutdownHooks.push(() => sentinel.stop());
         console.log('📈 [QuantSentinel] 24/7 Cluster Trading Sentinel ONLINE on Machine B');
     } catch (sentinelErr) {

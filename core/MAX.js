@@ -116,6 +116,10 @@ import { VerifiedKnowledge } from './VerifiedKnowledge.js';
 import { HealthMonitor }    from './HealthMonitor.js';
 import { LongitudinalSelf } from './LongitudinalSelf.js';
 import { SweBenchRunner }   from './SweBenchRunner.js';
+import { DeepUserModel }    from './DeepUserModel.js';
+import { DiscordFinanceRadar } from './DiscordFinanceRadar.js';
+import { LiveBenchmarkScraper } from './LiveBenchmarkScraper.js';
+import { LongHorizonPlanner } from './LongHorizonPlanner.js';
 import fs                         from 'fs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -283,6 +287,14 @@ export class MAX extends EventEmitter {
             return l;
         });
         this.sweBench          = this._safeInstantiate('sweBench', () => new SweBenchRunner({ repoRoot: process.cwd(), evalGate: this.evalGate }));
+        this.deepUserModel     = this._safeInstantiate('deepUserModel', () => {
+            const m = new DeepUserModel(this);
+            m.load();
+            return m;
+        });
+        this.financeRadar      = this._safeInstantiate('financeRadar', () => new DiscordFinanceRadar(this));
+        this.benchmarkScraper  = this._safeInstantiate('benchmarkScraper', () => new LiveBenchmarkScraper(this));
+        this.longHorizon       = this._safeInstantiate('longHorizon', () => new LongHorizonPlanner());
 
         // State flags
         this.isThinking       = false;
@@ -737,6 +749,11 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
                 }
             }
 
+            // Update living DeepUserModel with incoming operator turn
+            this.deepUserModel?.ingestMessage?.(content);
+            this.deepUserModel?.save?.();
+            const userModelCtx = this.deepUserModel?.getContext?.() || '';
+
             // Ground casual & technical Discord chat in real live daemon state
             const activeJobs = this.jobStore?.listActiveUserJobs?.({ owner: 'MAX' }) || [];
             const recentGoals = (this.goals?.getCompleted?.()?.slice(-3) || [])
@@ -756,8 +773,9 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
                 'Only mention tasks, trades, tests, or system status that appear in Live State below or conversation history.',
                 '',
                 'Live State:',
-                ...liveStateLines
-            ].join('\n');
+                ...liveStateLines,
+                userModelCtx
+            ].filter(Boolean).join('\n');
             const userTurnContent = `${content}${liveWebEvidence ? `\n\nUse and cite the following search results as evidence:${liveWebEvidence.slice(0, 4400)}` : ''}`;
             const messages = [
                 { role: 'system', content: systemPrompt },
@@ -1269,8 +1287,9 @@ Actions:
         });
 
         // ── Boot status table ─────────────────────────────────────────────
-        // Ensure SOMA probe has run before we print its status
+        // Ensure SOMA probe and LongHorizonPlanner have initialized before printing boot status
         await this.soma.initialize().catch(() => {});
+        await this.longHorizon?.initialize?.().catch(() => {});
 
         if (this.healthMonitor) {
             this.healthMonitor.registerComponent('brain', async () => ({

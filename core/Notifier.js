@@ -5,6 +5,7 @@
 // Optional override: DISCORD_CHANNEL_ID env var for the notification channel.
 // ═══════════════════════════════════════════════════════════════════════════
 
+import crypto from 'crypto';
 import fs   from 'fs';
 import path from 'path';
 
@@ -21,9 +22,11 @@ function loadCreds() {
 export class Notifier {
     constructor(config = {}) {
         this.cooldownMs    = config.cooldownMs    ?? 90_000;
+        this.dedupWindowMs = config.dedupWindowMs ?? 5_000;
         this.minImportance = config.minImportance ?? 0.6;
         this._lastSent     = 0;
-        this.stats         = { sent: 0, dropped: 0, errors: 0 };
+        this._dedupCache   = new Map();
+        this.stats         = { sent: 0, dropped: 0, deduplicated: 0, errors: 0 };
 
         // DiscordTool is injected after construction (MAX.js wires it post-boot)
         this._discord = null;
@@ -60,6 +63,20 @@ export class Notifier {
         if (!this.enabled) return false;
 
         const now = Date.now();
+        const hash = crypto.createHash('md5').update(String(message || '')).digest('hex');
+        const lastSeen = this._dedupCache.get(hash);
+        if (!options.force && lastSeen && (now - lastSeen) < this.dedupWindowMs) {
+            this.stats.deduplicated++;
+            this.stats.dropped++;
+            return false;
+        }
+        this._dedupCache.set(hash, now);
+        if (this._dedupCache.size > 100) {
+            for (const [k, ts] of this._dedupCache.entries()) {
+                if (now - ts > this.dedupWindowMs * 10) this._dedupCache.delete(k);
+            }
+        }
+
         if (!options.force && now - this._lastSent < this.cooldownMs) {
             this.stats.dropped++;
             return false;

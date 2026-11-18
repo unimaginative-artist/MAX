@@ -63,8 +63,8 @@ export class PoseidonResearch {
 
         for (const query of this.config.searchQueries) {
             try {
-                const results = await this.max.tools.execute('web', 'search', { q: query });
-                if (results.results) {
+                const results = await this.max.tools.execute('web', 'search', { query, limit: 5 });
+                if (results?.results) {
                     findings.push(...results.results.map(r => ({
                         title:   r.title,
                         url:     r.url,
@@ -74,6 +74,30 @@ export class PoseidonResearch {
                 }
             } catch (err) {
                 console.error(`[POSEIDON] Scout query failed: ${query}`, err.message);
+            }
+        }
+
+        if (this.max?.benchmarkScraper) {
+            try {
+                const bench = await this.max.benchmarkScraper.scrapeAll();
+                for (const repo of (bench?.github || []).slice(0, 4)) {
+                    findings.push({
+                        title:   repo.title,
+                        url:     repo.url,
+                        snippet: repo.description || `GitHub trending repo (${repo.stars || 0} stars)`,
+                        source:  'github_trending'
+                    });
+                }
+                for (const paper of (bench?.arxiv || []).slice(0, 4)) {
+                    findings.push({
+                        title:   paper.title,
+                        url:     paper.url,
+                        snippet: paper.summary || '',
+                        source:  'arxiv_ai'
+                    });
+                }
+            } catch (err) {
+                console.warn('[POSEIDON] Benchmark scraper assist failed:', err.message);
             }
         }
 
@@ -149,6 +173,15 @@ Return ONLY JSON:
                 this.max.memory.remember(`Learned new capability: ${finding.mechanism}`, { url: finding.url }, { 
                     type: 'research', 
                     provenance: 'VERIFIED' 
+                });
+                this.max.soma?.publish?.('agi:assembly:capability_forged', {
+                    concept: finding.mechanism,
+                    title: finding.title,
+                    url: finding.url,
+                    agenticValue: finding.agenticValue,
+                    status: 'ARCHITECTED_BY_POSEIDON',
+                    source: 'MAX_MACHINE_B',
+                    timestamp: Date.now()
                 });
             }
         }
