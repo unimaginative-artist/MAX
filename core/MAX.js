@@ -882,7 +882,7 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
         this.reflection = new ReflectionEngine(this.brain, this.goals, this.outcomes, this.kb, this, this.directiveRegistry);
 
         // Initialize long-horizon planner (loads persisted DAG maps from disk)
-        await this.odyssey.initialize();
+        await this.odyssey?.initialize?.();
 
         this._ready = true;
 
@@ -1288,7 +1288,7 @@ Actions:
 
         // ── Boot status table ─────────────────────────────────────────────
         // Ensure SOMA probe and LongHorizonPlanner have initialized before printing boot status
-        await this.soma.initialize().catch(() => {});
+        await this.soma?.initialize?.().catch(() => {});
         await this.longHorizon?.initialize?.().catch(() => {});
 
         if (this.healthMonitor) {
