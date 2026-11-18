@@ -86,9 +86,39 @@ export class EdgeWorkerOrchestrator {
 
             if (!fs.existsSync(screenshotPath)) throw new Error('Failed to capture native screenshot');
 
-            // 2. Analyze with Local Brain (if it supports vision) or simple OCR fallback
-            // For now, we'll use a simulation result that acknowledges the real file capture
-            const result = `Native screenshot captured to ${path.basename(screenshotPath)}. (Full local vision analysis requires Llava model in Ollama).`;
+            // 2. Analyze screenshot with local multimodal Ollama model (gemma3:4b supports vision)
+            let result = `Native screenshot captured to ${path.basename(screenshotPath)}.`;
+            try {
+                const ollamaBase = this.max?.brain?.ollamaUrl
+                    || process.env.MAX_DISCORD_OLLAMA_URL
+                    || process.env.OLLAMA_BASE_URL
+                    || 'http://127.0.0.1:11435';
+                const visionModel = process.env.OLLAMA_MODEL_SMART || 'gemma3:4b';
+                const base64Image = fs.readFileSync(screenshotPath).toString('base64');
+                const vRes = await fetch(`${ollamaBase}/api/chat`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        model: visionModel,
+                        stream: false,
+                        messages: [{
+                            role: 'user',
+                            content: instruction || 'Describe what is visible on screen concisely.',
+                            images: [base64Image]
+                        }]
+                    }),
+                    signal: AbortSignal.timeout(25000)
+                });
+                if (vRes.ok) {
+                    const vData = await vRes.json();
+                    const analysisText = vData?.message?.content?.trim();
+                    if (analysisText) {
+                        result = analysisText;
+                    }
+                }
+            } catch (vErr) {
+                result = `Native screenshot captured to ${path.basename(screenshotPath)} (vision model unreachable: ${vErr.message}).`;
+            }
 
             return {
                 success: true,

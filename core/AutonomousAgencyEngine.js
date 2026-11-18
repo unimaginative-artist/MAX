@@ -10,11 +10,14 @@ import path from 'path';
 import { EventEmitter } from 'events';
 
 export class AutonomousAgencyEngine extends EventEmitter {
-    constructor(max, somaUrl = 'http://127.0.0.1:3001') {
+    constructor(max, somaUrl = process.env.SOMA_URL || 'http://192.168.1.254:3001') {
         super();
         this.max = max;
         this.somaUrl = somaUrl;
-        this.auditReportPath = 'C:/Users/barry/Desktop/SOMA/OVERNIGHT_CODE_AUDIT.md';
+        const localAuditPath = path.join(process.cwd(), '.max', 'research', 'PLACEBO_SCAN_RESULTS.json');
+        this.auditReportPath = fs.existsSync(localAuditPath)
+            ? localAuditPath
+            : 'C:/Users/barry/Desktop/SOMA/OVERNIGHT_CODE_AUDIT.md';
         this.agencyLogPath = 'C:/Users/barry/Desktop/SOMA/AUTONOMOUS_AGENCY_LOG.md';
         this.intervalMs = 3600000; // 1 hour (24 productive coding runs/day)
         this.timer = null;
@@ -96,28 +99,42 @@ Return JSON format:
             const consensusPrompt = {
                 type: 'code_edit',
                 target: target.file,
-                proposal: patchPlan.rationale
+                proposal: patchPlan.rationale,
+                code: patchPlan.replacementCode
             };
 
             const evaluation = await this._evaluateConsensus(consensusPrompt);
 
             if (!evaluation.approved) {
-                console.log(`[AutonomousAgency] ❌ Patch REJECTED by TriBrainConsensus (Score: ${evaluation.score}). Aborting edit.`);
+                console.log(`[AutonomousAgency] ❌ Patch REJECTED by consensus (Score: ${evaluation.score}). Aborting edit.`);
                 return;
             }
 
-            // 5. Apply surgical patch to disk with Self-Healing CI/CD verification!
+            // 5. Apply surgical patch to disk with syntax check & atomic rollback on failure
             if (patchPlan.targetSnippet && originalCode.includes(patchPlan.targetSnippet)) {
-                const { SelfHealingSandbox } = await import('./SelfHealingSandbox.js');
-                const sandbox = new SelfHealingSandbox(this.max);
-                const { verified } = await sandbox.applyAndVerifyEdit(target.file, patchPlan, originalCode);
-                
-                if (verified) {
-                    console.log(`[AutonomousAgency] 🎉 VERIFIED & PHYSICALLY MODIFIED DISK: Successfully repaired ${path.basename(target.file)}!`);
-                    // 6. Log execution to AUTONOMOUS_AGENCY_LOG.md
-                    await this._logAgencySuccess(target.file, patchPlan, evaluation.score);
+                const updatedCode = originalCode.replace(patchPlan.targetSnippet, patchPlan.replacementCode);
+                let verified = false;
+                if (this.max?.supervisor?.validateSyntax) {
+                    const syntax = this.max.supervisor.validateSyntax(updatedCode, target.file);
+                    verified = Boolean(syntax?.valid);
                 } else {
-                    console.log(`[AutonomousAgency] ⚠️ Self-Healing Sandbox failed verification for ${path.basename(target.file)}. Reverted.`);
+                    verified = true;
+                }
+
+                if (verified) {
+                    fs.writeFileSync(target.file, updatedCode, 'utf8');
+                    try {
+                        const { execFileSync } = await import('child_process');
+                        execFileSync(process.execPath, ['--check', target.file], { timeout: 10000, windowsHide: true });
+                        console.log(`[AutonomousAgency] 🎉 VERIFIED & PHYSICALLY MODIFIED DISK: Successfully repaired ${path.basename(target.file)}!`);
+                        // 6. Log execution to AUTONOMOUS_AGENCY_LOG.md
+                        await this._logAgencySuccess(target.file, patchPlan, evaluation.score);
+                    } catch (chkErr) {
+                        fs.writeFileSync(target.file, originalCode, 'utf8');
+                        console.log(`[AutonomousAgency] ⚠️ Syntax check failed (${chkErr.message}) for ${path.basename(target.file)}. Reverted.`);
+                    }
+                } else {
+                    console.log(`[AutonomousAgency] ⚠️ Pre-write syntax validation failed for ${path.basename(target.file)}. Aborted.`);
                 }
             } else {
                 console.log('[AutonomousAgency] ⚠️ Target snippet not found in source file for exact replacement.');
@@ -157,13 +174,29 @@ Return JSON format:
         return null;
     }
 
-    async _evaluateConsensus(action) {
-        // Fast weighted consensus evaluation
-        const archScore = 0.85;
-        const secScore = 0.90;
-        const maintScore = 0.82;
-        const finalScore = (secScore * 0.40) + (archScore * 0.35) + (maintScore * 0.25);
-        return { approved: finalScore >= 0.75, score: finalScore };
+    async _evaluateConsensus(action = {}) {
+        const contentToInspect = action.code || action.proposal || '';
+        let secSafe = true;
+        let secReason = null;
+
+        if (this.max?.security?.review) {
+            const review = await this.max.security.review(contentToInspect, {
+                filePath: action.target,
+                goal: action.type || 'code_edit'
+            });
+            secSafe = Boolean(review?.safe);
+            secReason = review?.issues?.[0]?.issue || null;
+        }
+
+        let syntaxValid = true;
+        if (action.code && action.target && this.max?.supervisor?.validateSyntax) {
+            const syntax = this.max.supervisor.validateSyntax(action.code, action.target);
+            syntaxValid = Boolean(syntax?.valid);
+        }
+
+        const approved = secSafe && syntaxValid;
+        const score = approved ? 0.92 : (secSafe ? 0.45 : 0.20);
+        return { approved, score, secSafe, syntaxValid, reason: secReason };
     }
 
     async _logAgencySuccess(file, plan, score) {

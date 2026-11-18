@@ -1,6 +1,6 @@
 // MAX HealthMonitor — self‑monitoring with auto‑repair
 
-class HealthMonitor {
+export class HealthMonitor {
     constructor(maxInstance) {
         this.maxInstance = maxInstance;
         this.components = new Map(); // componentName → { status, failures, lastCheck, metrics, repairFn }
@@ -132,4 +132,4 @@ class HealthMonitor {
     }
 }
 
-module.exports = HealthMonitor;
+export default HealthMonitor;

@@ -112,6 +112,10 @@ import { transformProse } from './TextSanitizer.js';
 import { capabilitiesSummary } from './CapabilitiesSummary.js';
 import { codingVerification, commandSucceeded, receiptInput, recordRecovery, unresolvedFailure, toolFeedback } from './CodingVerification.js';
 import { canRunInlineTool } from './ExecutionSafety.js';
+import { VerifiedKnowledge } from './VerifiedKnowledge.js';
+import { HealthMonitor }    from './HealthMonitor.js';
+import { LongitudinalSelf } from './LongitudinalSelf.js';
+import { SweBenchRunner }   from './SweBenchRunner.js';
 import fs                         from 'fs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -270,7 +274,15 @@ export class MAX extends EventEmitter {
         this.somaMiner       = this._safeInstantiate('somaMiner', () => new SomaMemoryMiner(this));
         this.stateBuffer     = this._safeInstantiate('stateBuffer', () => new ActiveStateBuffer());
         this.statusResolver  = this._safeInstantiate('statusResolver', () => new StatusResolver(this));
-        this.router          = this._safeInstantiate('router', () => new ModelRouter({ brain: this.brain, economics: this.economics }));
+        this.router            = this._safeInstantiate('router', () => new ModelRouter({ brain: this.brain, economics: this.economics }));
+        this.verifiedKnowledge = this._safeInstantiate('verifiedKnowledge', () => new VerifiedKnowledge().load());
+        this.healthMonitor     = this._safeInstantiate('healthMonitor', () => new HealthMonitor(this));
+        this.longitudinal      = this._safeInstantiate('longitudinal', () => {
+            const l = new LongitudinalSelf(this);
+            l.load();
+            return l;
+        });
+        this.sweBench          = this._safeInstantiate('sweBench', () => new SweBenchRunner({ repoRoot: process.cwd(), evalGate: this.evalGate }));
 
         // State flags
         this.isThinking       = false;
@@ -619,8 +631,8 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
                 return 'I’m working on that now. I’ll reply here with the result and what actually ran.';
             }
 
-            // Conversational activity / check-in intent (short check-in messages only)
-            const activityCheckIntent = isShortCommand && /\b(what(?:'s| are you) (?:up to|doing|working on|happening)|what do you have going on|you working on anything|what'?s (?:the )?latest|just checking|check in|checking in|how (?:have (?:you|things) been|have u been|'ve you been|r u|are you|you|is it|things|are things)(?: feeling| going| doing)?|how(?:'s| is) (?:it going|everything)|how you feeling)\b/i.test(content);
+            // Explicit work/task status check-in (leave casual "how are you doing" / "what have you been up to" to natural chat)
+            const activityCheckIntent = isShortCommand && /\b(what are you working on|what do you have going on|you working on anything|active (?:work|tasks?|jobs?))\b/i.test(content);
             if (activityCheckIntent && isAuthorizedDiscordOperator(payload?.authorId)) {
                 let activeTitles = '';
                 if (this.jobStore?.listActiveUserJobs) {
@@ -725,7 +737,27 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
                 }
             }
 
-            const systemPrompt = 'Answer as MAX, a software engineer. Start with the answer in plain English. In this chat, our systems means MAX and SOMA, local agents that share model compute and run background jobs. Use those facts when relevant. Give one concrete example, such as how a queue, service timeout, or retry affects another component. Keep short answers to two complete sentences. Do not claim to have run work without evidence.';
+            // Ground casual & technical Discord chat in real live daemon state
+            const activeJobs = this.jobStore?.listActiveUserJobs?.({ owner: 'MAX' }) || [];
+            const recentGoals = (this.goals?.getCompleted?.()?.slice(-3) || [])
+                .filter(g => g.visibility !== 'internal' && g.title);
+            const quant = this.quantSentinel?.getStatus?.();
+            const liveStateLines = [
+                `Active jobs: ${activeJobs.length > 0 ? activeJobs.slice(0, 2).map(j => j.task).join('; ') : 'none'}`,
+                `Recent completed goals: ${recentGoals.length > 0 ? recentGoals.map(g => g.title).join('; ') : 'none recorded'}`,
+                `Quant Sentinel (paper): ${quant?.isRunning ? `running (${quant.stats?.totalPolls || 0} polls, ${quant.stats?.signalsDetected || 0} signals)` : 'idle'}`,
+                `SOMA Machine A link: ${this.soma?.available ? 'online' : 'offline'}`
+            ];
+
+            const systemPrompt = [
+                'You are MAX — Barry\'s autonomous AI partner running on Machine B alongside SOMA on Machine A.',
+                'Talk like a sharp, grounded teammate in Discord: natural, direct, conversational, and concise (1-3 sentences for casual chat unless asked for detail).',
+                'NEVER start with "As a software engineer" or "As an AI", NEVER invent textbook examples about queues/timeouts/retries, and NEVER use corporate filler.',
+                'Only mention tasks, trades, tests, or system status that appear in Live State below or conversation history.',
+                '',
+                'Live State:',
+                ...liveStateLines
+            ].join('\n');
             const userTurnContent = `${content}${liveWebEvidence ? `\n\nUse and cite the following search results as evidence:${liveWebEvidence.slice(0, 4400)}` : ''}`;
             const messages = [
                 { role: 'system', content: systemPrompt },
@@ -1239,6 +1271,22 @@ Actions:
         // ── Boot status table ─────────────────────────────────────────────
         // Ensure SOMA probe has run before we print its status
         await this.soma.initialize().catch(() => {});
+
+        if (this.healthMonitor) {
+            this.healthMonitor.registerComponent('brain', async () => ({
+                healthy: Boolean(this.brain?._ready),
+                metrics: { fast: Boolean(this.brain?._fast?.ready), smart: Boolean(this.brain?._smart?.ready) }
+            }));
+            this.healthMonitor.registerComponent('soma', async () => ({
+                healthy: Boolean(this.soma?.available),
+                metrics: { signalConnected: Boolean(this.soma?._signalConnected) }
+            }));
+            this.healthMonitor.registerComponent('mcp', async () => {
+                const mcpStatus = this.mcp?.getStatus?.() || {};
+                return { healthy: (mcpStatus.count || 0) > 0, metrics: mcpStatus };
+            });
+            await this.healthMonitor.runChecks().catch(() => {});
+        }
         const bs           = this.brain.getStatus();
         const brainDetail  = [bs.fast.ready ? `fast:${bs.fast.backend}` : null, bs.smart.ready ? `smart:${bs.smart.backend}` : null].filter(Boolean).join(' | ') || 'none';
         const economicsOk  = !this.economics?.isOverBudget();
@@ -1300,6 +1348,8 @@ Actions:
         this.scheduler.addJob({ id: 'memory_prune', label: 'Prune weak memories', every: '1h', handler: () => this.memory._cleanup() });
         this.scheduler.addJob({ id: 'diagnostics_audit', label: 'Diagnostics: architectural audit', every: '1h', type: 'custom', handler: () => this.diagnostics.runAll() });
         this.scheduler.addJob({ id: 'soma_curiosity_sync', label: 'SOMA: sync curiosity goals', every: '30m', type: 'custom', handler: () => { if (this.soma?.available) this.soma.syncCuriosityGoals(this.goals).catch(() => {}); } });
+        this.scheduler.addJob({ id: 'health_monitor_check', label: 'HealthMonitor: component self-checks', every: '5m', type: 'custom', handler: () => this.healthMonitor?.runChecks?.() });
+        this.scheduler.addJob({ id: 'longitudinal_snapshot', label: 'LongitudinalSelf: state snapshot', every: '24h', type: 'custom', handler: () => this.longitudinal?.takeSnapshot?.() });
 
         if (!isLocalFirst) {
             this.scheduler.addJob({ id: 'reflection', label: 'System self-reflection', every: '30m', handler: () => this.reflection.forceReflect() });

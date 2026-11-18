@@ -1221,11 +1221,79 @@ Reply ONLY with JSON: {"verdict":"approve"|"deny"|"escalate","confidence":0.0-1.
                             contextDepth: max._context?.length ?? 0,
                             chatQueueDepth: max._chatQueue?.size ?? 0 },
                 mcp:      { servers: mcp.count || 0 },
-                security: { enabled: security.enabled }
+                security: { enabled: security.enabled },
+                quantSentinel: max.quantSentinel ? {
+                    running: Boolean(max.quantSentinel.isRunning),
+                    isPaperTrading: Boolean(max.quantSentinel.isPaperTrading),
+                    wsConnected: Boolean(max.quantSentinel.wsConnected),
+                    totalPolls: max.quantSentinel.stats?.totalPolls || 0,
+                    signalsDetected: max.quantSentinel.stats?.signalsDetected || 0
+                } : { running: false }
             },
             lastError: max._lastError ?? null,
             uptime:    process.uptime()
         });
+    });
+
+    // ── Quant Sentinel Telemetry (24/7 Paper Trading Daemon) ─────────────────
+    app.get('/api/quant/status', (req, res) => {
+        if (!max.quantSentinel) {
+            return res.status(503).json({
+                ok: false,
+                running: false,
+                error: 'Quant Sentinel not initialized'
+            });
+        }
+        return res.json({
+            ok: true,
+            ...max.quantSentinel.getStatus()
+        });
+    });
+
+    app.get('/api/quant/indicators', (req, res) => {
+        if (!max.quantSentinel) {
+            return res.status(503).json({
+                ok: false,
+                error: 'Quant Sentinel not initialized'
+            });
+        }
+        const status = max.quantSentinel.getStatus();
+        return res.json({
+            ok: true,
+            isRunning: status.isRunning,
+            isPaperTrading: status.isPaperTrading,
+            indicators: status.indicators || {},
+            monitoredPairs: status.monitoredPairs || []
+        });
+    });
+
+    app.post('/api/quant/backtest', async (req, res) => {
+        try {
+            const {
+                strategy = 'rsi_divergence',
+                symbol = 'BTC-USDT-SWAP',
+                timeframe = '1H',
+                limit = 100,
+                initialCapital = 10000,
+                candles = null,
+                params = {}
+            } = req.body || {};
+
+            const { BacktestEngine } = await import('../core/quant/BacktestEngine.js');
+            let resolvedCandles = candles;
+            if (!Array.isArray(resolvedCandles)) {
+                if (!max.quantSentinel?.fetchRecentCandles) {
+                    return res.status(503).json({ ok: false, error: 'Quant Sentinel candle fetcher not initialized' });
+                }
+                resolvedCandles = await max.quantSentinel.fetchRecentCandles(symbol, timeframe, limit);
+            }
+
+            const engine = new BacktestEngine({ initialCapital: Number(initialCapital) || 10000 });
+            const result = engine.run(strategy, resolvedCandles, params);
+            return res.json({ ok: true, symbol, timeframe, strategy, result });
+        } catch (err) {
+            return res.status(400).json({ ok: false, error: err.message });
+        }
     });
 
     // ── Usage — per-session metering (Cloud Burst billing foundation) ──────

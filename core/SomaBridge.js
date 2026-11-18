@@ -32,6 +32,12 @@ export class SomaBridge {
         this._signalStopped       = false;
         this._signalReconnectTimer = null;
         this._wsUrl               = (config.wsUrl || this.baseUrl.replace(/^http/, 'ws')) + '/ws';
+        this._offlineQueue        = [];
+        this._maxOfflineQueue     = config.maxOfflineQueue || 50;
+        this._reconnectAttempts   = 0;
+        this._baseReconnectMs     = config.baseReconnectMs || 1000;
+        this._maxReconnectMs      = config.maxReconnectMs || 30_000;
+        this._lastReconnectDelayMs = 0;
     }
 
     // ── Lifecycle ─────────────────────────────────────────────────────────
@@ -117,13 +123,52 @@ export class SomaBridge {
         return () => this._signalHandlers.get(topic)?.delete(handler);
     }
 
-    /** Push a signal to SOMA. SOMA routes it to its own subscribers. */
-    publish(topic, data = {}) {
-        if (!this._signalConnected || !this._signalWs) return false;
+    /** Push a signal to SOMA. Buffers offline (max 50) when disconnected and flushes on reconnect. */
+    publish(topic, data = {}, { buffer = true } = {}) {
+        const packet = { topic, data, source: 'MAX', ts: Date.now() };
+        if (!this._signalConnected || !this._signalWs) {
+            if (buffer) {
+                if (this._offlineQueue.length >= this._maxOfflineQueue) {
+                    this._offlineQueue.shift();
+                }
+                this._offlineQueue.push(packet);
+            }
+            return false;
+        }
         try {
-            this._signalWs.send(JSON.stringify({ topic, data, source: 'MAX', ts: Date.now() }));
+            this._signalWs.send(JSON.stringify(packet));
             return true;
-        } catch { return false; }
+        } catch {
+            if (buffer) {
+                if (this._offlineQueue.length >= this._maxOfflineQueue) {
+                    this._offlineQueue.shift();
+                }
+                this._offlineQueue.push(packet);
+            }
+            return false;
+        }
+    }
+
+    /** Flush buffered offline signals once WebSocket is connected. */
+    flushOfflineQueue() {
+        if (!this._signalConnected || !this._signalWs || this._offlineQueue.length === 0) {
+            return 0;
+        }
+        let flushed = 0;
+        while (this._offlineQueue.length > 0) {
+            const packet = this._offlineQueue[0];
+            try {
+                this._signalWs.send(JSON.stringify(packet));
+                this._offlineQueue.shift();
+                flushed++;
+            } catch {
+                break;
+            }
+        }
+        if (flushed > 0) {
+            console.log(`[SomaBridge] 📤 Flushed ${flushed} buffered offline signal(s) to SOMA`);
+        }
+        return flushed;
     }
 
     _connectSignal() {
@@ -136,9 +181,12 @@ export class SomaBridge {
 
             ws.on('open', () => {
                 this._signalConnected = true;
+                this._reconnectAttempts = 0;
+                this._lastReconnectDelayMs = 0;
                 clearTimeout(this._signalReconnectTimer);
                 console.log('[SomaBridge] 🔌 Signal bridge connected →', this._wsUrl);
                 ws.send(JSON.stringify({ type: 'register', name: 'MAX', version: '1.0' }));
+                this.flushOfflineQueue();
             });
 
             ws.on('message', (raw) => {
@@ -161,11 +209,20 @@ export class SomaBridge {
         }).catch(() => {}); // ws module not available — signal bridge disabled
     }
 
+    _computeReconnectDelay() {
+        return Math.min(this._maxReconnectMs, this._baseReconnectMs * (2 ** this._reconnectAttempts));
+    }
+
     _scheduleSignalReconnect() {
         clearTimeout(this._signalReconnectTimer);
+        const delayMs = this._computeReconnectDelay();
+        this._lastReconnectDelayMs = delayMs;
+        this._reconnectAttempts++;
         this._signalReconnectTimer = setTimeout(() => {
             if (!this._signalStopped && this._available) this._connectSignal();
-        }, 5_000);
+        }, delayMs);
+        this._signalReconnectTimer.unref?.();
+        return delayMs;
     }
 
     disconnectSignal() {
@@ -741,12 +798,33 @@ export class SomaBridge {
 
     // ── Status ────────────────────────────────────────────────────────────
 
+    getClusterTopology() {
+        return {
+            localRole: 'MAX_DAEMON',
+            soma: {
+                baseUrl: this.baseUrl,
+                wsUrl: this._wsUrl,
+                available: this._available,
+                signalConnected: this._signalConnected
+            },
+            resilience: {
+                offlineQueueLength: this._offlineQueue.length,
+                maxOfflineQueue: this._maxOfflineQueue,
+                reconnectAttempts: this._reconnectAttempts,
+                lastReconnectDelayMs: this._lastReconnectDelayMs
+            }
+        };
+    }
+
     getStatus() {
         return {
-            available:       this._available,
-            baseUrl:         this.baseUrl,
-            signalConnected: this._signalConnected,
-            wsUrl:           this._wsUrl,
+            available:            this._available,
+            baseUrl:              this.baseUrl,
+            signalConnected:      this._signalConnected,
+            wsUrl:                this._wsUrl,
+            offlineQueueLength:   this._offlineQueue.length,
+            reconnectAttempts:    this._reconnectAttempts,
+            lastReconnectDelayMs: this._lastReconnectDelayMs,
             ...this.stats
         };
     }

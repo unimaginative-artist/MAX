@@ -197,14 +197,99 @@ export class ModelTrainer {
     }
 
     /**
+     * Run `--inspect` pre-flight check against `finetune_unsloth.py` and persist
+     * a receipt under `.max/distillation/latest_inspect.json` before spawning
+     * unattended training.
+     */
+    async runPreFlightInspect({ profile = 'machine_a', env: customEnv = null } = {}) {
+        if (!fs.existsSync(this.trainingScript)) {
+            return {
+                ok: false,
+                fitConfirmed: false,
+                reason: `Training script not found at ${this.trainingScript}`
+            };
+        }
+
+        const env = customEnv || this._cachedEnv || await this.checkEnvironment();
+        this._cachedEnv = env;
+        const pythonCmd = env.pythonAvailable ? 'python' : 'python3';
+
+        let stdout = '';
+        let stderr = '';
+        try {
+            if (typeof this.options.inspectRunner === 'function') {
+                const res = await this.options.inspectRunner({
+                    pythonCmd,
+                    scriptPath: this.trainingScript,
+                    profile
+                });
+                stdout = res?.stdout || '';
+                stderr = res?.stderr || '';
+            } else {
+                const res = await execFileAsync(
+                    pythonCmd,
+                    [this.trainingScript, '--inspect', '--profile', profile],
+                    { cwd: this.baseDir, timeout: 30000, windowsHide: true }
+                );
+                stdout = res?.stdout || '';
+                stderr = res?.stderr || '';
+            }
+        } catch (err) {
+            return {
+                ok: false,
+                fitConfirmed: false,
+                profile,
+                reason: err.message,
+                stdout: err.stdout || '',
+                stderr: err.stderr || ''
+            };
+        }
+
+        const combined = `${stdout}\n${stderr}`;
+        const recordsMatch = combined.match(/Total Records:\s*(\d+)/i);
+        const vramMatch = combined.match(/Total VRAM Required:\s*~?([\d.]+)\s*GB/i);
+        const fitConfirmed = /FIT CONFIRMED/i.test(combined);
+        const explicitOom = /FIT FAILED|INSUFFICIENT VRAM|OOM/i.test(combined);
+
+        const totalRecords = recordsMatch ? Number(recordsMatch[1]) : null;
+        const estimatedVramGb = vramMatch ? Number(vramMatch[1]) : null;
+        const ok = fitConfirmed && !explicitOom;
+
+        const receiptDir = path.join(this.baseDir, '.max', 'distillation');
+        const receiptPath = path.join(receiptDir, 'latest_inspect.json');
+        const receipt = {
+            timestamp: new Date().toISOString(),
+            profile,
+            ok,
+            fitConfirmed,
+            totalRecords,
+            estimatedVramGb,
+            rawSummary: combined.trim().slice(0, 2000)
+        };
+
+        try {
+            fs.mkdirSync(receiptDir, { recursive: true });
+            fs.writeFileSync(receiptPath, JSON.stringify(receipt, null, 2), 'utf8');
+        } catch {
+            // Non-fatal if receipt dir cannot be written
+        }
+
+        return {
+            ...receipt,
+            receiptPath
+        };
+    }
+
+    /**
      * Inspects empirical verified trajectories and decides if conditions
      * for autonomous model distillation are met.
      * @param {Object} options
      * @param {number} [options.minSamples=50] - Threshold of verified trajectories required
      * @param {boolean} [options.force=false] - Force launch even if below threshold
      * @param {boolean} [options.dryRun=false] - Run evaluation without spawning training subprocess
+     * @param {boolean} [options.skipInspect=false] - Skip `--inspect` pre-flight VRAM & dataset check
      */
-    async checkAndTriggerDistillation({ minSamples = 50, force = false, dryRun = false, env: customEnv = null, profile = 'machine_a', autoPromote = true, extraArgs = [] } = {}) {
+    async checkAndTriggerDistillation({ minSamples = 50, force = false, dryRun = false, env: customEnv = null, profile = 'machine_a', autoPromote = true, skipInspect = false, extraArgs = [] } = {}) {
         let sampleCount = 0;
         const alpacaPath = path.join(this.datasetDir, 'trajectories_alpaca.json');
         const dbPath = path.join(this.baseDir, '.max', 'execution-jobs.db');
@@ -274,6 +359,24 @@ export class ModelTrainer {
         try {
             const pythonCmd = env.pythonAvailable ? 'python' : 'python3';
             const profileArg = profile || process.env.MAX_TRAINING_PROFILE || 'machine_a';
+
+            let inspect = null;
+            if (!skipInspect) {
+                inspect = await this.runPreFlightInspect({ profile: profileArg, env });
+                if (!inspect.ok) {
+                    return {
+                        qualified: true,
+                        triggered: false,
+                        sampleCount,
+                        minSamples,
+                        status: 'preflight_failed',
+                        profile: profileArg,
+                        inspect,
+                        env
+                    };
+                }
+            }
+
             const scriptArgs = [this.trainingScript, '--profile', profileArg];
             if (Array.isArray(extraArgs) && extraArgs.length > 0) {
                 scriptArgs.push(...extraArgs);

@@ -698,16 +698,31 @@ export class Brain {
 
 
     // ─── Helpers ──────────────────────────────────────────────────────────
-    // Returns array of model name strings if Ollama is reachable, null otherwise
+    // Returns array of model name strings if Ollama is reachable, null otherwise.
+    // Auto-discovers active local Ollama endpoint (e.g. Discord Ollama sidecar on :11435 vs :11434).
     async _checkOllama() {
-        try {
-            const res = await fetch(`${this.ollamaUrl}/api/tags`, { signal: AbortSignal.timeout(3000) });
-            if (!res.ok) return null;
-            const data = await res.json();
-            return (data.models || []).map(m => m.name || m.model || '');
-        } catch {
-            return null;
+        const candidates = [...new Set([
+            this.ollamaUrl,
+            process.env.MAX_DISCORD_OLLAMA_URL,
+            'http://127.0.0.1:11435',
+            'http://127.0.0.1:11434'
+        ].filter(Boolean))];
+
+        for (const baseUrl of candidates) {
+            try {
+                const res = await fetch(`${baseUrl}/api/tags`, { signal: AbortSignal.timeout(3000) });
+                if (!res.ok) continue;
+                const data = await res.json();
+                const models = (data.models || []).map(m => m.name || m.model || '').filter(Boolean);
+                if (models.length > 0 || baseUrl === this.ollamaUrl) {
+                    this.ollamaUrl = baseUrl;
+                    return models;
+                }
+            } catch {
+                // try next candidate
+            }
         }
+        return null;
     }
 
     _validKey(key) {

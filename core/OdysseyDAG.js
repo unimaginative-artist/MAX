@@ -520,11 +520,90 @@ export class OdysseyDAG {
         // Deterministic heuristic decomposition
         const fileMatches = prompt.match(/\b(?:[\w./\\-]+\.(?:js|mjs|cjs|json|ts|py|jsx|tsx))\b/gi) || [];
         const targetFiles = [...new Set(fileMatches.filter(f => !f.startsWith('http')))];
-        const primaryFile = targetFiles[0] || defaultFiles[0] || 'index.js';
         const isRefactorOrFeature = /refactor|add|implement|update|modify|patch|build|fix/i.test(prompt);
         const hasTests = /test|spec|verify|check/i.test(prompt);
 
         const dag = new OdysseyDAG(`Plan: ${prompt.slice(0, 60)}`);
+
+        // Multi-file parallel DAG decomposition (up to 5 files)
+        if (targetFiles.length > 1) {
+            const files = targetFiles.slice(0, 5);
+            const verifyNodeIds = [];
+
+            files.forEach((file, idx) => {
+                const inspectId = `stage_0_inspect_${idx}`;
+                const modifyId = `stage_1_modify_${idx}`;
+                const verifyId = `stage_2_verify_syntax_${idx}`;
+                verifyNodeIds.push(verifyId);
+
+                dag.addNode({
+                    id: inspectId,
+                    name: `Read and inspect ${file}`,
+                    tool: 'file',
+                    action: 'read',
+                    params: { filePath: file },
+                    dependsOn: []
+                });
+
+                dag.addNode({
+                    id: modifyId,
+                    name: `Apply modifications to ${file}`,
+                    tool: 'file',
+                    action: 'replace',
+                    params: {
+                        targetFile: file,
+                        instruction: prompt,
+                        context: `{{${inspectId}.output}}`
+                    },
+                    dependsOn: [inspectId],
+                    rollback: {
+                        tool: 'file',
+                        action: 'restore',
+                        params: { targetFile: file }
+                    }
+                });
+
+                const checkCmd = file.endsWith('.py')
+                    ? `python -m py_compile ${file}`
+                    : `node --check ${file}`;
+
+                dag.addNode({
+                    id: verifyId,
+                    name: `Verify syntax for ${file}`,
+                    tool: 'shell',
+                    action: 'run',
+                    params: { command: checkCmd },
+                    dependsOn: [modifyId],
+                    validate: (output) => {
+                        if (!output) return true;
+                        if (typeof output === 'string') return !/syntaxerror/i.test(output);
+                        if (typeof output.exitCode === 'number') return output.exitCode === 0;
+                        return output.success !== false;
+                    }
+                });
+            });
+
+            if (hasTests || isRefactorOrFeature) {
+                dag.addNode({
+                    id: 'stage_3_unit_tests',
+                    name: 'Run unit test suite',
+                    tool: 'shell',
+                    action: 'run',
+                    params: { command: 'npm test' },
+                    dependsOn: verifyNodeIds,
+                    validate: (output) => {
+                        if (!output) return true;
+                        if (typeof output.exitCode === 'number') return output.exitCode === 0;
+                        if (typeof output.stderr === 'string' && /FAIL /i.test(output.stderr)) return false;
+                        return output.success !== false;
+                    }
+                });
+            }
+
+            return dag;
+        }
+
+        const primaryFile = targetFiles[0] || defaultFiles[0] || 'index.js';
 
         // Level 0: Inspect & Read targets
         dag.addNode({

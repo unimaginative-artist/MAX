@@ -45,18 +45,18 @@ process.on('exit', (code) => {
     const msg = `\n[MAX Process] 🛑 exit event fired with code ${code}\n`;
     try { writeSync(2, msg); } catch {}
 });
-process.on('SIGINT', () => {
-    const msg = '\n[MAX Process] 🛑 Received SIGINT. Shutting down gracefully...\n';
+const shutdownHooks = [];
+const handleShutdown = (sig) => {
+    const msg = `\n[MAX Process] 🛑 Received ${sig}. Shutting down gracefully...\n`;
     try { writeSync(2, msg); } catch {}
+    for (const fn of shutdownHooks) {
+        try { fn(); } catch {}
+    }
     process._allowExit = true;
     origProcessExit(0);
-});
-process.on('SIGTERM', () => {
-    const msg = '\n[MAX Process] 🛑 Received SIGTERM. Shutting down gracefully...\n';
-    try { writeSync(2, msg); } catch {}
-    process._allowExit = true;
-    origProcessExit(0);
-});
+};
+process.on('SIGINT', () => handleShutdown('SIGINT'));
+process.on('SIGTERM', () => handleShutdown('SIGTERM'));
 
 // Brain loads provider credentials from config/api-keys.env. This launcher also
 // needs its own routing and coordinator settings from the workspace .env.
@@ -112,6 +112,28 @@ await max.initialize();
 const port = process.env.MAX_PORT ? parseInt(process.env.MAX_PORT, 10) : 3100;
 await createServer(max, { port, host: '0.0.0.0' });
 console.log(`✅ MAX REST API running at http://0.0.0.0:${port}`);
+
+// Start 24/7 Quant Trading Sentinel on Machine B (Paper Simulated Mode)
+if (process.env.MAX_QUANT_SENTINEL !== 'false') {
+    try {
+        const { ClusterTradingSentinel } = await import('./core/quant/ClusterTradingSentinel.js');
+        const sentinel = new ClusterTradingSentinel({
+            somaCoreUrl: process.env.SOMA_URL || 'http://192.168.1.254:3001',
+            apiKey: process.env.MAX_PRIME_API_KEY || process.env.SOMA_API_KEY || '',
+            pollIntervalMs: Number(process.env.MAX_QUANT_POLL_MS) || 60000,
+            cooldownMs: 3600000,
+            dryRun: false
+        });
+        sentinel.start().catch((err) => {
+            console.warn(`[QuantSentinel] Background cycle warning: ${err.message}`);
+        });
+        max.quantSentinel = sentinel;
+        shutdownHooks.push(() => sentinel.stop());
+        console.log('📈 [QuantSentinel] 24/7 Cluster Trading Sentinel ONLINE on Machine B');
+    } catch (sentinelErr) {
+        console.warn(`[QuantSentinel] Failed to boot sentinel: ${sentinelErr.message}`);
+    }
+}
 
 // Announce worker readiness to Machine A coordinator
 const coordinatorUrl = process.env.MAX_COORDINATOR_URL || process.env.MAX_PRIME_URL || 'http://192.168.1.254:3100';

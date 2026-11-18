@@ -3,7 +3,7 @@
 ## 🛠️ ACTIVE GOALS
 - [ ] Propose verified repair for SOMA: Optimize ResearchSourcePolicy sampling cache
 - [ ] SOMA & Marionette recovery check (Is soma up and running I cant seem to connect)
-- [ ] Research on Reducing Memory Pressure in Arbiter Caches of SOMA
+- [ ] Reduce Memory Pressure in Autonomous Missions
 
 ## ✅ COMPLETED
 - [x] RSI Target Achieved

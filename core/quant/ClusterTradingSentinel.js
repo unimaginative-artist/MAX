@@ -47,7 +47,9 @@ export class ClusterTradingSentinel extends EventEmitter {
         this.ws = null;
         this.wsConnected = false;
         this._wsReconnectTimer = null;
+        this._wsPingTimer = null;
         this._wsStopped = false;
+        this._seenAckOrderIds = new Set();
         this.lastSignals = new Map(); // okxInstId -> { timestamp, signal }
         this.candleCache = new Map(); // okxInstId -> candles[]
         this.indicatorState = new Map(); // okxInstId -> { rsi, bb, atr, lastUpdate }
@@ -115,6 +117,13 @@ export class ClusterTradingSentinel extends EventEmitter {
                 ws.on('open', () => {
                     this.wsConnected = true;
                     clearTimeout(this._wsReconnectTimer);
+                    clearInterval(this._wsPingTimer);
+                    this._wsPingTimer = setInterval(() => {
+                        if (this.ws && this.wsConnected) {
+                            try { this.ws.ping(); } catch {}
+                        }
+                    }, 30000);
+                    if (this._wsPingTimer.unref) this._wsPingTimer.unref();
                     console.log(`[Sentinel] 🔌 WebSocket connected to SOMA at ${this.wsUrl}`);
                     try {
                         ws.send(JSON.stringify({
@@ -131,17 +140,14 @@ export class ClusterTradingSentinel extends EventEmitter {
                 ws.on('message', (raw) => {
                     try {
                         const msg = JSON.parse(raw.toString());
-                        if (msg.type === 'signal_ack' || msg.topic === 'trading.signal.ack') {
-                            this.stats.signalsAcknowledged = (this.stats.signalsAcknowledged || 0) + 1;
-                            console.log(`[Sentinel] 🎯 SOMA Auto-Executed: ${msg.decision || 'ACK'} | Order: ${msg.orderId || 'N/A'} (Fill: $${msg.fillPrice || 'N/A'}, Fee: $${msg.fee || '0'}, Notional: $${msg.notionalValue || '0'})`);
-                            this.emit('signal_ack', msg);
-                            this._recordAckToLedger(msg);
-                        }
+                        this._handleWsMessage(msg);
                     } catch {}
                 });
 
                 ws.on('close', () => {
                     this.wsConnected = false;
+                    clearInterval(this._wsPingTimer);
+                    this._wsPingTimer = null;
                     if (!this._wsStopped && this.isRunning) {
                         this._scheduleWsReconnect();
                     }
@@ -202,6 +208,32 @@ export class ClusterTradingSentinel extends EventEmitter {
         }
     }
 
+    _handleWsMessage(msg) {
+        if (!msg || typeof msg !== 'object') return false;
+        const isAck = msg.type === 'signal_ack'
+            || msg.topic === 'trading.signal.ack'
+            || msg.type === 'machine_b_signal_executed';
+        if (!isAck) return false;
+
+        const ack = (msg.type === 'machine_b_signal_executed' && msg.payload && typeof msg.payload === 'object')
+            ? msg.payload
+            : msg;
+
+        const ackKey = ack.orderId || `${ack.symbol || 'unknown'}_${ack.timestamp || ack.executedAt || ''}`;
+        if (this._seenAckOrderIds.has(ackKey)) return false;
+        this._seenAckOrderIds.add(ackKey);
+        if (this._seenAckOrderIds.size > 500) {
+            const firstKey = this._seenAckOrderIds.values().next().value;
+            this._seenAckOrderIds.delete(firstKey);
+        }
+
+        this.stats.signalsAcknowledged = (this.stats.signalsAcknowledged || 0) + 1;
+        console.log(`[Sentinel] 🎯 SOMA Auto-Executed: ${ack.decision || 'ACK'} | Order: ${ack.orderId || 'N/A'} (Fill: $${ack.fillPrice || 'N/A'}, Fee: $${ack.fee || '0'}, Notional: $${ack.notionalValue || '0'})`);
+        this.emit('signal_ack', ack);
+        this._recordAckToLedger(ack);
+        return true;
+    }
+
     /**
      * Stops the sentinel background polling and cleans up connections.
      */
@@ -209,6 +241,8 @@ export class ClusterTradingSentinel extends EventEmitter {
         this.isRunning = false;
         this._wsStopped = true;
         clearTimeout(this._wsReconnectTimer);
+        clearInterval(this._wsPingTimer);
+        this._wsPingTimer = null;
         if (this.timer) {
             clearInterval(this.timer);
             this.timer = null;
@@ -469,14 +503,7 @@ export class ClusterTradingSentinel extends EventEmitter {
                         payload: signalPayload,
                         ts: Date.now()
                     };
-                    this.ws.send(JSON.stringify(wsMessage));
-                    dispatchSuccess = true;
-                    dispatchChannel = 'websocket';
-                    targetEndpoint = this.wsUrl;
-                    this.stats.signalsDispatched++;
-                    this.stats.signalsDispatchedWs = (this.stats.signalsDispatchedWs || 0) + 1;
-                    console.log(`[Sentinel] 🚀 Signal dispatched to Machine A via WebSocket (${this.wsUrl}): ${signalPayload.side.toUpperCase()} ${signalPayload.symbol} (Conviction: ${(signalPayload.confidence * 100).toFixed(1)}%)`);
-
+                    // Persist before ws.send so fast LAN signal_ack messages never race the ledger entry
                     this._recordToLedger({
                         ...signalPayload,
                         dispatched: true,
@@ -484,6 +511,13 @@ export class ClusterTradingSentinel extends EventEmitter {
                         targetEndpoint: this.wsUrl,
                         recordedAt: new Date().toISOString()
                     });
+                    this.ws.send(JSON.stringify(wsMessage));
+                    dispatchSuccess = true;
+                    dispatchChannel = 'websocket';
+                    targetEndpoint = this.wsUrl;
+                    this.stats.signalsDispatched++;
+                    this.stats.signalsDispatchedWs = (this.stats.signalsDispatchedWs || 0) + 1;
+                    console.log(`[Sentinel] 🚀 Signal dispatched to Machine A via WebSocket (${this.wsUrl}): ${signalPayload.side.toUpperCase()} ${signalPayload.symbol} (Conviction: ${(signalPayload.confidence * 100).toFixed(1)}%)`);
                     return;
                 } catch (wsErr) {
                     console.warn(`[Sentinel] ⚠️ WebSocket dispatch error: ${wsErr.message}. Falling back to HTTP.`);
@@ -576,14 +610,24 @@ export class ClusterTradingSentinel extends EventEmitter {
             const content = fs.readFileSync(this.ledgerPath, 'utf-8');
             const ledger = JSON.parse(content || '[]');
             if (ledger.length === 0) return;
-            const latest = ledger[ledger.length - 1];
-            latest.ack = ack;
-            latest.orderId = ack.orderId;
-            latest.fillPrice = ack.fillPrice;
-            latest.fee = ack.fee;
-            latest.decision = ack.decision;
-            latest.status = ack.ok ? 'EXECUTED_BY_SOMA' : 'REJECTED_BY_SOMA';
-            latest.acknowledgedAt = new Date().toISOString();
+            let target = null;
+            for (let i = ledger.length - 1; i >= 0; i--) {
+                const entry = ledger[i];
+                if (!entry.ack && (!ack.symbol || entry.symbol === ack.symbol)) {
+                    target = entry;
+                    break;
+                }
+            }
+            if (!target) {
+                target = ledger[ledger.length - 1];
+            }
+            target.ack = ack;
+            target.orderId = ack.orderId;
+            target.fillPrice = ack.fillPrice;
+            target.fee = ack.fee;
+            target.decision = ack.decision;
+            target.status = ack.ok ? 'EXECUTED_BY_SOMA' : 'REJECTED_BY_SOMA';
+            target.acknowledgedAt = new Date().toISOString();
             fs.writeFileSync(this.ledgerPath, JSON.stringify(ledger, null, 2), 'utf-8');
         } catch (err) {
             console.error('[Sentinel] Failed to update ledger with ACK:', err.message);
