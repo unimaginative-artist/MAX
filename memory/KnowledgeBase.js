@@ -55,7 +55,7 @@ export class KnowledgeBase {
         this._db.pragma('synchronous = NORMAL');
         this._createSchema();
 
-        await this.embedder.initialize().catch(() => {});
+        this._embedderPromise = this.embedder.initialize().catch(() => {});
         this._ready = true;
 
         // Warm recent vectors asynchronously so cold boot completes in <1s without blocking FTS5/BM25
@@ -64,10 +64,11 @@ export class KnowledgeBase {
         });
 
         const { sources, chunks } = this._counts();
-        console.log(`[KnowledgeBase] ✅ ${sources} sources | ${chunks} chunks | embedder: ${this.embedder._ready ? 'ready' : 'keyword-only'} | hot-cache cap: ${this.maxInMemoryVectors}`);
+        console.log(`[KnowledgeBase] ✅ ${sources} sources | ${chunks} chunks | embedder: warming (non-blocking) | hot-cache cap: ${this.maxInMemoryVectors}`);
     }
 
     async awaitVectorsReady() {
+        await this._embedderPromise?.catch(() => {});
         if (this._vectorLoadPromise) await this._vectorLoadPromise;
     }
 
@@ -408,6 +409,7 @@ export class KnowledgeBase {
 
     async _vectorScores(query, candidateIds = []) {
         const scores = new Map();
+        await this._embedderPromise?.catch(() => {});
         if (!this.embedder._ready) return scores;
         if (this._vectors.size === 0 && candidateIds.length === 0) return scores;
         try {

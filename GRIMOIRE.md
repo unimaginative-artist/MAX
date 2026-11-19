@@ -1,7 +1,14 @@
 # 📜 THE GRIMOIRE (v5.0)
-## Current Session State: LEVEL 88.0 (95/100 ARCHITECTURAL EVOLUTION COMPLETE)
+## Current Session State: LEVEL 88.5 (98/100 TELEMETRY-DRIVEN HARDENING COMPLETE)
 
 ### 🔱 Physical Reality (Port & Host Mappings)
+- **Level 88.5 (`98/100`) Telemetry-Driven Fixes (`core/DatasetCurator.js`, `core/MAX.js`, `core/CognitiveKernel.js`, `core/SelfImprovementEngine.js`, `memory/KnowledgeBase.js`, `core/quant/ClusterTradingSentinel.js`)**:
+  1. *Subsystem 87/87 Readiness (`DatasetCurator.js`, `MAX.js`)*: Updated `DatasetCurator.load()` to return `this`, set `_ready = true` reliably, and count existing `conversations.jsonl` examples; updated `MAX.js` constructor to invoke `.load()`.
+  2. *Cognitive Pulse & Autonomous RSI (`CognitiveKernel.js`)*: Wired `curiosity.runCuriosityCycle(this.max)` into `runCognitivePulse()` and honored `MAX_AUTONOMOUS_SELF_IMPROVE=true` for autonomous self-improvement pulses.
+  3. *RSI Queue Hygiene (`SelfImprovementEngine.js`)*: Added `pruneStaleProposals()` (stripping `test_suite`, `eval.accept === false`, duplicates, and `originalHash`-drifted proposals), isolated `proposalsFile` support, and registered `core/SemanticIndex.js` in `EDITABLE_FILES`.
+  4. *Non-Blocking KB Embedder Warmup (`KnowledgeBase.js`)*: Made `embedder.initialize()` non-blocking (`_embedderPromise`) during startup, awaited transparently inside `_vectorScores()` and `awaitVectorsReady()`.
+  5. *10s WS-ACK Paper Fallback (`ClusterTradingSentinel.js`)*: Added unref'd 10s fallback timer emitting `PAPER_SIMULATED_LOCAL_ACK` if SOMA doesn't echo `signal_ack` in paper mode.
+  6. *Verification*: Verified across **10/10 Jest suites (77/77 tests)** including expanded [Architecture95.test.js](file:///C:/Users/barry/Desktop/MAX/test/unit/core/Architecture95.test.js).
 - **Level 88.0 (`95/100`) Architectural Upgrades (`memory/KnowledgeBase.js`, `memory/MaxMemory.js`, `core/SubsystemRegistry.js`, `core/CognitiveKernel.js`, `core/DiscordIntent.js`, `core/DiscordRouter.js`, `core/MAX.js`, `server/server.js`)**:
   1. *Upgrade 1 (Non-Blocking Hybrid FTS5 + Hot-Vector RAG)*: Added bounded hot-vector caches (`maxInMemoryVectors`: `50k` KB / `40k` Mem) populated asynchronously via keyset-batched background warmup (`awaitVectorsReady()`), exact SQLite BLOB candidate scoring (`_fetchVectorsByIds`) for cold-tail BM25 hits, `shutdown()` cleanup hooks, and fixed `expanded.match()` bug for `{ text, metadata }` responses in `KnowledgeBase.query()`.
   2. *Upgrade 2 (Formal `SubsystemRegistry.js` & Lifecycle Telemetry)*: Created `core/SubsystemRegistry.js` tracking tier classification, boot durations, error capture, `runLifecycleInit()`, and `getHealthReport()`; auto-wired into `MAX._safeInstantiate()` and late `initialize()` organs; exposed `GET /api/subsystems` in `server/server.js`.

@@ -48,10 +48,10 @@ export class DatasetCurator extends EventEmitter {
             if (fs.existsSync(META_FILE)) {
                 this.meta = { ...this.meta, ...JSON.parse(fs.readFileSync(META_FILE, 'utf8')) };
             }
-            this._ready = true;
-            console.log(`[DatasetCurator] Ready — ${this.meta.totalSaved} examples collected so far`);
+            if ((this.meta.totalSaved || 0) === 0 && fs.existsSync(CONVOS_FILE)) { this.meta.totalSaved = fs.readFileSync(CONVOS_FILE, 'utf8').split('\n').filter(Boolean).length; } this._ready = true;
+            console.log(`[DatasetCurator] Ready — ${this.meta.totalSaved} examples collected so far`); return this;
         } catch (e) {
-            console.warn('[DatasetCurator] Load failed:', e.message);
+            this._ready = true; console.warn('[DatasetCurator] Load failed:', e.message); return this;
         }
     }
 

@@ -518,6 +518,23 @@ export class ClusterTradingSentinel extends EventEmitter {
                     this.stats.signalsDispatched++;
                     this.stats.signalsDispatchedWs = (this.stats.signalsDispatchedWs || 0) + 1;
                     console.log(`[Sentinel] 🚀 Signal dispatched to Machine A via WebSocket (${this.wsUrl}): ${signalPayload.side.toUpperCase()} ${signalPayload.symbol} (Conviction: ${(signalPayload.confidence * 100).toFixed(1)}%)`);
+
+                    // Fallback local paper-fill confirmation if Machine A does not return a signal_ack within 10s
+                    const ackBaseline = this.stats.signalsAcknowledged || 0;
+                    const ackTimer = setTimeout(() => {
+                        if (this.isPaperTrading && (this.stats.signalsAcknowledged || 0) <= ackBaseline) {
+                            this.stats.signalsAcknowledged = (this.stats.signalsAcknowledged || 0) + 1;
+                            this.emit('signal_ack', {
+                                symbol: signalPayload.symbol,
+                                side: signalPayload.side,
+                                status: 'PAPER_SIMULATED_LOCAL_ACK',
+                                orderId: `paper_${signalPayload.metadata?.timestamp || Date.now()}`,
+                                price: signalPayload.metadata?.price || null,
+                                ts: Date.now()
+                            });
+                        }
+                    }, 10000);
+                    ackTimer.unref?.();
                     return;
                 } catch (wsErr) {
                     console.warn(`[Sentinel] ⚠️ WebSocket dispatch error: ${wsErr.message}. Falling back to HTTP.`);

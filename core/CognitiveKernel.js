@@ -55,6 +55,8 @@ export class CognitiveKernel {
                         const curiosity = this._resolve('curiosity') || this._resolve('agentLoop');
                         if (typeof curiosity?.runCycle === 'function') {
                             results.curiosity = { ran: true, out: await curiosity.runCycle(options) };
+                        } else if (typeof curiosity?.runCuriosityCycle === 'function') {
+                            results.curiosity = { ran: true, out: await curiosity.runCuriosityCycle(this.max) };
                         } else if (typeof curiosity?.tick === 'function') {
                             results.curiosity = { ran: true, out: await curiosity.tick(options) };
                         } else {
@@ -62,9 +64,10 @@ export class CognitiveKernel {
                         }
                     } else if (phase === 'selfImprovement') {
                         const rsi = this._resolve('selfImprovement');
+                        const allowSelfMod = options.allowSelfModification ?? (process.env.MAX_AUTONOMOUS_SELF_IMPROVE === 'true');
                         if (!rsi) {
                             results.selfImprovement = { ran: false, reason: 'unavailable' };
-                        } else if (options.allowSelfModification && typeof rsi.runAutonomousCycle === 'function') {
+                        } else if (allowSelfMod && typeof rsi.runAutonomousCycle === 'function') {
                             results.selfImprovement = { ran: true, out: await rsi.runAutonomousCycle(options) };
                         } else {
                             results.selfImprovement = {

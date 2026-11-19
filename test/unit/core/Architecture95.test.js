@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -7,6 +8,8 @@ import { SubsystemRegistry } from '../../../core/SubsystemRegistry.js';
 import { CognitiveKernel } from '../../../core/CognitiveKernel.js';
 import { classifyDiscordIntent, classifyDiscordIntentWithBrain } from '../../../core/DiscordIntent.js';
 import { DiscordRouter } from '../../../core/DiscordRouter.js';
+import { DatasetCurator } from '../../../core/DatasetCurator.js';
+import { SelfImprovementEngine } from '../../../core/SelfImprovementEngine.js';
 
 function makeTmpDir(prefix = 'max-arch95-') {
     return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -306,6 +309,64 @@ describe('Level 88.0 Architecture (95/100 Upgrades)', () => {
             expect(prompt).toContain('SOMA Machine A link: online');
             expect(prompt).toContain('API.port: MAX listens on 3100');
             expect(prompt).toContain('Barry prefers concise engineering telemetry.');
+        });
+    });
+
+    describe('Level 88.5 Telemetry-Driven Upgrades', () => {
+        test('DatasetCurator.load() activates ready state and syncs existing dataset count', () => {
+            const curator = new DatasetCurator({}).load();
+            expect(curator).toBeInstanceOf(DatasetCurator);
+            expect(curator._ready).toBe(true);
+            const status = curator.getStatus();
+            expect(status.ready).toBe(true);
+            if (status.export.totalExamples > 0) {
+                expect(status.totalSaved).toBeGreaterThan(0);
+            }
+        });
+
+        test('SelfImprovementEngine.pruneStaleProposals() strips test_suite, failed-eval, and hash-drifted proposals', () => {
+            const dir = makeTmpDir('max-rsi-prune-');
+            try {
+                const targetFile = path.join(dir, 'sample.js');
+                fs.writeFileSync(targetFile, 'export const v = 2;\n', 'utf8');
+                const currentHash = crypto.createHash('sha256').update('export const v = 2;\n').digest('hex');
+                const staleHash = crypto.createHash('sha256').update('export const v = 1;\n').digest('hex');
+
+                const proposalsFile = path.join(dir, 'pending_proposals.json');
+                fs.writeFileSync(proposalsFile, JSON.stringify([
+                    { id: 'p_test', file: targetFile, instruction: 'test entry', source: 'test_suite', status: 'pending' },
+                    { id: 'p_bad_eval', file: targetFile, instruction: 'bad eval', source: 'curiosity_auto', status: 'pending', eval: { accept: false } },
+                    { id: 'p_drifted', file: targetFile, instruction: 'old hash', source: 'curiosity_auto', status: 'pending', originalHash: staleHash },
+                    { id: 'p_valid', file: targetFile, instruction: 'keep me', source: 'curiosity_auto', status: 'pending', originalHash: currentHash }
+                ], null, 2), 'utf8');
+
+                const engine = new SelfImprovementEngine({ config: { proposalsFile } });
+                const remaining = engine.list();
+                expect(remaining).toHaveLength(1);
+                expect(remaining[0].id).toBe('p_valid');
+            } finally {
+                fs.rmSync(dir, { recursive: true, force: true });
+            }
+        });
+
+        test('CognitiveKernel.runCognitivePulse() invokes curiosity.runCuriosityCycle(max)', async () => {
+            let receivedMax = null;
+            const mockMax = {
+                _chatBusy: false,
+                curiosity: {
+                    runCuriosityCycle: async (m) => {
+                        receivedMax = m;
+                        return { label: 'Explore: async pipelines' };
+                    }
+                }
+            };
+
+            const kernel = new CognitiveKernel(mockMax);
+            const res = await kernel.runCognitivePulse({ phases: ['curiosity'] });
+            expect(res.ok).toBe(true);
+            expect(res.phasesRan).toEqual(['curiosity']);
+            expect(receivedMax).toBe(mockMax);
+            expect(res.results.curiosity.out.label).toBe('Explore: async pipelines');
         });
     });
 });

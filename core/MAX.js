@@ -299,7 +299,7 @@ export class MAX extends EventEmitter {
         this.evalGate        = config.evalGate === false ? null : this._safeInstantiate('evalGate', () => new EvalGate({ minDelta: Number(process.env.MAX_EVAL_MIN_DELTA || 0) }));
         this.deepThought     = this._safeInstantiate('deepThought', () => new DeepThoughtEngine(this));
         this.modelTrainer    = this._safeInstantiate('modelTrainer', () => new ModelTrainer(this));
-        this.datasetCurator  = this._safeInstantiate('datasetCurator', () => new DatasetCurator(this));
+        this.datasetCurator  = this._safeInstantiate('datasetCurator', () => new DatasetCurator(this).load());
         this.selfImprovement = this._safeInstantiate('selfImprovement', () => new SelfImprovementEngine(this));
         this.security        = this._safeInstantiate('security', () => new SecurityCouncil(this));
         this.securityPack    = this._safeInstantiate('securityPack', () => new SecurityExpertisePack());

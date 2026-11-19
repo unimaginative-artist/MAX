@@ -56,6 +56,7 @@ const EDITABLE_FILES = {
     'core/DeepUserModel.js':                'Long-term operator cognitive and temporal user model',
     'core/PoseidonResearch.js':             'Deep research discovery and SOMA capability architecting',
     'core/SelfCodeInspector.js':            'Source code inspection and structural marker detection',
+    'core/SemanticIndex.js':                'Workspace vector search and L1 LRU query cache',
     'tools/BrowserTool.js':                 'Playwright headless browser automation and SOMA copilot streaming',
     'tools/ShellTool.js':                   'Shell execution, blocked command patterns',
     'tools/WebTool.js':                     'Web search and page fetching logic',
@@ -76,10 +77,15 @@ export class SelfImprovementEngine extends EventEmitter {
         this._loadPersistedProposals();
     }
 
+    _getProposalsFile() {
+        return this.max?.config?.proposalsFile || PROPOSALS_FILE;
+    }
+
     _loadPersistedProposals() {
         try {
-            if (existsSync(PROPOSALS_FILE)) {
-                const raw = readFileSync(PROPOSALS_FILE, 'utf8');
+            const proposalsFile = this._getProposalsFile();
+            if (existsSync(proposalsFile)) {
+                const raw = readFileSync(proposalsFile, 'utf8');
                 if (raw) {
                     const list = JSON.parse(raw);
                     if (Array.isArray(list)) {
@@ -91,19 +97,76 @@ export class SelfImprovementEngine extends EventEmitter {
                     }
                 }
             }
+            this.pruneStaleProposals();
         } catch (err) {
             console.warn('[SelfImprovement] Failed to load persisted proposals from disk:', err.message);
         }
     }
 
+    /**
+     * Remove synthetic test_suite leftovers, failed-eval proposals, duplicate instructions,
+     * and proposals whose target file has drifted from originalHash on disk.
+     */
+    pruneStaleProposals() {
+        let pruned = 0;
+        const seenKeys = new Set();
+        const allowTestSuite = Boolean(this.max?.config?.allowTestSuiteProposals);
+
+        for (const [id, prop] of [...this._proposals.entries()]) {
+            let staleReason = null;
+
+            if (!prop || prop.status !== 'pending') {
+                staleReason = 'non_pending';
+            } else if (prop.source === 'test_suite' && !allowTestSuite) {
+                staleReason = 'synthetic_test_suite';
+            } else if (prop.eval && prop.eval.accept === false) {
+                staleReason = 'eval_rejected';
+            } else {
+                const dedupeKey = `${prop.file || ''}::${prop.instruction || ''}`;
+                if (seenKeys.has(dedupeKey)) {
+                    staleReason = 'duplicate';
+                } else {
+                    seenKeys.add(dedupeKey);
+                }
+            }
+
+            if (!staleReason && prop?.originalHash && prop?.file) {
+                try {
+                    const absPath = path.resolve(process.cwd(), prop.file);
+                    if (existsSync(absPath)) {
+                        const raw = readFileSync(absPath, 'utf8');
+                        const rawHash = crypto.createHash('sha256').update(raw).digest('hex');
+                        const normHash = crypto.createHash('sha256').update(raw.replace(/\r\n/g, '\n')).digest('hex');
+                        if (rawHash !== prop.originalHash && normHash !== prop.originalHash) {
+                            staleReason = 'original_hash_mismatch';
+                        }
+                    }
+                } catch { /* keep if unreadable */ }
+            }
+
+            if (staleReason) {
+                this._proposals.delete(id);
+                pruned++;
+            }
+        }
+
+        if (pruned > 0) {
+            this._savePersistedProposals();
+            console.log(`[SelfImprovement] 🧹 Pruned ${pruned} stale/synthetic proposal(s) (${this._proposals.size} pending)`);
+        }
+
+        return { pruned, remaining: this._proposals.size };
+    }
+
     _savePersistedProposals() {
         try {
-            const dir = path.dirname(PROPOSALS_FILE);
+            const proposalsFile = this._getProposalsFile();
+            const dir = path.dirname(proposalsFile);
             if (!existsSync(dir)) {
                 mkdirSync(dir, { recursive: true });
             }
             const data = [...this._proposals.values()].filter(p => p && p.status === 'pending');
-            writeFileSync(PROPOSALS_FILE, JSON.stringify(data, null, 2), 'utf8');
+            writeFileSync(proposalsFile, JSON.stringify(data, null, 2), 'utf8');
         } catch (err) {
             console.warn('[SelfImprovement] Failed to persist proposals to disk:', err.message);
         }
@@ -1048,6 +1111,7 @@ Respond ONLY in JSON format:
     }
 
     async runAutonomousCycle() {
+        this.pruneStaleProposals();
         if (this.max?._chatBusy || this.max?.agentLoop?._running) {
             return { ran: false, reason: 'busy' };
         }
