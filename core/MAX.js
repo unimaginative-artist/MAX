@@ -120,6 +120,9 @@ import { DeepUserModel }    from './DeepUserModel.js';
 import { DiscordFinanceRadar } from './DiscordFinanceRadar.js';
 import { LiveBenchmarkScraper } from './LiveBenchmarkScraper.js';
 import { LongHorizonPlanner } from './LongHorizonPlanner.js';
+import { SubsystemRegistry }   from './SubsystemRegistry.js';
+import { CognitiveKernel }     from './CognitiveKernel.js';
+import { DiscordRouter }       from './DiscordRouter.js';
 import fs                         from 'fs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -180,14 +183,62 @@ export class MAX extends EventEmitter {
         this.persona   = new PersonaEngine();
         this.muse      = new MuseEngine();
         this._subsystemErrors = [];
+        this.subsystems = new SubsystemRegistry(this);
+
+        const inferSubsystemTier = (name) => {
+            const tiers = {
+                memory: 'memory', kb: 'memory', profile: 'memory', vector: 'memory',
+                semanticIndex: 'memory', somaMiner: 'memory', contextPager: 'memory',
+                verifiedKnowledge: 'memory', deepUserModel: 'memory', longitudinal: 'memory',
+                cognitive: 'cognitive', attention: 'cognitive', reflection: 'cognitive',
+                odyssey: 'cognitive', oracle: 'cognitive', sovereign: 'cognitive',
+                deepThought: 'cognitive', dialectic: 'cognitive', selfImprovement: 'cognitive',
+                cognitiveKernel: 'cognitive', longHorizon: 'cognitive', world: 'cognitive',
+                curiosity: 'cognitive', persona: 'cognitive', muse: 'cognitive',
+                agentLoop: 'execution', hydra: 'execution', agentManager: 'execution',
+                selfEditor: 'execution', workspaceEdits: 'execution', supervisor: 'execution',
+                sweBench: 'execution', lab: 'execution', debugLoop: 'execution',
+                tools: 'execution', edge: 'execution', mcp: 'execution',
+                healthMonitor: 'telemetry', diagnostics: 'telemetry', sentinel: 'telemetry',
+                ci: 'telemetry', economics: 'telemetry', evalGate: 'telemetry', statusResolver: 'telemetry',
+                financeRadar: 'finance', quantSentinel: 'finance',
+                soma: 'comms', notifier: 'comms', discordRouter: 'comms', social: 'comms'
+            };
+            return tiers[name] || 'core';
+        };
+
+        for (const [coreName, coreInst] of [
+            ['brain', this.brain],
+            ['agentBrain', this.agentBrain],
+            ['drive', this.drive],
+            ['curiosity', this.curiosity],
+            ['persona', this.persona],
+            ['muse', this.muse]
+        ]) {
+            this.subsystems.register(coreName, coreInst, { tier: inferSubsystemTier(coreName) });
+        }
 
         // Helper to safely instantiate subsystems without crashing the entire process on single-organ failure
-        this._safeInstantiate = (name, fn) => {
+        this._safeInstantiate = (name, fn, tier = null) => {
+            const resolvedTier = tier || inferSubsystemTier(name);
+            const t0 = Date.now();
             try {
-                return fn();
+                const instance = fn();
+                this.subsystems.register(name, instance, {
+                    tier: resolvedTier,
+                    bootDurationMs: Date.now() - t0,
+                    status: instance ? 'ready' : 'offline'
+                });
+                return instance;
             } catch (err) {
                 console.warn(`[MAX] ⚠️ Subsystem "${name}" failed to instantiate: ${err.message}. Booting without it.`);
                 this._subsystemErrors.push({ name, error: err.message, ts: new Date().toISOString() });
+                this.subsystems.register(name, null, {
+                    tier: resolvedTier,
+                    bootDurationMs: Date.now() - t0,
+                    error: err.message,
+                    status: 'degraded'
+                });
                 return null;
             }
         };
@@ -295,6 +346,8 @@ export class MAX extends EventEmitter {
         this.financeRadar      = this._safeInstantiate('financeRadar', () => new DiscordFinanceRadar(this));
         this.benchmarkScraper  = this._safeInstantiate('benchmarkScraper', () => new LiveBenchmarkScraper(this));
         this.longHorizon       = this._safeInstantiate('longHorizon', () => new LongHorizonPlanner());
+        this.cognitiveKernel   = this._safeInstantiate('cognitiveKernel', () => new CognitiveKernel(this));
+        this.discordRouter     = this._safeInstantiate('discordRouter', () => new DiscordRouter(this));
 
         // State flags
         this.isThinking       = false;
@@ -754,28 +807,14 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
             this.deepUserModel?.save?.();
             const userModelCtx = this.deepUserModel?.getContext?.() || '';
 
-            // Ground casual & technical Discord chat in real live daemon state
-            const activeJobs = this.jobStore?.listActiveUserJobs?.({ owner: 'MAX' }) || [];
-            const recentGoals = (this.goals?.getCompleted?.()?.slice(-3) || [])
-                .filter(g => g.visibility !== 'internal' && g.title);
-            const quant = this.quantSentinel?.getStatus?.();
-            const liveStateLines = [
-                `Active jobs: ${activeJobs.length > 0 ? activeJobs.slice(0, 2).map(j => j.task).join('; ') : 'none'}`,
-                `Recent completed goals: ${recentGoals.length > 0 ? recentGoals.map(g => g.title).join('; ') : 'none recorded'}`,
-                `Quant Sentinel (paper): ${quant?.isRunning ? `running (${quant.stats?.totalPolls || 0} polls, ${quant.stats?.signalsDetected || 0} signals)` : 'idle'}`,
-                `SOMA Machine A link: ${this.soma?.available ? 'online' : 'offline'}`
-            ];
-
-            const systemPrompt = [
-                'You are MAX — Barry\'s autonomous AI partner running on Machine B alongside SOMA on Machine A.',
-                'Talk like a sharp, grounded teammate in Discord: natural, direct, conversational, and concise (1-3 sentences for casual chat unless asked for detail).',
-                'NEVER start with "As a software engineer" or "As an AI", NEVER invent textbook examples about queues/timeouts/retries, and NEVER use corporate filler.',
-                'Only mention tasks, trades, tests, or system status that appear in Live State below or conversation history.',
-                '',
-                'Live State:',
-                ...liveStateLines,
-                userModelCtx
-            ].filter(Boolean).join('\n');
+            // Ground casual & technical Discord chat via extracted DiscordRouter telemetry builder
+            const systemPrompt = this.discordRouter?.buildLiveSystemPrompt
+                ? this.discordRouter.buildLiveSystemPrompt(this, { content, userModelCtx })
+                : [
+                    'You are MAX — Barry\'s autonomous AI partner running on Machine B alongside SOMA on Machine A.',
+                    'Only mention tasks, trades, tests, or system status grounded in conversation history.',
+                    userModelCtx
+                ].filter(Boolean).join('\n');
             const userTurnContent = `${content}${liveWebEvidence ? `\n\nUse and cite the following search results as evidence:${liveWebEvidence.slice(0, 4400)}` : ''}`;
             const messages = [
                 { role: 'system', content: systemPrompt },
@@ -907,6 +946,29 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
         this.swarm     = new SwarmCoordinator(this.brain, this.tools);
         this.heartbeat = new Heartbeat(this);
         this.scheduler = new Scheduler(this);
+
+        // Register late-initialized organs in formal SubsystemRegistry
+        if (this.subsystems) {
+            const lateEntries = [
+                ['outcomes', this.outcomes, 'telemetry'],
+                ['reasoning', this.reasoning, 'cognitive'],
+                ['goals', this.goals, 'cognitive'],
+                ['agentLoop', this.agentLoop, 'execution'],
+                ['evolution', this.evolution, 'cognitive'],
+                ['toolCreator', this.toolCreator, 'execution'],
+                ['selfInspector', this.selfInspector, 'cognitive'],
+                ['reflection', this.reflection, 'cognitive'],
+                ['jobStore', this.jobStore, 'execution'],
+                ['executionReporter', this.executionReporter, 'comms'],
+                ['swarm', this.swarm, 'execution'],
+                ['heartbeat', this.heartbeat, 'core'],
+                ['scheduler', this.scheduler, 'core'],
+                ['quantSentinel', this.quantSentinel, 'finance']
+            ];
+            for (const [subName, subInst, subTier] of lateEntries) {
+                if (subInst) this.subsystems.register(subName, subInst, { tier: subTier, status: 'ready' });
+            }
+        }
 
         // Background jobs and integrations are registered just before the
         // scheduler starts (in _scheduleBackgroundLoops), not here.
@@ -1370,6 +1432,7 @@ Actions:
         this.scheduler.addJob({ id: 'health_monitor_check', label: 'HealthMonitor: component self-checks', every: '5m', type: 'custom', handler: () => this.healthMonitor?.runChecks?.() });
         this.scheduler.addJob({ id: 'longitudinal_snapshot', label: 'LongitudinalSelf: state snapshot', every: '24h', type: 'custom', handler: () => this.longitudinal?.takeSnapshot?.() });
         this.scheduler.addJob({ id: 'rsi_autonomous_scan', label: 'RSI: autonomous code inspection & proposal', every: '6h', type: 'custom', handler: () => this.selfImprovement?.runAutonomousCycle?.() });
+        this.scheduler.addJob({ id: 'cognitive_pulse', label: 'CognitiveKernel: coordinated pulse (yields on chat)', every: '20m', type: 'custom', handler: () => this.cognitiveKernel?.runCognitivePulse({ phases: isLocalFirst ? ['curiosity', 'selfImprovement'] : ['curiosity', 'selfImprovement', 'sovereign'] }) });
 
         if (!isLocalFirst) {
             this.scheduler.addJob({ id: 'reflection', label: 'System self-reflection', every: '30m', handler: () => this.reflection.forceReflect() });

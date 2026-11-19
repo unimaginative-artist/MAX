@@ -30,8 +30,14 @@ export class MaxMemory {
 
         // Three tiers
         this._hot     = new Map();              // id → { content, metadata, ts }
-        this._vectors = new Map();              // id → float array (384)
+        this._vectors = new Map();              // id → float array (384) bounded hot cache
         this._db      = null;
+
+        this.maxInMemoryVectors = config.maxInMemoryVectors ?? 40000;
+        this._vectorsLoaded     = false;
+        this._vectorLoadPromise = null;
+        this._totalVectorsInDb  = null;
+        this._closed            = false;
 
         this._vectorsDirty = false;
         this._dirtyVectorIds = new Set();
@@ -58,8 +64,10 @@ export class MaxMemory {
         this._db.pragma('synchronous = NORMAL');
         this._createSchema();
 
-        // Warm tier — load existing vectors from disk
-        await this._loadVectors();
+        // Warm tier — stream top vectors asynchronously so cold boot isn't blocked
+        this._vectorLoadPromise = this._loadVectors().finally(() => {
+            this._vectorsLoaded = true;
+        });
 
         // Start background jobs
         this._startPersistence();
@@ -68,7 +76,11 @@ export class MaxMemory {
         // Try to load embedder (non-blocking — falls back to keyword search if missing)
         this.embedder.initialize().catch(() => {});
 
-        console.log(`[Memory] ✅ Online — ${this._countMemories()} memories | vectors: ${this._vectors.size}`);
+        console.log(`[Memory] ✅ Online — ${this._countMemories()} memories | hot-vector cap: ${this.maxInMemoryVectors} (async warmup)`);
+    }
+
+    async awaitVectorsReady() {
+        if (this._vectorLoadPromise) await this._vectorLoadPromise;
     }
 
     _createSchema() {
@@ -176,11 +188,10 @@ export class MaxMemory {
     async recall(query, { topK = 8, type = null } = {}) {
         if (!query?.trim()) return [];
 
-        // Run BM25 and vector search in parallel, then fuse scores
-        const [bm25Results, vectorScores] = await Promise.all([
-            this._bm25Search(query, topK * 2, type),
-            this._vectorScores(query)
-        ]);
+        // Run BM25 first, then score hot vectors + any cold SQLite candidate vectors
+        const bm25Results = await Promise.resolve(this._bm25Search(query, topK * 2, type));
+        const bm25CandidateIds = bm25Results.map(r => r.id);
+        const vectorScores = await this._vectorScores(query, bm25CandidateIds);
 
         if (bm25Results.length === 0 && vectorScores.size === 0) return [];
 
@@ -296,14 +307,55 @@ export class MaxMemory {
         }
     }
 
+    _fetchVectorsByIds(ids = []) {
+        const result = new Map();
+        if (!this._db || this._closed || !Array.isArray(ids) || ids.length === 0) return result;
+        const missing = [];
+        for (const id of ids) {
+            if (!id) continue;
+            if (this._vectors.has(id)) {
+                result.set(id, this._vectors.get(id));
+            } else {
+                missing.push(id);
+            }
+        }
+        if (missing.length === 0) return result;
+
+        const CHUNK = 500;
+        for (let i = 0; i < missing.length; i += CHUNK) {
+            const slice = missing.slice(i, i + CHUNK);
+            const placeholders = slice.map(() => '?').join(',');
+            const rows = this._db.prepare(
+                `SELECT id, vector FROM memory_vectors WHERE id IN (${placeholders})`
+            ).all(...slice);
+            for (const row of rows) {
+                const buf = row.vector;
+                const f32 = new Float32Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
+                result.set(row.id, f32);
+            }
+        }
+        return result;
+    }
+
     // ── Vector cosine scores (returns Map id→score) ───────────────────────
-    async _vectorScores(query) {
+    async _vectorScores(query, candidateIds = []) {
         const scores = new Map();
-        if (!this.embedder._ready || this._vectors.size === 0) return scores;
+        if (!this.embedder._ready) return scores;
+        if (this._vectors.size === 0 && candidateIds.length === 0) return scores;
 
         try {
             const queryVec = await this.embedder.embed(query);
             if (!queryVec) return scores;
+
+            // Score any BM25 candidates whose vectors aren't in the hot cache directly from SQLite
+            const coldIds = candidateIds.filter(id => id && !this._vectors.has(id));
+            if (coldIds.length > 0) {
+                const coldVecs = this._fetchVectorsByIds(coldIds);
+                for (const [id, vec] of coldVecs) {
+                    const s = Embedder.cosine(queryVec, vec);
+                    if (s > 0.25) scores.set(id, s);
+                }
+            }
 
             let count = 0;
             const BATCH_SIZE = 500;
@@ -547,18 +599,45 @@ export class MaxMemory {
 
     async _loadVectors() {
         try {
-            const countRow = this._db.prepare('SELECT COUNT(*) as c FROM memory_vectors').get();
+            if (!this._db || this._closed) return;
+            let countRow = this._db.prepare('SELECT COUNT(*) as c FROM memory_vectors').get();
             if ((!countRow || countRow.c === 0) && fs.existsSync(this.vectorPath)) {
                 await this._migrateLegacyVectors();
+                if (!this._db || this._closed) return;
+                countRow = this._db.prepare('SELECT COUNT(*) as c FROM memory_vectors').get();
             }
 
-            const rows = this._db.prepare('SELECT id, vector FROM memory_vectors').all();
-            for (const row of rows) {
-                const buf = row.vector;
-                const f32 = new Float32Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
-                this._vectors.set(row.id, f32);
+            this._totalVectorsInDb = countRow?.c || 0;
+            if (this.maxInMemoryVectors <= 0 || this._totalVectorsInDb === 0) {
+                console.log(`[Memory] Vector hot-cache size: 0 (${this._totalVectorsInDb} total in SQLite; cold candidate fallback active)`);
+                return;
             }
-            console.log(`[Memory] Loaded ${this._vectors.size} vectors from SQLite BLOB storage`);
+
+            // Stream only the most recent vectors up to maxInMemoryVectors via keyset batches
+            // (keeps this._db completely idle between setImmediate yields so queries never hit busy errors)
+            const BATCH = 5000;
+            const stmt = this._db.prepare('SELECT rowid, id, vector FROM memory_vectors WHERE rowid < ? ORDER BY rowid DESC LIMIT ?');
+            let cursor = Number.MAX_SAFE_INTEGER;
+            let loaded = 0;
+
+            while (loaded < this.maxInMemoryVectors) {
+                if (this._closed || !this._db) return;
+                const take = Math.min(BATCH, this.maxInMemoryVectors - loaded);
+                const rows = stmt.all(cursor, take);
+                if (rows.length === 0) break;
+
+                for (const row of rows) {
+                    const buf = row.vector;
+                    const f32 = new Float32Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
+                    this._vectors.set(row.id, f32);
+                    cursor = row.rowid;
+                    loaded++;
+                }
+
+                if (rows.length < take || loaded >= this.maxInMemoryVectors) break;
+                await new Promise(resolve => setImmediate(resolve));
+            }
+            console.log(`[Memory] Loaded ${this._vectors.size}/${this._totalVectorsInDb} vectors into warm cache (SQLite BLOB fallback for cold tail)`);
         } catch (err) {
             console.warn(`[Memory] ⚠️ Vector loading failed: ${err.message}`);
         }
@@ -605,8 +684,10 @@ export class MaxMemory {
     }
 
     async shutdown() {
+        this._closed = true;
         clearInterval(this._persistTimer);
         clearInterval(this._cleanupTimer);
+        await this.awaitVectorsReady().catch(() => {});
         await this._persistVectors();
     }
 
@@ -616,6 +697,8 @@ export class MaxMemory {
             totalMemories:     this._countMemories(),
             conversationTurns: this._db.prepare('SELECT COUNT(*) as c FROM conversations').get()?.c || 0,
             vectorCount:       this._vectors.size,
+            totalVectorsInDb:  this._totalVectorsInDb ?? this._vectors.size,
+            vectorsLoaded:     this._vectorsLoaded,
             embeddingReady:    this.embedder._ready,
             hotSize:           this._hot.size,
             metrics:           this.metrics

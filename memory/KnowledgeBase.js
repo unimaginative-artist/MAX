@@ -34,9 +34,14 @@ export class KnowledgeBase {
     constructor(config = {}) {
         this.dbPath    = config.dbPath || path.join(process.cwd(), '.max', 'knowledge.db');
         this.embedder  = new Embedder();
-        this._vectors  = new Map();   // chunkId → float[]
+        this._vectors  = new Map();   // chunkId → float[] (bounded hot vector cache)
         this._dirtyVectorIds   = new Set();
         this._deletedVectorIds = new Set();
+        this.maxInMemoryVectors = config.maxInMemoryVectors ?? 50000;
+        this._vectorsLoaded    = false;
+        this._vectorLoadPromise = null;
+        this._totalVectorsInDb = null;
+        this._closed   = false;
         this._db       = null;
         this._ready    = false;
     }
@@ -51,11 +56,19 @@ export class KnowledgeBase {
         this._createSchema();
 
         await this.embedder.initialize().catch(() => {});
-        await this._loadVectors();
+        this._ready = true;
+
+        // Warm recent vectors asynchronously so cold boot completes in <1s without blocking FTS5/BM25
+        this._vectorLoadPromise = this._loadVectors().finally(() => {
+            this._vectorsLoaded = true;
+        });
 
         const { sources, chunks } = this._counts();
-        console.log(`[KnowledgeBase] ✅ ${sources} sources | ${chunks} chunks | embedder: ${this.embedder._ready ? 'ready' : 'keyword-only'}`);
-        this._ready = true;
+        console.log(`[KnowledgeBase] ✅ ${sources} sources | ${chunks} chunks | embedder: ${this.embedder._ready ? 'ready' : 'keyword-only'} | hot-cache cap: ${this.maxInMemoryVectors}`);
+    }
+
+    async awaitVectorsReady() {
+        if (this._vectorLoadPromise) await this._vectorLoadPromise;
     }
 
 
@@ -290,7 +303,8 @@ export class KnowledgeBase {
                     `Generate 2 alternative search queries for this question. Return ONLY a JSON array of strings.\nQuestion: ${question}`,
                     { temperature: 0.4, maxTokens: 100, tier: 'fast' }
                 );
-                const match = expanded.match(/\[[\s\S]*?\]/);
+                const expandedText = typeof expanded === 'string' ? expanded : (expanded?.text || '');
+                const match = expandedText.match(/\[[\s\S]*?\]/);
                 if (match) {
                     const variants = JSON.parse(match[0]);
                     queries.push(...variants.slice(0, 2).filter(q => typeof q === 'string'));
@@ -302,10 +316,9 @@ export class KnowledgeBase {
         const scoreMap = new Map();  // chunkId â†’ best combined score
 
         for (const q of queries) {
-            const [bm25, vecScores] = await Promise.all([
-                this._bm25(q, topK * 2),
-                this._vectorScores(q)
-            ]);
+            const bm25 = this._bm25(q, topK * 2);
+            const candidateIds = bm25.map(r => r.id);
+            const vecScores = await this._vectorScores(q, candidateIds);
 
             // Collect all candidate chunk IDs
             const candidates = new Set([...bm25.map(r => r.id), ...vecScores.keys()]);
@@ -363,12 +376,53 @@ export class KnowledgeBase {
         } catch { return []; }
     }
 
-    async _vectorScores(query) {
+    _fetchVectorsByIds(ids = []) {
+        const result = new Map();
+        if (!this._db || this._closed || !Array.isArray(ids) || ids.length === 0) return result;
+        const missing = [];
+        for (const id of ids) {
+            if (!id) continue;
+            if (this._vectors.has(id)) {
+                result.set(id, this._vectors.get(id));
+            } else {
+                missing.push(id);
+            }
+        }
+        if (missing.length === 0) return result;
+
+        const CHUNK = 500;
+        for (let i = 0; i < missing.length; i += CHUNK) {
+            const slice = missing.slice(i, i + CHUNK);
+            const placeholders = slice.map(() => '?').join(',');
+            const rows = this._db.prepare(
+                `SELECT id, vector FROM kb_vectors WHERE id IN (${placeholders})`
+            ).all(...slice);
+            for (const row of rows) {
+                const buf = row.vector;
+                const f32 = new Float32Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
+                result.set(row.id, f32);
+            }
+        }
+        return result;
+    }
+
+    async _vectorScores(query, candidateIds = []) {
         const scores = new Map();
-        if (!this.embedder._ready || this._vectors.size === 0) return scores;
+        if (!this.embedder._ready) return scores;
+        if (this._vectors.size === 0 && candidateIds.length === 0) return scores;
         try {
             const qVec = await this.embedder.embed(query);
             if (!qVec) return scores;
+
+            // Score any BM25 candidates absent from hot cache directly via SQLite BLOB lookup
+            const coldIds = candidateIds.filter(id => id && !this._vectors.has(id));
+            if (coldIds.length > 0) {
+                const coldVecs = this._fetchVectorsByIds(coldIds);
+                for (const [id, vec] of coldVecs) {
+                    const s = Embedder.cosine(qVec, vec);
+                    if (s > 0.25) scores.set(id, s);
+                }
+            }
 
             let count = 0;
             const BATCH_SIZE = 500;
@@ -504,24 +558,45 @@ export class KnowledgeBase {
 
     async _loadVectors() {
         try {
-            const countRow = this._db.prepare('SELECT COUNT(*) as c FROM kb_vectors').get();
+            if (!this._db || this._closed) return;
+            let countRow = this._db.prepare('SELECT COUNT(*) as c FROM kb_vectors').get();
             const vecPath = this.dbPath.replace('.db', '_vectors.json');
             if ((!countRow || countRow.c === 0) && fs.existsSync(vecPath)) {
                 await this._migrateLegacyVectors(vecPath);
+                if (!this._db || this._closed) return;
+                countRow = this._db.prepare('SELECT COUNT(*) as c FROM kb_vectors').get();
             }
 
-            const rows = this._db.prepare('SELECT id, vector FROM kb_vectors').all();
-            let count = 0;
-            for (const row of rows) {
-                const buf = row.vector;
-                const f32 = new Float32Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
-                this._vectors.set(row.id, f32);
-                count++;
-                if (count % 2000 === 0) {
-                    await new Promise(resolve => setImmediate(resolve));
-                }
+            this._totalVectorsInDb = countRow?.c || 0;
+            if (this.maxInMemoryVectors <= 0 || this._totalVectorsInDb === 0) {
+                console.log(`[KnowledgeBase] Vector hot-cache size: 0 (${this._totalVectorsInDb} total in SQLite; cold candidate fallback active)`);
+                return;
             }
-            console.log(`[KnowledgeBase] Loaded ${this._vectors.size} chunk vectors from SQLite`);
+
+            // Keyset batch streaming keeps this._db idle between yields for concurrent FTS5/candidate queries
+            const BATCH = 5000;
+            const stmt = this._db.prepare('SELECT rowid, id, vector FROM kb_vectors WHERE rowid < ? ORDER BY rowid DESC LIMIT ?');
+            let cursor = Number.MAX_SAFE_INTEGER;
+            let loaded = 0;
+
+            while (loaded < this.maxInMemoryVectors) {
+                if (this._closed || !this._db) return;
+                const take = Math.min(BATCH, this.maxInMemoryVectors - loaded);
+                const rows = stmt.all(cursor, take);
+                if (rows.length === 0) break;
+
+                for (const row of rows) {
+                    const buf = row.vector;
+                    const f32 = new Float32Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
+                    this._vectors.set(row.id, f32);
+                    cursor = row.rowid;
+                    loaded++;
+                }
+
+                if (rows.length < take || loaded >= this.maxInMemoryVectors) break;
+                await new Promise(resolve => setImmediate(resolve));
+            }
+            console.log(`[KnowledgeBase] Loaded ${this._vectors.size}/${this._totalVectorsInDb} chunk vectors into hot cache (SQLite BLOB fallback for cold tail)`);
         } catch (err) {
             console.warn(`[KnowledgeBase] ⚠️ Vector load failed: ${err.message}`);
         }
@@ -564,9 +639,25 @@ export class KnowledgeBase {
         };
     }
 
+    async shutdown() {
+        this._closed = true;
+        await this.awaitVectorsReady().catch(() => {});
+        if (this._db) {
+            try { this._db.close(); } catch { /* ignore */ }
+            this._db = null;
+        }
+    }
+
     getStatus() {
         const { sources, chunks } = this._counts();
-        return { ready: this._ready, sources, chunks, vectors: this._vectors.size };
+        return {
+            ready: this._ready,
+            sources,
+            chunks,
+            vectors: this._vectors.size,
+            totalVectorsInDb: this._totalVectorsInDb ?? this._vectors.size,
+            vectorsLoaded: this._vectorsLoaded
+        };
     }
 }
 

@@ -74,3 +74,69 @@ export function executionModeFor(content) {
     if (/(?:\b(?:SOMA|codebase|repo|repository|test suite|unit test)\b|(?<![\w\/:.@-])(?:core|tools|server|arbiters)\/[\w.-]+|(?<![\w\/:.@-])(?:[\w.-]+\/)*[\w-]+\.(?:js|mjs|cjs|ts)\b|\bsafety\b|\bsecurity\b)/i.test(text)) return 'general';
     return 'general';
 }
+
+const VALID_CATEGORIES = new Set(['greeting', 'signoff', 'web_lookup', 'execution', 'status', 'chat']);
+const VALID_MODES = new Set(['general', 'inspect', 'modify']);
+
+/**
+ * Structured heuristic classifier returning category, execution mode, and confidence.
+ * High-confidence matches avoid an unnecessary LLM round-trip on hot Discord turns.
+ */
+export function classifyDiscordIntent(content) {
+    const text = String(content || '').trim();
+    if (!text) return { category: 'chat', mode: 'general', confidence: 0.9, source: 'heuristic' };
+    if (isDiscordGreeting(text)) return { category: 'greeting', mode: 'general', confidence: 0.96, source: 'heuristic' };
+    if (isDiscordSignOff(text)) return { category: 'signoff', mode: 'general', confidence: 0.96, source: 'heuristic' };
+    if (isDiscordWebLookupRequest(text)) return { category: 'web_lookup', mode: 'general', confidence: 0.92, source: 'heuristic' };
+    if (isDiscordExecutionRequest(text)) {
+        return { category: 'execution', mode: executionModeFor(text), confidence: 0.9, source: 'heuristic' };
+    }
+    if (/\b(?:status|health|subsystems?|quant|soma|jobs?|hows?\s+he\s+doing|how\s+are\s+you)\b/i.test(text) && text.length <= 90) {
+        return { category: 'status', mode: 'general', confidence: 0.85, source: 'heuristic' };
+    }
+    if (text.length <= 40 && !/[/?]|(?:\.(?:js|mjs|cjs|ts|md|py)\b)/i.test(text)) {
+        return { category: 'chat', mode: 'general', confidence: 0.8, source: 'heuristic' };
+    }
+    return { category: 'chat', mode: 'general', confidence: 0.45, source: 'heuristic' };
+}
+
+/**
+ * Semantic Discord intent classifier: fast deterministic rules first,
+ * falling back to fast-tier LLM structured classification when ambiguous.
+ */
+export async function classifyDiscordIntentWithBrain(content, brain = null, { signal = null, minConfidence = 0.75 } = {}) {
+    const heuristic = classifyDiscordIntent(content);
+    if (heuristic.confidence >= minConfidence || !brain?._ready || typeof brain?.think !== 'function') {
+        return heuristic;
+    }
+
+    try {
+        const prompt = [
+            'Classify this Discord message for an autonomous engineering assistant.',
+            'Return ONLY valid JSON: {"category":"chat|status|web_lookup|execution|greeting|signoff","mode":"general|inspect|modify","confidence":0.85}',
+            `Message: ${String(content || '').slice(0, 400)}`
+        ].join('\n');
+
+        const res = await brain.think(prompt, {
+            tier: 'fast',
+            temperature: 0.1,
+            maxTokens: 90,
+            signal
+        });
+        const raw = typeof res === 'string' ? res : (res?.text || '');
+        const match = raw.match(/\{[\s\S]*?\}/);
+        if (!match) return { ...heuristic, fallback: true };
+
+        const parsed = JSON.parse(match[0]);
+        const category = VALID_CATEGORIES.has(parsed.category) ? parsed.category : heuristic.category;
+        const mode = VALID_MODES.has(parsed.mode) ? parsed.mode : heuristic.mode;
+        const confidence = Number.isFinite(Number(parsed.confidence))
+            ? Math.max(0, Math.min(1, Number(parsed.confidence)))
+            : 0.8;
+
+        return { category, mode, confidence, source: 'llm' };
+    } catch {
+        return { ...heuristic, fallback: true };
+    }
+}
+

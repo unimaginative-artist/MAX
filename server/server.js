@@ -1296,6 +1296,19 @@ Reply ONLY with JSON: {"verdict":"approve"|"deny"|"escalate","confidence":0.0-1.
         }
     });
 
+    // ── Subsystem Registry — unified tier & lifecycle health telemetry ────
+    app.get('/api/subsystems', async (req, res) => {
+        try {
+            if (!max?.subsystems?.getHealthReport) {
+                return res.status(503).json({ ok: false, error: 'SubsystemRegistry not initialized' });
+            }
+            const report = await max.subsystems.getHealthReport();
+            return res.json(report);
+        } catch (err) {
+            return res.status(500).json({ ok: false, error: err.message });
+        }
+    });
+
     // ── Usage — per-session metering (Cloud Burst billing foundation) ──────
     app.get('/api/usage', (req, res) => {
         const econ = max.economics?.getStatus() || {};
