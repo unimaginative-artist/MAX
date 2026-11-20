@@ -74,7 +74,7 @@ async function _killByPid(pid) {
 const BLOCKED_PATTERNS = [
     /\brm\s+-[a-z]*r[a-z]*f[a-z]*\s+[\/~]/i,
     /\brm\s+-[a-z]*f[a-z]*r[a-z]*\s+[\/~]/i,
-    /\bformat\s+[a-z]:\b/i,
+    /\bformat\s+[a-z]:(?:\s|$)/i,
     /\bdel\s+\/[fqs]\s+\/[fqs]\s+\/[fqs]\b/i,
     /\bmkfs\b/i,
     /:\(\)\s*\{.*:\|.*&.*\}/,

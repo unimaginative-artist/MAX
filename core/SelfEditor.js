@@ -468,7 +468,7 @@ Return ONLY the complete modified file. No explanation. No markdown fences.`,
 
     // ─── Discover matching Jest unit test for a relative file path ────────
     findUnitTest(relPath) {
-        const norm = relPath.replace(/\\/g, '/');
+        const norm = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
         const base = path.basename(norm).replace(/\.js$/, '.test.js');
         const candidates = [
             path.join(PROJECT_ROOT, 'test', 'unit', norm.replace(/\.js$/, '.test.js')),
@@ -476,7 +476,21 @@ Return ONLY the complete modified file. No explanation. No markdown fences.`,
             path.join(PROJECT_ROOT, 'test', norm.replace(/\.js$/, '.test.js'))
         ];
         const found = candidates.find(f => existsSync(f));
-        return found ? path.relative(PROJECT_ROOT, found).replace(/\\/g, '/') : null;
+        if (found) return path.relative(PROJECT_ROOT, found).replace(/\\/g, '/');
+
+        const aliasMap = {
+            'core/Brain.js': 'test/unit/core/BrainFallback.test.js',
+            'core/SomaBridge.js': 'test/unit/core/SomaBridgeResilience.test.js',
+            'core/LiveBenchmarkScraper.js': 'test/unit/core/ArchitectureWiring.test.js',
+            'core/DeepUserModel.js': 'test/unit/core/ArchitectureWiring.test.js',
+            'core/PoseidonResearch.js': 'test/unit/core/ArchitectureWiring.test.js',
+            'core/SelfImprovementEngine.js': 'test/unit/core/SelfImprovementV2.test.js'
+        };
+        const aliasRel = aliasMap[norm];
+        if (aliasRel && existsSync(path.join(PROJECT_ROOT, aliasRel))) {
+            return aliasRel;
+        }
+        return null;
     }
 
     // ─── Pre-proposal Unit Test Gate (atomic swap-test-restore) ───────────

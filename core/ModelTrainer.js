@@ -122,8 +122,9 @@ export class ModelTrainer {
      * - No raw internal monologue leaks
      * - Basic functional code reasoning
      */
-    async benchmarkCandidate(modelName, { host = 'http://127.0.0.1:11434', timeoutMs = 20000 } = {}) {
-        console.log(`[ModelTrainer] 🧪 Benchmarking candidate model "${modelName}"...`);
+    async benchmarkCandidate(modelName, { host = null, timeoutMs = 20000 } = {}) {
+        const resolvedHost = host || this.max?.brain?.ollamaUrl || process.env.MAX_DISCORD_OLLAMA_URL || 'http://127.0.0.1:11435';
+        console.log(`[ModelTrainer] 🧪 Benchmarking candidate model "${modelName}" at ${resolvedHost}...`);
         const fetch = (await import('node-fetch')).default;
 
         const testPrompt = 'Write a 1-line JavaScript arrow function named double that multiplies its argument by 2.';
@@ -138,7 +139,7 @@ export class ModelTrainer {
         const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
         try {
-            const res = await fetch(`${host}/api/generate`, {
+            const res = await fetch(`${resolvedHost}/api/generate`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(body),
@@ -189,8 +190,17 @@ export class ModelTrainer {
             if (tier === 'code') this.max.config.codeModel = modelName;
         }
 
-        if (this.max.brain && this.max.brain._fast) {
-            this.max.brain._fast.model = modelName;
+        if (this.max.brain) {
+            if (tier === 'fast' && this.max.brain._fast) {
+                this.max.brain._fast.ollamaModel = modelName;
+                this.max.brain._fast.model = modelName;
+            }
+            if (tier === 'code' && this.max.brain._smart) {
+                this.max.brain._smart.ollamaCodeModel = modelName;
+            }
+            if (tier === 'smart' && this.max.brain._smart) {
+                this.max.brain._smart.ollamaModel = modelName;
+            }
         }
 
         return { promoted: true, modelName, tier };

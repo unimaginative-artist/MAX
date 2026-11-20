@@ -164,6 +164,7 @@ export function compileAndSaveTrajectories(dbPath = DB_PATH, datasetDir = DATASE
         try {
             const rsiPairs = JSON.parse(fs.readFileSync(rsiDpoPath, 'utf8'));
             if (Array.isArray(rsiPairs)) {
+                const seenRsiSft = new Set();
                 for (const rec of rsiPairs) {
                     if (!rec || typeof rec !== 'object') continue;
                     const prompt = rec.prompt || rec.instruction || '';
@@ -172,16 +173,20 @@ export function compileAndSaveTrajectories(dbPath = DB_PATH, datasetDir = DATASE
                             prompt,
                             chosen: rec.chosen,
                             rejected: rec.rejected,
-                            metadata: { source: 'rsi_self_improvement', file: rec.file || null }
+                            metadata: { source: 'rsi_self_improvement', outcome: rec.outcome || 'dpo', file: rec.file || null }
                         });
                     }
-                    if (rec.outcome === 'approved' && prompt && rec.chosen) {
-                        alpaca.push({
-                            instruction: prompt,
-                            input: rec.file ? `Target file: ${rec.file}` : '',
-                            output: rec.chosen,
-                            metadata: { source: 'rsi_self_improvement', file: rec.file || null }
-                        });
+                    if ((rec.outcome === 'approved' || rec.outcome === 'human_corrected_dpo') && prompt && rec.chosen) {
+                        const dedupeKey = `${prompt}::${String(rec.chosen).slice(0, 120)}`;
+                        if (!seenRsiSft.has(dedupeKey)) {
+                            seenRsiSft.add(dedupeKey);
+                            alpaca.push({
+                                instruction: prompt,
+                                input: rec.file ? `Target file: ${rec.file}` : '',
+                                output: rec.chosen,
+                                metadata: { source: 'rsi_self_improvement', outcome: rec.outcome, file: rec.file || null }
+                            });
+                        }
                     }
                 }
             }

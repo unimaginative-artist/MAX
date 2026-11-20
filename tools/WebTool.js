@@ -18,7 +18,7 @@ function _cached(key, fn) {
 }
 
 // Strip HTML down to readable text while preserving useful structure
-function _htmlToText(html, maxChars = 8000) {
+export function _htmlToText(html, maxChars = 8000) {
     return html
         // Remove noise blocks entirely
         .replace(/<script[^>]*>[\s\S]*?<\/script>/gi, '')
@@ -47,7 +47,7 @@ function _htmlToText(html, maxChars = 8000) {
 }
 
 // Parse DuckDuckGo HTML search results page
-function _parseDDGResults(html, maxResults) {
+export function _parseDDGResults(html, maxResults) {
     const results = [];
 
     // Extract result blocks — DDG wraps each in a <div class="result">

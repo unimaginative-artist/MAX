@@ -58,9 +58,9 @@ export const STANDARD_BENCHMARK_TASKS = [
 export class ModelDistillationBridge {
     constructor(options = {}) {
         this.ggufDir = options.ggufDir || path.resolve(process.cwd(), 'dist/max_model_gguf');
-        this.ollamaUrl = options.ollamaUrl || 'http://127.0.0.1:11434';
+        this.ollamaUrl = options.ollamaUrl || process.env.MAX_DISCORD_OLLAMA_URL || 'http://127.0.0.1:11435';
         this.baselineModel = options.baselineModel || process.env.OLLAMA_MODEL_CODE || 'max-coder:v3';
-        this.targetModel = options.targetModel || 'max-coder:v3';
+        this.targetModel = options.targetModel || process.env.MAX_DISTILL_TARGET_MODEL || 'max-coder:v3';
         this.minPassThreshold = options.minPassThreshold !== undefined ? options.minPassThreshold : 0.80; // 80% pass@1
         this.notifier = options.notifier || null;
         this.qualityGate = new DatasetQualityGate();

@@ -15,6 +15,7 @@ export class SovereignLoop extends EventEmitter {
         this.intervalMs = config.intervalMs || 60000; // Check every minute
         this.isRunning = false;
         this.lastFaultCount = 0;
+        this._timer = null;
     }
 
     async start() {
@@ -22,7 +23,9 @@ export class SovereignLoop extends EventEmitter {
         this.isRunning = true;
         // Run first cycle after 15 minutes to avoid startup contention, then every 20 minutes.
         // Previous 60s interval was calling smart-tier LLM every minute competing with chat.
-        setTimeout(() => this._cycle(), 15 * 60 * 1000);
+        clearTimeout(this._timer);
+        this._timer = setTimeout(() => this._cycle(), 15 * 60 * 1000);
+        this._timer.unref?.();
         console.log('🔱 [Sovereign] Instinct Loop active — first pulse in 15m.');
     }
 
@@ -31,7 +34,9 @@ export class SovereignLoop extends EventEmitter {
 
         // Guard: don't run while user is actively chatting
         if (this.max._chatBusy) {
-            setTimeout(() => this._cycle(), 5 * 60 * 1000);
+            clearTimeout(this._timer);
+            this._timer = setTimeout(() => this._cycle(), 5 * 60 * 1000);
+            this._timer.unref?.();
             return;
         }
 
@@ -62,10 +67,16 @@ export class SovereignLoop extends EventEmitter {
             console.error('[Sovereign] Cycle error:', err.message);
         }
 
-        setTimeout(() => this._cycle(), 20 * 60 * 1000); // 20-minute cadence
+        if (this.isRunning) {
+            clearTimeout(this._timer);
+            this._timer = setTimeout(() => this._cycle(), 20 * 60 * 1000); // 20-minute cadence
+            this._timer.unref?.();
+        }
     }
 
     stop() {
         this.isRunning = false;
+        clearTimeout(this._timer);
+        this._timer = null;
     }
 }
