@@ -100,7 +100,7 @@ try {
 } catch {}
 
 console.log('🚀 Launching MAX API Server on port 3100 (Autonomous Cluster Worker Mode)...');
-startDiscordOllama();
+await startDiscordOllama();
 const max = new MAX({
     mode: 'api',
     runtimeMode: 'api',
