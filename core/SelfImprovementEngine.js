@@ -648,6 +648,18 @@ Return ONLY JSON:
         const selfEditor = this.max.selfEditor;
         const originalForGuard = await selfEditor.readSource(file).catch(() => null);
 
+        // Optional autonomous test synthesis for untested files before code modification
+        const wantsSynth = windowOpts.synthesizeTest === true || process.env.MAX_RSI_SYNTHESIZE_TESTS === 'true';
+        if (wantsSynth && !selfEditor.findUnitTest(file) && typeof this.max?.lab?.synthesizeAndVerifyTest === 'function') {
+            const synth = await this.max.lab.synthesizeAndVerifyTest(file, {
+                instruction: `Write baseline regression unit tests for ${file} before applying: ${instruction}`
+            }).catch(err => ({ success: false, error: err.message }));
+            if (synth?.success && !synth.existing) {
+                console.log(`[SelfImprovement] 🧪 Synthesized & verified baseline test: ${synth.testFile}`);
+                this.emit('test_synthesized', { file, testFile: synth.testFile, attempts: synth.attempts || 1 });
+            }
+        }
+
         console.log(`[SelfImprovement] ✏️  Proposing surgical edit to ${file}${windowOpts.startLine ? ` (L${windowOpts.startLine}-L${windowOpts.endLine})` : ''}`);
         console.log(`[SelfImprovement]    Instruction: ${instruction}`);
 
