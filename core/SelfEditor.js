@@ -23,6 +23,7 @@ import fs          from 'fs/promises';
 import { existsSync } from 'fs';
 import path        from 'path';
 import { spawn }   from 'child_process';
+import { Linter }  from 'eslint';
 
 const PROJECT_ROOT = process.cwd();
 const STAGING_DIR  = path.join(PROJECT_ROOT, '.max', 'staging');
@@ -529,10 +530,103 @@ Return ONLY the complete modified file. No explanation. No markdown fences.`,
         }
     }
 
-    // ─── Full validation pipeline (Syntax + Unit Test Gate) ───────────────
+    // ─── In-process ESLint static scope & identifier gate ─────────────────
+    async validateStaticAnalysis(relPath) {
+        const entry = this._staged.get(relPath);
+        if (!entry) throw new Error(`No staged version of ${relPath}`);
+
+        const isCjs = relPath.endsWith('.cjs');
+        const linter = new Linter({ configType: 'flat' });
+        const globals = {
+            console: 'readonly',
+            process: 'readonly',
+            Buffer: 'readonly',
+            setTimeout: 'readonly',
+            clearTimeout: 'readonly',
+            setInterval: 'readonly',
+            clearInterval: 'readonly',
+            setImmediate: 'readonly',
+            clearImmediate: 'readonly',
+            queueMicrotask: 'readonly',
+            fetch: 'readonly',
+            URL: 'readonly',
+            URLSearchParams: 'readonly',
+            AbortController: 'readonly',
+            AbortSignal: 'readonly',
+            TextDecoder: 'readonly',
+            TextEncoder: 'readonly',
+            structuredClone: 'readonly',
+            performance: 'readonly',
+            global: 'readonly',
+            globalThis: 'readonly',
+            crypto: 'readonly',
+            WebSocket: 'readonly',
+            Headers: 'readonly',
+            Request: 'readonly',
+            Response: 'readonly',
+            FormData: 'readonly',
+            Blob: 'readonly',
+            File: 'readonly',
+            ReadableStream: 'readonly',
+            WritableStream: 'readonly',
+            TransformStream: 'readonly',
+            Event: 'readonly',
+            EventTarget: 'readonly',
+            CustomEvent: 'readonly',
+            MessageChannel: 'readonly',
+            MessagePort: 'readonly',
+            atob: 'readonly',
+            btoa: 'readonly',
+            DOMException: 'readonly',
+            Intl: 'readonly',
+            SharedArrayBuffer: 'readonly',
+            Atomics: 'readonly',
+            WeakRef: 'readonly',
+            FinalizationRegistry: 'readonly',
+            ...(isCjs ? {
+                __dirname: 'readonly',
+                __filename: 'readonly',
+                require: 'readonly',
+                module: 'readonly',
+                exports: 'readonly'
+            } : {})
+        };
+
+        const messages = linter.verify(entry.newCode, [{
+            languageOptions: {
+                ecmaVersion: 'latest',
+                sourceType: isCjs ? 'commonjs' : 'module',
+                globals
+            },
+            rules: {
+                'no-undef': 'error',
+                'no-dupe-class-members': 'error',
+                'no-dupe-keys': 'error',
+                'no-const-assign': 'error',
+                'no-func-assign': 'error',
+                'no-import-assign': 'error',
+                'no-unreachable': 'error'
+            }
+        }]);
+
+        const errors = messages.filter(m => m.severity === 2);
+        if (errors.length > 0) {
+            const summary = errors
+                .slice(0, 5)
+                .map(e => `L${e.line}:${e.column} [${e.ruleId || 'lint'}] ${e.message}`)
+                .join('\n');
+            return { ok: false, errors, error: summary };
+        }
+        return { ok: true, errors: [] };
+    }
+
+    // ─── Full validation pipeline (Syntax + Static Analysis + Unit Test) ──
     async validate(relPath, { runUnitTests = true } = {}) {
         const syntax = await this.validateSyntax(relPath);
         if (!syntax.ok) return { ok: false, stage: 'syntax', error: syntax.error };
+
+        const staticCheck = await this.validateStaticAnalysis(relPath);
+        if (!staticCheck.ok) return { ok: false, stage: 'static_analysis', error: staticCheck.error };
 
         if (runUnitTests) {
             const unit = await this.validateUnitTest(relPath);

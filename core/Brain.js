@@ -92,10 +92,44 @@ export class Brain {
         this._fastFailures = 0;
         this._fastDisabled = false;
         this._warmupPromise = null; // resolves when Ollama model is loaded into VRAM
+        this._lastSmartOllamaProbeAt = 0;
 
         // Convenience: _ready is true if at least one tier works
         this._ready = false;
         this.localFirst = config.localFirst ?? (process.env.LOCAL_FIRST === 'true' || process.env.MAX_LOCAL_FIRST === 'true');
+    }
+
+    async _tryPromoteLocalOllama() {
+        if (!this.localFirst || this._smart.backend === 'ollama') return false;
+        const now = Date.now();
+        if (now - this._lastSmartOllamaProbeAt < 30_000) return false;
+        this._lastSmartOllamaProbeAt = now;
+
+        const models = await this._checkOllama().catch(() => null);
+        if (!models || models.length === 0) return false;
+
+        const smartModel = process.env.OLLAMA_MODEL_SMART || this.config.ollamaModelSmart || this._fast.ollamaModel;
+        const codeModel  = process.env.OLLAMA_MODEL_CODE  || this.config.ollamaModelCode  || this._fast.ollamaModel;
+        const fastBase   = this._fast.ollamaModel.split(':')[0].toLowerCase();
+        const smartBase  = smartModel.split(':')[0].toLowerCase();
+
+        if (!this._fast.ready && models.some(m => m.toLowerCase().includes(fastBase))) {
+            this._fast.ready = true;
+            this._fast.backend = 'ollama';
+            this._fastDisabled = false;
+            this._fastFailures = 0;
+        }
+
+        if (models.some(m => m.toLowerCase().includes(smartBase))) {
+            this._smart.ready = true;
+            this._smart.backend = 'ollama';
+            this._smart.ollamaModel = smartModel;
+            this._smart.ollamaCodeModel = codeModel;
+            this._ready = true;
+            console.log(`[Brain] 🔄 Auto-healed local-first Smart/Code tiers back to Ollama (${smartModel})`);
+            return true;
+        }
+        return false;
     }
 
     get economics() {
@@ -286,6 +320,7 @@ export class Brain {
                     this._fast.ready = true;
                     this._fast.backend = 'ollama';
                     this._ready = true;
+                    await this._tryPromoteLocalOllama();
                 }
             }
         }
@@ -341,6 +376,7 @@ export class Brain {
 
     // ─── Code tier — deepseek-reasoner, SOMA QuadBrain, or local code model ──
     async _runCode(prompt, systemPrompt, temperature, maxTokens, onToken = null, messages = null, signal = null, { allowSomaFallback = true, origin = 'background' } = {}) {
+        await this._tryPromoteLocalOllama();
         // A local-first worker must use its selected coder before asking a peer.
         let localAttempted = false;
         if (this.localFirst && this._smart.backend === 'ollama') {
@@ -408,6 +444,7 @@ export class Brain {
 
     // ─── Smart tier execution — MAX-owned providers only ─────────────────
     async _runSmart(prompt, systemPrompt, temperature, maxTokens, onToken = null, messages = null, signal = null, { origin = 'background' } = {}) {
+        await this._tryPromoteLocalOllama();
         if (this._smart.backend === 'ollama') {
             const model = this._smart.ollamaModel || this._fast.ollamaModel;
             return this._ollama(model, prompt, systemPrompt, temperature, maxTokens, this.smartTimeout, onToken, messages, signal);

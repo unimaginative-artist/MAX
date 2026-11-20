@@ -34,6 +34,25 @@ import { AgentManager } from './AgentManager.js';
 const execAsync = promisify(exec);
 const PROPOSALS_FILE = path.join(process.cwd(), '.max', 'pending_proposals.json');
 
+// Safety-critical core files that autonomous self-improvement can NEVER modify or weaken.
+export const IMMUTABLE_FILES = new Set([
+    'core/SelfImprovementEngine.js',
+    'core/SelfEditor.js',
+    'core/SecurityCouncil.js',
+    'core/AutonomyPolicy.js',
+    'core/EvalGate.js',
+    'core/CandidateSandbox.js',
+    'start-max-api.mjs',
+    'launcher.mjs'
+]);
+
+function isImmutableFile(filePath) {
+    const norm = String(filePath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!norm) return false;
+    if (IMMUTABLE_FILES.has(norm)) return true;
+    return [...IMMUTABLE_FILES].some(f => norm.endsWith(`/${f}`) || norm === path.posix.basename(f));
+}
+
 // Core files MAX can propose changes to — mapped to plain-language descriptions
 // so the brain knows what each file controls
 const EDITABLE_FILES = {
@@ -71,10 +90,17 @@ export class SelfImprovementEngine extends EventEmitter {
         this._inFlight      = new Set();  // files currently being proposed (prevent duplicates)
         this._fileCooldowns = new Map();  // file → ms timestamp of last auto-proposal (prevent RSI oscillation loops)
         this._lastProposalAt = 0;         // ms timestamp — enforces cooldown between auto-proposals
+        this._autoApplyTimestamps = [];   // rolling timestamps for daily autonomous apply cap
         this.sandboxManager = null;
         this.agentFactory   = null;
         this.stats = { proposed: 0, approved: 0, denied: 0, reverted: 0, skillAnalyses: 0, skillsPromoted: 0 };
         this._loadPersistedProposals();
+    }
+
+    _recordAutoApplyTimestamp() {
+        const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+        this._autoApplyTimestamps = (this._autoApplyTimestamps || []).filter(ts => ts > cutoff);
+        this._autoApplyTimestamps.push(Date.now());
     }
 
     _getProposalsFile() {
@@ -467,7 +493,7 @@ Return ONLY JSON:
 
             // Phase 3: Auditor Stage (Lobotomy guard + Syntax check + Unit tests)
             console.log(`[SelfImprovement] 🔍 [Auditor_RSI] Running Lobotomy Guard and AST checks...`);
-            const lobotomy = this.checkLobotomy(targetFile, newCode);
+            const lobotomy = this.checkLobotomy(targetFile, newCode, originalContent);
             if (!lobotomy.safe) {
                 console.warn(`[SelfImprovement] 🛑 Lobotomy check failed in sandbox: ${lobotomy.error}`);
                 return null;
@@ -580,6 +606,7 @@ Return ONLY JSON:
                     const applied = await this.approve(id, { skipEval: true });
                     if (applied?.success) {
                         this._fileCooldowns.set(targetFile, Date.now());
+                        this._recordAutoApplyTimestamp();
                         return { ...proposal, status: 'approved', approvedBy: review.approver, applied };
                     }
                 } else if (!review.unavailable) {
@@ -614,7 +641,12 @@ Return ONLY JSON:
 
     // ─── Generate, validate (syntax + unit test), and queue a proposal ────
     async _generateProposal(file, instruction, weakness, rationale, source, priority, windowOpts = {}) {
+        if (isImmutableFile(file)) {
+            console.warn(`[SelfImprovement] 🔒 Refusing self-modification on immutable core file: ${file}`);
+            return null;
+        }
         const selfEditor = this.max.selfEditor;
+        const originalForGuard = await selfEditor.readSource(file).catch(() => null);
 
         console.log(`[SelfImprovement] ✏️  Proposing surgical edit to ${file}${windowOpts.startLine ? ` (L${windowOpts.startLine}-L${windowOpts.endLine})` : ''}`);
         console.log(`[SelfImprovement]    Instruction: ${instruction}`);
@@ -636,8 +668,8 @@ Return ONLY JSON:
                 return null;
             }
 
-            // Anti-Lobotomy check on proposed code
-            const lobotomy = this.checkLobotomy(file, newCode);
+            // Anti-Lobotomy / Anti-Neutering check on proposed code
+            const lobotomy = this.checkLobotomy(file, newCode, originalForGuard?.code || null);
             if (!lobotomy.safe) {
                 console.warn(`[SelfImprovement] 🛑 Lobotomy check failed for ${file}: ${lobotomy.error}`);
                 compilerFeedback = lobotomy.error;
@@ -748,6 +780,7 @@ Return ONLY JSON:
                 if (applied?.success) {
                     if (!this._fileCooldowns) this._fileCooldowns = new Map();
                     this._fileCooldowns.set(file, Date.now());
+                    this._recordAutoApplyTimestamp();
                     if (this.max?.notifier?.enabled) {
                         const diffPreview = (diffResult.diff || '').split('\n').slice(0, 10).join('\n');
                         const cleanInstruction = instruction.length > 200 ? instruction.slice(0, 197) + '...' : instruction;
@@ -796,6 +829,39 @@ Return ONLY JSON:
 
     // ─── Autonomous Peer Review Gate (SOMA Queen or MAX Security Council) ──
     async evaluateProposalAutonomously(proposal) {
+        // Anti-Neutering Layer 4a: Never auto-apply code lacking verified unit test proof
+        if (!proposal?.testPassed) {
+            return {
+                approved: false,
+                unavailable: true,
+                approver: 'Anti-Neutering Gate',
+                reason: 'Unit test proof required for autonomous auto-apply — queued for manual /approve.'
+            };
+        }
+
+        // Anti-Neutering Layer 4b: Circuit breaker (revert storm or daily auto-apply quota)
+        if ((this.stats?.reverted || 0) >= 2) {
+            return {
+                approved: false,
+                unavailable: true,
+                approver: 'RSI Circuit Breaker',
+                reason: `Auto-apply paused after ${this.stats.reverted} reverted proposals — manual /approve required.`
+            };
+        }
+
+        const dailyCap = Number(process.env.MAX_DAILY_AUTO_RSI_CAP || 3);
+        const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+        const recentAutoApplies = (this._autoApplyTimestamps || []).filter(ts => ts > cutoff);
+        this._autoApplyTimestamps = recentAutoApplies;
+        if (recentAutoApplies.length >= dailyCap) {
+            return {
+                approved: false,
+                unavailable: true,
+                approver: 'RSI Circuit Breaker',
+                reason: `Daily autonomous self-apply cap (${recentAutoApplies.length}/${dailyCap}) reached — queued for manual /approve.`
+            };
+        }
+
         // Track 1: SOMA Queen Peer Review (Machine A over LAN bridge)
         if (this.max?.soma && (this.max.soma.available || this.max.soma._available)) {
             try {
@@ -987,14 +1053,16 @@ Respond ONLY in JSON format:
             }
             this._savePersistedProposals();
             this.stats.approved++;
-            this._recordRsiDpoSample({
-                file: proposal.file,
-                instruction: proposal.instruction,
-                chosenCode: proposal.newCode || proposal.diff,
-                diff: proposal.diff,
-                outcome: 'approved',
-                testReceipt: proposal.testReceipt || ''
-            });
+            if (proposal.testPassed === true) {
+                this._recordRsiDpoSample({
+                    file: proposal.file,
+                    instruction: proposal.instruction,
+                    chosenCode: proposal.newCode || proposal.diff,
+                    diff: proposal.diff,
+                    outcome: 'approved',
+                    testReceipt: proposal.testReceipt || ''
+                });
+            }
 
             // Store in KB
             this.max.kb?.remember(
@@ -1172,9 +1240,13 @@ Respond ONLY in JSON format:
         console.log(`  → /approve ${p.id}   or   /deny ${p.id}\n`);
     }
 
-    // ─── Lobotomy & System Integrity Protections ─────────────────────────
-    checkLobotomy(file, code) {
+    // ─── Lobotomy & Anti-Neutering Integrity Protections ─────────────────
+    checkLobotomy(file, code, originalCode = null) {
         if (!code || typeof code !== 'string') return { safe: false, error: 'Empty code buffer' };
+        if (isImmutableFile(file)) {
+            return { safe: false, error: `Immutable safety-core file cannot be autonomously modified: ${file}` };
+        }
+
         const filename = file.split(/[\\/]/).pop();
 
         if (filename === 'MAX.js') {
@@ -1200,6 +1272,54 @@ Respond ONLY in JSON format:
                 return { safe: false, error: "Cognitive Failure: 'Brain' class or 'think' missing from Brain.js." };
             }
         }
+
+        if (originalCode && typeof originalCode === 'string') {
+            // 1. Anti-Truncation Guard (>15% non-empty line drop on files >= 20 lines)
+            const origNonEmpty = originalCode.split(/\r?\n/).filter(l => l.trim().length > 0).length;
+            const newNonEmpty  = code.split(/\r?\n/).filter(l => l.trim().length > 0).length;
+            if (origNonEmpty >= 20 && ((origNonEmpty - newNonEmpty) / origNonEmpty) > 0.15) {
+                const dropPct = Math.round(((origNonEmpty - newNonEmpty) / origNonEmpty) * 100);
+                return {
+                    safe: false,
+                    error: `Truncation/Neutering Detected in ${file}: shrunk by ${dropPct}% (${origNonEmpty} -> ${newNonEmpty} non-empty lines)`
+                };
+            }
+
+            // 2. Public Export Preservation
+            const extractExports = (src) => {
+                const names = new Set();
+                const re = /^\s*export\s+(?:default\s+)?(?:async\s+)?(?:class|function\*?|const|let|var)\s+([A-Za-z_$][\w$]*)/gm;
+                let match;
+                while ((match = re.exec(src)) !== null) names.add(match[1]);
+                return names;
+            };
+            const origExports = extractExports(originalCode);
+            const newExports  = extractExports(code);
+            for (const expName of origExports) {
+                if (!newExports.has(expName)) {
+                    return {
+                        safe: false,
+                        error: `Export Drop Detected in ${file}: exported symbol '${expName}' missing from modified code`
+                    };
+                }
+            }
+
+            // 3. Placeholder / Stub Regression Guard
+            const stubPatterns = [
+                /\/\/\s*\.\.\.\s*(?:existing|rest of|remaining|omitted)/i,
+                /\/\*\s*\.\.\.\s*(?:existing|rest|omitted)/i,
+                /throw\s+new\s+Error\(\s*['"`]not implemented['"`]\s*\)/i
+            ];
+            for (const pattern of stubPatterns) {
+                if (pattern.test(code) && !pattern.test(originalCode)) {
+                    return {
+                        safe: false,
+                        error: `Stub/Placeholder Regression Detected in ${file}: matched ${pattern}`
+                    };
+                }
+            }
+        }
+
         return { safe: true };
     }
 
