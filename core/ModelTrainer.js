@@ -16,6 +16,8 @@ import fs from 'fs';
 import path from 'path';
 import { compileAndSaveTrajectories } from '../tools/compile_trajectory_dataset.mjs';
 import { ModelDistillationBridge } from './ModelDistillationBridge.js';
+import { EvolutionArchive } from './EvolutionArchive.js';
+import { MaxBench } from './MaxBench.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -27,7 +29,18 @@ export class ModelTrainer {
         this.datasetDir = options.datasetDir || path.join(this.baseDir, '.max', 'dataset');
         this.outputDir = options.outputDir || path.join(this.baseDir, 'dist', 'max_model_gguf');
         this.trainingScript = options.trainingScript || path.join(this.baseDir, 'scripts', 'finetune_unsloth.py');
-        this.distillationBridge = options.distillationBridge || new ModelDistillationBridge({ baseDir: this.baseDir });
+        this.archive = options.archive || new EvolutionArchive({
+            archivePath: path.join(this.baseDir, '.max', 'eval', 'evolution_archive.json'),
+            autoPersist: options.autoPersistArchive ?? true
+        });
+        this.maxBench = options.maxBench || new MaxBench({
+            ollamaUrl: max?.brain?.ollamaUrl || process.env.MAX_DISCORD_OLLAMA_URL || 'http://127.0.0.1:11435'
+        });
+        this.distillationBridge = options.distillationBridge || new ModelDistillationBridge({
+            baseDir: this.baseDir,
+            archive: this.archive,
+            maxBench: this.maxBench
+        });
         this._activeTraining = null;
         this._watcherInterval = null;
     }
@@ -204,6 +217,125 @@ export class ModelTrainer {
         }
 
         return { promoted: true, modelName, tier };
+    }
+
+    /** Run frozen MaxBench on a model and record telemetry + lineage into EvolutionArchive. */
+    async evaluateWithMaxBench(
+        modelName,
+        { domain = 'code', parentModel = null, queryFn = null, tasks = null, limit = null, record = true } = {}
+    ) {
+        const benchmark = await this.maxBench.run(modelName, {
+            queryFn,
+            ...(tasks ? { tasks } : {}),
+            limit
+        });
+
+        let entry = {
+            id: `${modelName}@${Date.now()}`,
+            domain,
+            label: modelName,
+            parentId: parentModel,
+            overallScore: benchmark.overallScore,
+            nicheScores: benchmark.nicheScores,
+            avgLatencyMs: benchmark.avgLatencyMs,
+            passedTaskIds: benchmark.passedTaskIds,
+            totalTasks: benchmark.totalTasks,
+            metadata: {
+                benchmarkVersion: benchmark.benchmarkVersion,
+                suiteHash: benchmark.suiteHash
+            }
+        };
+
+        if (record && this.archive) {
+            entry = this.archive.record(entry);
+        }
+
+        const comparison = this.archive
+            ? this.archive.compareAgainstChampion(entry, { domain })
+            : null;
+
+        return { benchmark, entry, comparison };
+    }
+
+    /**
+     * Evaluate a candidate model with MaxBench against the incumbent champion and
+     * promote only if it strictly improves (delta >= minDelta) with <= maxRegressions.
+     */
+    async evaluateAndPromoteGated(
+        candidateModel,
+        {
+            baselineModel = null,
+            tier = 'code',
+            queryFn = null,
+            tasks = null,
+            limit = null,
+            minBaselineScore = 0.50,
+            minDelta = 0.001,
+            maxRegressions = 0
+        } = {}
+    ) {
+        if (!this.archive.getChampion(tier) && baselineModel && baselineModel !== candidateModel) {
+            const baseEval = await this.evaluateWithMaxBench(baselineModel, {
+                domain: tier,
+                queryFn,
+                tasks,
+                limit,
+                record: true
+            });
+            this.archive.setChampion(tier, baseEval.entry.id);
+        }
+
+        const incumbent = this.archive.getChampion(tier);
+        const parentId = incumbent?.id || baselineModel || null;
+
+        const candEval = await this.evaluateWithMaxBench(candidateModel, {
+            domain: tier,
+            parentModel: parentId,
+            queryFn,
+            tasks,
+            limit,
+            record: true
+        });
+
+        const comparison = this.archive.compareAgainstChampion(candEval.entry, {
+            domain: tier,
+            minDelta,
+            maxRegressions
+        });
+
+        const eligible = comparison.hasChampion
+            ? comparison.beatsChampion === true
+            : candEval.benchmark.overallScore >= minBaselineScore;
+
+        if (!eligible) {
+            const reason = comparison.hasChampion
+                ? comparison.reason
+                : `below_min_baseline:${candEval.benchmark.overallScore}<${minBaselineScore}`;
+            return {
+                promoted: false,
+                candidateModel,
+                tier,
+                reason,
+                benchmark: candEval.benchmark,
+                comparison,
+                entry: candEval.entry
+            };
+        }
+
+        const promo = this.max ? this.promoteModel(candidateModel, { tier }) : { promoted: true, reason: 'beats_champion' };
+        if (promo.promoted) {
+            this.archive.setChampion(tier, candEval.entry.id);
+        }
+
+        return {
+            promoted: promo.promoted,
+            reason: comparison.reason || promo.reason || 'beats_champion',
+            candidateModel,
+            tier,
+            benchmark: candEval.benchmark,
+            comparison,
+            entry: candEval.entry
+        };
     }
 
     /**

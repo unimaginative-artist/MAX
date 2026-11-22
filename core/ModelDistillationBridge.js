@@ -64,6 +64,9 @@ export class ModelDistillationBridge {
         this.minPassThreshold = options.minPassThreshold !== undefined ? options.minPassThreshold : 0.80; // 80% pass@1
         this.notifier = options.notifier || null;
         this.qualityGate = new DatasetQualityGate();
+        this.archive = options.archive || null;
+        this.maxBench = options.maxBench || null;
+        this.useMaxBench = Boolean(options.useMaxBench);
     }
 
     /**
@@ -182,11 +185,20 @@ export class ModelDistillationBridge {
     /**
      * End-to-end evaluation and auto-promotion pipeline.
      */
-    async evaluateAndPromote({ candidateName = 'max-coder:candidate' } = {}) {
+    async evaluateAndPromote({
+        candidateName = 'max-coder:candidate',
+        targetModelName = null,
+        useMaxBench = this.useMaxBench,
+        requireBeatChampion = false,
+        domain = 'code',
+        minDelta = 0.001
+    } = {}) {
         const candidate = this.findCandidateModel();
         if (!candidate) {
             return { success: false, reason: 'no_candidate_gguf_found' };
         }
+
+        const effectiveTarget = targetModelName || this.targetModel;
 
         // 1. Create temporary candidate tag in Ollama
         try {
@@ -195,23 +207,55 @@ export class ModelDistillationBridge {
             return { success: false, reason: `ollama_create_failed: ${err.message}` };
         }
 
-        // 2. Run Benchmark Battery against candidate
-        const benchmark = await this.runBenchmarkBattery(candidateName);
+        // 2. Run Benchmark Battery (or MaxBench when enabled) against candidate
+        let benchmark;
+        if (useMaxBench && this.maxBench) {
+            const mb = await this.maxBench.run(candidateName);
+            benchmark = {
+                ...mb,
+                score: mb.overallScore,
+                passed: mb.overallScore >= this.minPassThreshold
+            };
+        } else {
+            benchmark = await this.runBenchmarkBattery(candidateName);
+        }
+
+        let entry = null;
+        let comparison = null;
+        let championPass = true;
+        if (this.archive) {
+            entry = this.archive.record({
+                domain,
+                label: candidateName,
+                overallScore: benchmark.score,
+                nicheScores: benchmark.nicheScores || {},
+                avgLatencyMs: benchmark.avgLatencyMs || 0,
+                passedTaskIds: benchmark.passedTaskIds || [],
+                totalTasks: benchmark.totalTasks || 0
+            });
+            if (requireBeatChampion) {
+                comparison = this.archive.compareAgainstChampion(entry, { domain, minDelta });
+                championPass = comparison.beatsChampion === true;
+            }
+        }
 
         // 3. Promotion Decision
         let promoted = false;
-        if (benchmark.passed) {
+        if (benchmark.passed && championPass) {
             // Register as the production target model
-            await this._createOllamaModel(this.targetModel, candidate.modelfilePath);
+            await this._createOllamaModel(effectiveTarget, candidate.modelfilePath);
             promoted = true;
-            console.log(`[ModelDistillationBridge] 🏆 Promoted ${candidate.ggufName} to '${this.targetModel}' (Score: ${(benchmark.score * 100).toFixed(1)}%)`);
+            if (this.archive && entry) {
+                this.archive.setChampion(domain, entry.id);
+            }
+            console.log(`[ModelDistillationBridge] 🏆 Promoted ${candidate.ggufName} to '${effectiveTarget}' (Score: ${(benchmark.score * 100).toFixed(1)}%)`);
 
             // Send notification to operator DM if configured
             if (this.notifier && typeof this.notifier.sendOperatorDm === 'function') {
                 try {
                     await this.notifier.sendOperatorDm(
                         `🚀 **Autonomous Distillation Benchmark Passed!**\n` +
-                        `• Target Model: \`${this.targetModel}\`\n` +
+                        `• Target Model: \`${effectiveTarget}\`\n` +
                         `• Candidate Size: ${candidate.sizeMb} MB\n` +
                         `• Benchmark Score: **${(benchmark.score * 100).toFixed(1)}%** (${benchmark.passedTasks}/${benchmark.totalTasks})\n` +
                         `• Live Serving: Local Ollama ready for zero-spend inference.`
@@ -219,7 +263,10 @@ export class ModelDistillationBridge {
                 } catch {}
             }
         } else {
-            console.warn(`[ModelDistillationBridge] ⚠️ Candidate rejected (Score: ${(benchmark.score * 100).toFixed(1)}% < ${(this.minPassThreshold * 100).toFixed(1)}%)`);
+            const reason = !benchmark.passed
+                ? `Score: ${(benchmark.score * 100).toFixed(1)}% < ${(this.minPassThreshold * 100).toFixed(1)}%`
+                : `Champion gate rejected: ${comparison?.reason || 'did not beat champion'}`;
+            console.warn(`[ModelDistillationBridge] ⚠️ Candidate rejected (${reason})`);
         }
 
         return {
@@ -227,7 +274,8 @@ export class ModelDistillationBridge {
             promoted,
             candidate,
             benchmark,
-            targetModel: promoted ? this.targetModel : null
+            comparison,
+            targetModel: promoted ? effectiveTarget : null
         };
     }
 
