@@ -679,17 +679,19 @@ async function runCli() {
 
     const bench = new MaxBench({ ollamaUrl: host, timeoutMs });
     const archive = shouldRecord ? new EvolutionArchive() : null;
+    const completedRuns = [];
 
     for (const model of models) {
         console.log(`\n[MaxBench] Running ${MAX_BENCH_VERSION} on "${model}"${limit ? ` (limit ${limit})` : ''} @ ${host}...`);
         const run = await bench.run(model, { limit, timeoutMs });
+        completedRuns.push(run);
         console.log(`Model: ${run.modelName} | Score: ${(run.overallScore * 100).toFixed(1)}% (${run.passedTasks}/${run.totalTasks}) | Avg Latency: ${run.avgLatencyMs}ms | Hash: ${run.suiteHash}`);
         console.log('Niches:', JSON.stringify(run.nicheScores));
         for (const r of run.results) {
             console.log(`  ${r.passed ? 'PASS' : 'FAIL'} [${r.niche}] ${r.id} (${r.latencyMs}ms)${r.reason ? ` — ${r.reason}` : ''}`);
         }
         if (archive) {
-            archive.record({
+            const entry = archive.record({
                 domain: 'code',
                 label: run.modelName,
                 overallScore: run.overallScore,
@@ -699,7 +701,21 @@ async function runCli() {
                 totalTasks: run.totalTasks,
                 metadata: { benchmarkVersion: run.benchmarkVersion, suiteHash: run.suiteHash }
             });
+            if (!limit) {
+                const curChamp = archive.getChampion('code');
+                if (!curChamp || entry.overallScore > curChamp.overallScore) {
+                    archive.setChampion('code', entry.id);
+                    console.log(`[MaxBench] 🏆 Crowned 'code' champion: ${entry.label} (${(entry.overallScore * 100).toFixed(1)}%)`);
+                }
+            }
         }
+    }
+
+    if (completedRuns.length === 2) {
+        const [a, b] = completedRuns;
+        const deltaPct = ((b.overallScore - a.overallScore) * 100).toFixed(1);
+        const sign = Number(deltaPct) >= 0 ? '+' : '';
+        console.log(`\n[MaxBench] 📊 Comparison: ${a.modelName} (${(a.overallScore * 100).toFixed(1)}%, ${a.avgLatencyMs}ms) vs ${b.modelName} (${(b.overallScore * 100).toFixed(1)}%, ${b.avgLatencyMs}ms) | Delta: ${sign}${deltaPct}%`);
     }
 }
 
