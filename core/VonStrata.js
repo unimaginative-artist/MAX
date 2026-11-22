@@ -43,7 +43,7 @@ export class TransformRegistry {
         }
         // JS audit: verify fn is a simple callable
         if (typeof fn !== 'function') {
-            throw new ValueError("Registered primitive must be a function");
+            throw new TypeError("Registered primitive must be a function");
         }
         this._registry.set(name, fn);
         return fn;
