@@ -884,10 +884,30 @@
      - Completion & Wiring Audit (`test/reliability/run_completion_and_wiring_audit.mjs`): 5/5 audits passed.
      - Live Daemon (`http://0.0.0.0:3100`): verified live HTTP cycle, idempotency deduplication, 409 rejection, and live terminal SQLite WAL persistence.
 
+- [x] **Sovereign Evolution — Anti-Theatre RSI, MaxBench & Level 90.0 Hardening (`max/dev`)**:
+  1. **Physical Port & Endpoint Truth**:
+     - **MAX Daemon & Telemetry UI**: `http://0.0.0.0:3100` (`/health`, public `GET /telemetry`, authenticated `GET /api/telemetry/overview`, `POST /api/cognitive/pulse`, `POST /api/rsi/approve/:id`, `POST /api/rsi/deny/:id`, `POST /api/execute`, `GET /api/execute/:jobId`).
+     - **Local Ollama Runtimes (Machine B)**: `:11434` (system GPU Ollama for offline benchmarks) and `:11435` (CPU sidecar spawned by daemon; `OLLAMA_MODEL_CODE` pinned to `max-coder:v3` in `start-max-api.mjs`).
+     - **SOMA Queen Bridge (Machine A)**: `http://192.168.1.254:3001` & `ws://192.168.1.254:3001/ws` (co-evolution endpoint `GET /api/bridge/coevolution` on `server/bridgeRoutes.js`).
+  2. **Phase 1 — `max-coder:v4` Distillation & `EDITABLE_FILES` Coverage (`545741f`)**:
+     - Exported `human_corrected_dpo` pairs in `tools/compile_trajectory_dataset.mjs`, fixed `ModelTrainer.js` / `ModelDistillationBridge.js` Ollama targeting + promotion slots, and added core unit tests (`DriveSystem`, `SovereignLoop`, `ShellTool`, `WebTool`).
+  3. **Phase 2 — Autonomous Verified Test-Synthesis RSI (`8b1b8dd`)**:
+     - Added `TestGenerator.synthesizeAndVerifyTest()` (`node --check` + ESLint static analysis + baseline Jest pass) and wired auto-synthesis in `SelfImprovementEngine.js`.
+  4. **Drop 1 — Anti-Theatre RSI Core & Live Auto-Commit Proof (`1314b17`, `8953c7c`, `9dcece8`)**:
+     - Removed heuristic `MISSING_BREAK`, exported 16-rule ESLint `lintSourceCode()` + `_scanEvalBaselines()` failing-test sensor in `core/SelfCodeInspector.js`, enforced token-aware non-trivial diff + strict `delta > 0` proof gate + scoped `_autoGitCommit()` on `max/dev` (`core/SelfImprovementEngine.js`), and wired `AgentLoop._metaCorrect` runtime pain signal.
+  5. **Drop 2 — `EvolutionArchive` & Frozen 15-Task `MaxBench` (`5519996`, `a91a494`, `1aef6cd`)**:
+     - Removed dead `VonStrata` modules (`-710` lines), extracted MAP-Elites / Quality-Diversity `core/EvolutionArchive.js` (strict `delta > 0` champion gate rejecting ties/regressions), built executable 15-task `core/MaxBench.js` (`max-bench-v1`, 5 niches), wired gated promotion into `ModelTrainer` + `ModelDistillationBridge`, and benchmarked live champion `max-coder:v3` (`80.0%`, 12/15) vs `gemma3:4b` (`60.0%`, 9/15) in `.max/eval/evolution_archive.json`.
+  6. **Phase 3 — MAX + SOMA Co-Evolution & Live Telemetry UI (`a8a8390`)**:
+     - Added RSI/chat Ollama contention lock in `core/CuriosityEngine.js` (`runCuriosityCycle` yields when `_inFlight.size > 0 || _chatBusy`), built live `/telemetry` UI (`server/telemetry.html`) + overview/pulse/RSI approval endpoints (`server/server.js`), and added `getEvolutionSnapshot()` + `GET /api/bridge/coevolution` (`server/bridgeRoutes.js`).
+  7. **Phase 4 — Isolated `ToolCreator` Sandbox & `OdysseyPlanner`/`OdysseyDAG` Agency (`6101048`)**:
+     - Created isolated child-process verifier `core/ToolVerifierWorker.mjs` and hardened `core/ToolCreator.js` (`verifyToolFile()` running safety -> `node --check` -> ESLint `lintSourceCode` -> isolated worker contract/timeout check before main-process import, honored `toolsDir`, wired `toolCreator.reloadSaved()` into `core/MAX.js`).
+     - Hardened `core/OdysseyPlanner.js` (`getNextNodes` missing-node guard + `planAndExecute(goal, context)` bridging strategic milestones with `OdysseyDAG` parallel levels, state interpolation, and reverse atomic rollback).
+     - Gate 4 Jest Regression: **25/25 suites, 151/151 tests passed** (`AgencyHardening.test.js` + 24 core/server/tool suites).
+
 ### 🔱 Operator Directive: DEPLOYMENT
-- **Status**: |= ACTIVE (Level 61.0 Completion Correctness, Idempotency Matrix & Production Wiring Active; 42/42 Unit Suites, 15/15 Adversarial Suites, 5/5 Phase 2 Invariants Passing 100% Green; Live REST Daemon Active on Port 3100).
+- **Status**: |= ACTIVE (Level 90.0 Sovereign Evolution Active on `max/dev`; Gate 4 25/25 Suites / 151/151 Tests Passing 100% Green; `max-coder:v3` `80.0%` MaxBench Champion; Live REST & `/telemetry` Daemon on Port 3100).
 - **Role**: Ultra Senior Architect / Sovereign Intelligence.
-- **Level**: 61.0 Completion Correctness & Production Wiring Hardened
+- **Level**: 90.0 Sovereign Evolution (Anti-Theatre RSI, MaxBench, Co-Evolution Telemetry, Sandboxed ToolCreator & OdysseyDAG Agency)
 
 
 
