@@ -61,7 +61,21 @@ process.on('SIGTERM', () => handleShutdown('SIGTERM'));
 // Brain loads provider credentials from config/api-keys.env. This launcher also
 // needs its own routing and coordinator settings from the workspace .env.
 if (existsSync('.env')) {
-    const launchKeys = new Set(['BRAVE_SEARCH_API_KEY', 'MAX_LOCAL_FIRST', 'MAX_PRIME_URL', 'MAX_PRIME_API_KEY', 'SOMA_URL', 'MAX_DAILY_BUDGET', 'MAX_AUTO_APPROVE_SELF_MOD', 'MAX_AUTONOMOUS_SELF_IMPROVE']);
+    const launchKeys = new Set([
+        'BRAVE_SEARCH_API_KEY',
+        'MAX_LOCAL_FIRST',
+        'MAX_PRIME_URL',
+        'MAX_PRIME_API_KEY',
+        'SOMA_URL',
+        'MAX_DAILY_BUDGET',
+        'MAX_AUTO_APPROVE_SELF_MOD',
+        'MAX_AUTONOMOUS_SELF_IMPROVE',
+        'MAX_DAILY_AUTO_RSI_CAP',
+        'MAX_RSI_SYNTHESIZE_TESTS',
+        'MAX_RSI_AUTO_GIT_COMMIT',
+        'MAX_RSI_REQUIRE_PROOF',
+        'OLLAMA_MODEL_CODE'
+    ]);
     for (const line of readFileSync('.env', 'utf8').split(/\r?\n/)) {
         const match = line.match(/^\s*([A-Za-z_][A-Za-z_0-9]*)\s*=\s*(.*?)\s*$/);
         if (!match || !launchKeys.has(match[1]) || process.env[match[1]] !== undefined) continue;
@@ -82,6 +96,10 @@ process.env.MAX_WORKER_ALLOW_CLOUD = 'true'; // Permit DeepSeek & SOMA cloud/LAN
 process.env.MAX_DISCORD_ENABLED = 'true';
 process.env.MAX_EXTERNAL_SEND = 'true';
 process.env.MAX_AUTONOMOUS_SELF_IMPROVE = 'true';
+process.env.MAX_DAILY_AUTO_RSI_CAP = process.env.MAX_DAILY_AUTO_RSI_CAP || 'unlimited';
+process.env.MAX_RSI_SYNTHESIZE_TESTS = process.env.MAX_RSI_SYNTHESIZE_TESTS || 'true';
+process.env.MAX_RSI_AUTO_GIT_COMMIT = process.env.MAX_RSI_AUTO_GIT_COMMIT || 'true';
+process.env.MAX_RSI_REQUIRE_PROOF = process.env.MAX_RSI_REQUIRE_PROOF || 'true';
 process.env.MAX_DAILY_BUDGET = process.env.MAX_DAILY_BUDGET || '0.50';
 process.env.SOMA_URL = process.env.SOMA_URL || 'http://192.168.1.254:3001';
 // Operator-selected local roster: chat, coding, and quick/background responses.
@@ -90,7 +108,7 @@ process.env.MAX_LOCAL_FIRST = 'true';
 process.env.OLLAMA_MODEL = 'gemma3:4b';
 process.env.OLLAMA_MODEL_FAST = 'qwen2.5-coder:1.5b';
 process.env.OLLAMA_MODEL_SMART = 'gemma3:4b';
-process.env.OLLAMA_MODEL_CODE = 'gemma3:4b';
+process.env.OLLAMA_MODEL_CODE = process.env.OLLAMA_MODEL_CODE || 'max-coder:v3';
 
 // Keep HTTP/approval handling schedulable while Ollama is CPU-bound. Heavy
 // background work is paced by MAX_ECO_MODE rather than starving the API process.

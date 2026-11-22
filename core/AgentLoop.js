@@ -1489,6 +1489,14 @@ Root cause guide:
             source:      'lazarus'
         });
 
+        if (typeof this.max?.selfImprovement?.onRecurringFailure === 'function') {
+            this.max.selfImprovement.onRecurringFailure(
+                `Tool "${toolName}" failed repeatedly in tools/${targetFile}: ${String(error || failReason || '').slice(0, 300)}`,
+                4,
+                { file: `tools/${targetFile}` }
+            ).catch(() => {});
+        }
+
         // 3. Economics: reward for triggering a self-healing audit
         if (this.max.economics) {
             this.max.economics.recordEarning(0.10, `meta_correction:${toolName}`);

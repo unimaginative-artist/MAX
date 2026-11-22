@@ -20,7 +20,7 @@
 // ═══════════════════════════════════════════════════════════════════════════
 
 import { EventEmitter } from 'events';
-import { exec }         from 'child_process';
+import { exec, execFile } from 'child_process';
 import { promisify }    from 'util';
 import crypto           from 'crypto';
 import fs               from 'fs/promises';
@@ -30,8 +30,10 @@ import { parseReviewVerdict } from './ReviewVerdict.js';
 import { CandidateSandbox } from './CandidateSandbox.js';
 import { AgentFactory } from './AgentFactory.js';
 import { AgentManager } from './AgentManager.js';
+import { lintSourceCode } from './SelfCodeInspector.js';
 
 const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 const PROPOSALS_FILE = path.join(process.cwd(), '.max', 'pending_proposals.json');
 
 // Safety-critical core files that autonomous self-improvement can NEVER modify or weaken.
@@ -51,6 +53,83 @@ function isImmutableFile(filePath) {
     if (!norm) return false;
     if (IMMUTABLE_FILES.has(norm)) return true;
     return [...IMMUTABLE_FILES].some(f => norm.endsWith(`/${f}`) || norm === path.posix.basename(f));
+}
+
+function normalizeExecutableJs(src) {
+    const input = String(src || '');
+    let out = '';
+    let i = 0;
+    const len = input.length;
+
+    while (i < len) {
+        const ch = input[i];
+        const next = input[i + 1];
+
+        // Preserve string/template literals verbatim so URLs or whitespace inside strings still register as real diffs
+        if (ch === "'" || ch === '"' || ch === '`') {
+            const quote = ch;
+            out += ch;
+            i++;
+            while (i < len) {
+                const c = input[i];
+                out += c;
+                if (c === '\\' && i + 1 < len) {
+                    out += input[i + 1];
+                    i += 2;
+                    continue;
+                }
+                i++;
+                if (c === quote) break;
+            }
+            continue;
+        }
+
+        // Strip line comments outside strings
+        if (ch === '/' && next === '/') {
+            i += 2;
+            while (i < len && input[i] !== '\n') i++;
+            if (out.length > 0 && out[out.length - 1] !== ' ') out += ' ';
+            continue;
+        }
+
+        // Strip block comments outside strings
+        if (ch === '/' && next === '*') {
+            i += 2;
+            while (i < len && !(input[i] === '*' && input[i + 1] === '/')) i++;
+            i += 2;
+            if (out.length > 0 && out[out.length - 1] !== ' ') out += ' ';
+            continue;
+        }
+
+        // Collapse whitespace outside strings
+        if (/\s/.test(ch)) {
+            if (out.length > 0 && out[out.length - 1] !== ' ') out += ' ';
+            i++;
+            continue;
+        }
+
+        out += ch;
+        i++;
+    }
+
+    return out.trim();
+}
+
+export function isTrivialDiff(originalCode, newCode) {
+    const orig = String(originalCode ?? '');
+    const next = String(newCode ?? '');
+    if (orig === next) {
+        return { trivial: true, reason: 'identical' };
+    }
+    const origLf = orig.replace(/\r\n/g, '\n');
+    const nextLf = next.replace(/\r\n/g, '\n');
+    if (origLf === nextLf) {
+        return { trivial: true, reason: 'crlf_only' };
+    }
+    if (normalizeExecutableJs(origLf) === normalizeExecutableJs(nextLf)) {
+        return { trivial: true, reason: 'whitespace_or_comment_only' };
+    }
+    return { trivial: false, reason: null };
 }
 
 // Core files MAX can propose changes to — mapped to plain-language descriptions
@@ -101,6 +180,149 @@ export class SelfImprovementEngine extends EventEmitter {
         const cutoff = Date.now() - 24 * 60 * 60 * 1000;
         this._autoApplyTimestamps = (this._autoApplyTimestamps || []).filter(ts => ts > cutoff);
         this._autoApplyTimestamps.push(Date.now());
+    }
+
+    _isTrivialDiff(originalCode, newCode) {
+        return isTrivialDiff(originalCode, newCode);
+    }
+
+    _parseDailyCap() {
+        const raw = process.env.MAX_DAILY_AUTO_RSI_CAP;
+        if (raw === undefined || raw === '') return 3;
+        const lower = String(raw).trim().toLowerCase();
+        if (lower === 'unlimited' || lower === 'infinity' || lower === 'none' || lower === '0') {
+            return Infinity;
+        }
+        const num = Number(raw);
+        return Number.isFinite(num) && num > 0 ? num : 3;
+    }
+
+    async _runJestFile(testRel, cwd = process.cwd()) {
+        const start = Date.now();
+        try {
+            await execFileAsync(
+                process.execPath,
+                ['--experimental-vm-modules', 'node_modules/jest/bin/jest.js', '--runInBand', '--forceExit', testRel],
+                { cwd, timeout: 90_000, windowsHide: true }
+            );
+            return { ok: true, durationMs: Date.now() - start, error: null };
+        } catch (err) {
+            return {
+                ok: false,
+                durationMs: Date.now() - start,
+                error: String(err.stderr || err.stdout || err.message || 'jest failed').trim().slice(-1200)
+            };
+        }
+    }
+
+    async _validateExplicitTest(relPath, newCode, testRel) {
+        const absTarget = this.max?.selfEditor?._resolve
+            ? this.max.selfEditor._resolve(relPath)
+            : path.resolve(process.cwd(), relPath);
+        const originalCode = await fs.readFile(absTarget, 'utf8');
+        try {
+            await fs.writeFile(absTarget, newCode, 'utf8');
+            const res = await this._runJestFile(testRel);
+            return { ...res, testFile: testRel };
+        } finally {
+            await fs.writeFile(absTarget, originalCode, 'utf8').catch(() => {});
+        }
+    }
+
+    async _autoGitCommit(proposal, { repoRoot = process.cwd(), allowInTest = false } = {}) {
+        if (process.env.MAX_RSI_AUTO_GIT_COMMIT !== 'true') {
+            return { committed: false, reason: 'disabled' };
+        }
+        if (process.env.JEST_WORKER_ID && !allowInTest) {
+            return { committed: false, reason: 'test_env' };
+        }
+        if (proposal?.testPassed !== true) {
+            return { committed: false, reason: 'unverified_test' };
+        }
+        if (proposal?.proof && proposal.proof.verified === false) {
+            return { committed: false, reason: 'unverified_proof' };
+        }
+
+        try {
+            const { stdout: branchOut } = await execFileAsync(
+                'git',
+                ['rev-parse', '--abbrev-ref', 'HEAD'],
+                { cwd: repoRoot, timeout: 10_000, windowsHide: true }
+            );
+            const branch = String(branchOut || '').trim();
+            if (!branch || branch === 'main' || branch === 'master' || branch === 'HEAD') {
+                return { committed: false, reason: `refused_branch:${branch || 'unknown'}` };
+            }
+
+            const rawFiles = [proposal.file, proposal.synthesizedTestFile].filter(Boolean);
+            const files = [];
+            for (const f of rawFiles) {
+                const norm = String(f).replace(/\\/g, '/').trim();
+                if (!norm || norm.startsWith('/') || norm.split('/').includes('..')) continue;
+                const resolved = path.resolve(repoRoot, norm);
+                const relCheck = path.relative(repoRoot, resolved);
+                if (relCheck.startsWith('..') || path.isAbsolute(relCheck)) continue;
+                if (!existsSync(resolved)) continue;
+                const posixRel = relCheck.split(path.sep).join('/');
+                if (!files.includes(posixRel)) files.push(posixRel);
+            }
+
+            if (files.length === 0) {
+                return { committed: false, reason: 'no_scoped_files' };
+            }
+
+            await execFileAsync('git', ['add', '--', ...files], {
+                cwd: repoRoot,
+                timeout: 15_000,
+                windowsHide: true
+            });
+
+            const { stdout: stagedOut } = await execFileAsync(
+                'git',
+                ['diff', '--cached', '--name-only', '--', ...files],
+                { cwd: repoRoot, timeout: 10_000, windowsHide: true }
+            );
+            if (!String(stagedOut || '').trim()) {
+                return { committed: false, reason: 'nothing_staged' };
+            }
+
+            const shortInstr = String(proposal.instruction || 'verified fix')
+                .replace(/\s+/g, ' ')
+                .trim()
+                .slice(0, 72);
+            const proofLine = String(proposal.proof?.summary || proposal.testReceipt || 'verified')
+                .replace(/\s+/g, ' ')
+                .trim();
+
+            await execFileAsync(
+                'git',
+                [
+                    'commit',
+                    '-m',
+                    `chore(rsi): #${proposal.id} ${files[0]} — ${shortInstr}`,
+                    '-m',
+                    `Proof: ${proofLine}`,
+                    '--',
+                    ...files
+                ],
+                { cwd: repoRoot, timeout: 20_000, windowsHide: true }
+            );
+
+            const { stdout: shaOut } = await execFileAsync(
+                'git',
+                ['rev-parse', '--short', 'HEAD'],
+                { cwd: repoRoot, timeout: 10_000, windowsHide: true }
+            );
+
+            return {
+                committed: true,
+                sha: String(shaOut || '').trim(),
+                branch,
+                files
+            };
+        } catch (err) {
+            return { committed: false, reason: err.message };
+        }
     }
 
     _getProposalsFile() {
@@ -295,7 +517,14 @@ export class SelfImprovementEngine extends EventEmitter {
         let targetFile = file;
         let targetInstruction = instruction;
         let targetRationale = rationale || weakness;
-        let windowOpts = { startLine, endLine };
+        let windowOpts = {
+            startLine,
+            endLine,
+            ...(options.defectType ? { defectType: options.defectType } : {}),
+            ...(options.failingTest ? { failingTest: options.failingTest } : {}),
+            ...(options.baselineErrors !== undefined && options.baselineErrors !== null ? { baselineErrors: options.baselineErrors } : {}),
+            ...(options.synthesizeTest !== undefined ? { synthesizeTest: options.synthesizeTest } : {})
+        };
 
         // Step 1A: If no targetFile was provided, map weakness to one of EDITABLE_FILES
         if (!targetFile) {
@@ -340,7 +569,7 @@ Return ONLY JSON:
             try {
                 const { code } = await this.max.selfEditor.readSource(targetFile);
                 const win = this.max.selfEditor.extractTargetWindow(code, weakness, windowOpts);
-                windowOpts = { startLine: win.startLine, endLine: win.endLine };
+                windowOpts = { ...windowOpts, startLine: win.startLine, endLine: win.endLine };
 
                 const groundedPrompt = `You are MAX's surgical code engineer inspecting ${targetFile} (lines ${win.startLine}–${win.endLine} of ${win.totalLines}).
 SIGNAL / CONTEXT: "${weakness}"
@@ -647,14 +876,28 @@ Return ONLY JSON:
         }
         const selfEditor = this.max.selfEditor;
         const originalForGuard = await selfEditor.readSource(file).catch(() => null);
+        const originalCode = originalForGuard?.code || '';
+        const errorsBefore = lintSourceCode(file, originalCode).count;
+
+        let baselineTestFailed = false;
+        let explicitTestFile = null;
+        if (windowOpts.failingTest && existsSync(path.resolve(process.cwd(), windowOpts.failingTest))) {
+            const preCheck = await this._runJestFile(windowOpts.failingTest);
+            if (!preCheck.ok) {
+                baselineTestFailed = true;
+                explicitTestFile = windowOpts.failingTest;
+            }
+        }
 
         // Optional autonomous test synthesis for untested files before code modification
+        let synthesizedTestFile = null;
         const wantsSynth = windowOpts.synthesizeTest === true || process.env.MAX_RSI_SYNTHESIZE_TESTS === 'true';
         if (wantsSynth && !selfEditor.findUnitTest(file) && typeof this.max?.lab?.synthesizeAndVerifyTest === 'function') {
             const synth = await this.max.lab.synthesizeAndVerifyTest(file, {
                 instruction: `Write baseline regression unit tests for ${file} before applying: ${instruction}`
             }).catch(err => ({ success: false, error: err.message }));
             if (synth?.success && !synth.existing) {
+                synthesizedTestFile = synth.testFile || null;
                 console.log(`[SelfImprovement] 🧪 Synthesized & verified baseline test: ${synth.testFile}`);
                 this.emit('test_synthesized', { file, testFile: synth.testFile, attempts: synth.attempts || 1 });
             }
@@ -690,11 +933,29 @@ Return ONLY JSON:
                 continue;
             }
 
+            // Anti-Theatre: Reject CRLF-only, blank-line-only, and comment-only diffs
+            const trivialCheck = this._isTrivialDiff(originalCode, newCode);
+            if (trivialCheck.trivial) {
+                console.warn(`[SelfImprovement] 🚫 Trivial diff rejected (${trivialCheck.reason}) for ${file}`);
+                compilerFeedback = `TRIVIAL DIFF REJECTED (${trivialCheck.reason}): Make a real functional code fix, not whitespace, CRLF, or comment-only formatting.`;
+                if (pass === 1) firstPassFailedCode = newCode;
+                if (pass === 2) return null;
+                continue;
+            }
+
             // Stage the proposed code
             await selfEditor.stage(file, newCode);
 
             // Validate — syntax + pre-proposal Jest unit test gate
             validation = await selfEditor.validate(file, { runUnitTests: true });
+            if (validation.ok && explicitTestFile && validation.testFile !== explicitTestFile) {
+                const expRes = await this._validateExplicitTest(file, newCode, explicitTestFile);
+                if (!expRes.ok) {
+                    validation = { ok: false, stage: 'unit_test', testFile: explicitTestFile, error: expRes.error };
+                } else {
+                    validation = { ...validation, ok: true, testFile: explicitTestFile, testPassed: true, durationMs: expRes.durationMs };
+                }
+            }
             if (validation.ok) {
                 if (pass === 2 && firstPassFailedCode) {
                     this._recordRsiDpoSample({
@@ -727,6 +988,44 @@ Return ONLY JSON:
             return null;
         }
 
+        const errorsAfter = lintSourceCode(file, newCode).count;
+        let proof;
+        if (baselineTestFailed && validation?.testPassed) {
+            proof = {
+                verified: true,
+                type: 'test_red_to_green',
+                delta: 1,
+                summary: `RED -> GREEN (${validation.testFile})`,
+                errorsBefore,
+                errorsAfter
+            };
+        } else if (errorsBefore > 0 && errorsAfter < errorsBefore) {
+            proof = {
+                verified: true,
+                type: 'eslint_defect_removed',
+                delta: errorsBefore - errorsAfter,
+                summary: `ESLint errors ${errorsBefore} -> ${errorsAfter}`,
+                errorsBefore,
+                errorsAfter
+            };
+        } else {
+            proof = {
+                verified: false,
+                type: 'none',
+                delta: 0,
+                summary: 'Zero measurable delta (delta=0)',
+                errorsBefore,
+                errorsAfter
+            };
+        }
+
+        const isInteractiveOperator = source === 'api' || source === 'discord_operator' || source === 'smoke_test';
+        if (!isInteractiveOperator && process.env.MAX_RSI_REQUIRE_PROOF !== 'false' && !proof.verified) {
+            console.warn(`[SelfImprovement] 🚫 Rejected zero-delta theatre proposal for ${file} (errors: ${errorsBefore}->${errorsAfter}, baselineTestFailed=${baselineTestFailed})`);
+            await selfEditor.rollback(file);
+            return null;
+        }
+
         // ── Step 6: Queue proposal for human approval ────────────────────
         const id = crypto.randomBytes(4).toString('hex');
         const original = await selfEditor.readSource(file);
@@ -751,8 +1050,10 @@ Return ONLY JSON:
             changes:     diffResult.changes,
             addedLines:  diffResult.addedLines || 0,
             testFile:    validation?.testFile || null,
+            synthesizedTestFile,
             testPassed:  Boolean(validation?.testPassed),
             testReceipt,
+            proof,
             newCode,
             originalHash: crypto.createHash('sha256').update(original.code).digest('hex'),
             createdAt:   new Date().toISOString(),
@@ -764,7 +1065,6 @@ Return ONLY JSON:
         this.stats.proposed++;
 
         // ── Step 7: Autonomous Machine Approval (SOMA Queen / MAX Verification Gate) ──
-        const isInteractiveOperator = source === 'api' || source === 'discord_operator' || source === 'smoke_test';
         const autoApprovalEnabled = !isInteractiveOperator && (
             process.env.MAX_AUTO_APPROVE_SELF_MOD === 'true' ||
             process.env.MAX_AUTONOMOUS_SELF_IMPROVE === 'true' ||
@@ -797,16 +1097,18 @@ Return ONLY JSON:
                         const diffPreview = (diffResult.diff || '').split('\n').slice(0, 10).join('\n');
                         const cleanInstruction = instruction.length > 200 ? instruction.slice(0, 197) + '...' : instruction;
                         const cleanApprover = String(review.approver || 'Autonomous Verification Gate').slice(0, 80);
-                        const receiptMsg = [
+                        const receiptLines = [
                             `🚀 **Autonomous Self-Improvement Applied \`#${id}\`**`,
                             `• **Target:** \`${file}\` (${windowLabel})`,
                             `• **Change:** ${cleanInstruction}`,
                             `• **Approved by:** ${cleanApprover}`,
+                            `• **Proof:** ${proposal.proof?.summary || testReceipt}`,
                             `• **Verification Gate:** Syntax \`PASS\` | Lobotomy Guard \`PASS\` | Unit Test \`${testReceipt}\``,
+                            applied.gitCommit?.committed ? `• **Git Commit:** \`${applied.gitCommit.sha}\` on \`${applied.gitCommit.branch}\`` : null,
                             `\`\`\`diff\n${diffPreview}\n\`\`\``,
                             `Backup saved: \`${applied.backup || 'verified'}\``
-                        ].join('\n');
-                        this.max.notifier.notify(receiptMsg, { force: true, dm: true }).catch(() => {});
+                        ].filter(Boolean);
+                        this.max.notifier.notify(receiptLines.join('\n'), { force: true, dm: true }).catch(() => {});
                     }
                     return { ...proposal, status: 'approved', approvedBy: review.approver, applied };
                 }
@@ -861,16 +1163,26 @@ Return ONLY JSON:
             };
         }
 
-        const dailyCap = Number(process.env.MAX_DAILY_AUTO_RSI_CAP || 3);
+        const dailyCap = this._parseDailyCap();
         const cutoff = Date.now() - 24 * 60 * 60 * 1000;
         const recentAutoApplies = (this._autoApplyTimestamps || []).filter(ts => ts > cutoff);
         this._autoApplyTimestamps = recentAutoApplies;
-        if (recentAutoApplies.length >= dailyCap) {
+        if (Number.isFinite(dailyCap) && recentAutoApplies.length >= dailyCap) {
             return {
                 approved: false,
                 unavailable: true,
                 approver: 'RSI Circuit Breaker',
                 reason: `Daily autonomous self-apply cap (${recentAutoApplies.length}/${dailyCap}) reached — queued for manual /approve.`
+            };
+        }
+
+        // Anti-Theatre Layer 4c: Reject zero-delta autonomous proposals even if unit tests passed
+        if (proposal?.proof && proposal.proof.verified === false) {
+            return {
+                approved: false,
+                unavailable: false,
+                approver: 'Anti-Theatre Gate',
+                reason: 'Zero measurable improvement (delta === 0) — autonomous edits require RED -> GREEN or static defect reduction proof.'
             };
         }
 
@@ -1027,9 +1339,10 @@ Respond ONLY in JSON format:
             const fs = await import('fs');
             const pathMod = await import('path');
             const testCandidates = [
+                proposal.testFile ? pathMod.resolve(process.cwd(), proposal.testFile) : null,
                 pathMod.join(process.cwd(), 'test', 'unit', proposal.file.replace(/\.js$/, '.test.js')),
                 pathMod.join(process.cwd(), 'test', 'unit', 'core', pathMod.basename(proposal.file).replace(/\.js$/, '.test.js'))
-            ];
+            ].filter(Boolean);
             const testFile = testCandidates.find(f => fs.existsSync(f));
             if (testFile) {
                 console.log(`[SelfImprovement] 🧪 Running unit test post-apply: ${pathMod.relative(process.cwd(), testFile)}...`);
@@ -1049,6 +1362,11 @@ Respond ONLY in JSON format:
                 }
             }
 
+            const gitCommit = await this._autoGitCommit(proposal);
+            if (gitCommit?.committed) {
+                console.log(`[SelfImprovement] 📦 Auto-committed verified change: ${gitCommit.sha} (${gitCommit.files.join(', ')})`);
+            }
+
             proposal.status = 'approved';
             this._proposals.delete(proposal.id);
             this._appliedProposals.set(proposal.id, {
@@ -1057,7 +1375,8 @@ Respond ONLY in JSON format:
                 instruction: proposal.instruction,
                 approvedBy: proposal.approvedBy || 'Operator',
                 appliedAt: new Date().toISOString(),
-                backup: commitResult.backup
+                backup: commitResult.backup,
+                gitCommit
             });
             if (this._appliedProposals.size > 100) {
                 const oldestKey = this._appliedProposals.keys().next().value;
@@ -1065,7 +1384,7 @@ Respond ONLY in JSON format:
             }
             this._savePersistedProposals();
             this.stats.approved++;
-            if (proposal.testPassed === true) {
+            if (proposal.testPassed === true && (!proposal.proof || proposal.proof.verified === true)) {
                 this._recordRsiDpoSample({
                     file: proposal.file,
                     instruction: proposal.instruction,
@@ -1083,8 +1402,8 @@ Respond ONLY in JSON format:
             ).catch(() => {});
 
             console.log(`[SelfImprovement] 🚀 Applied successfully: ${proposal.file}`);
-            this.emit('approved', { id: proposal.id, file: proposal.file });
-            return { success: true, file: proposal.file, backup: commitResult.backup };
+            this.emit('approved', { id: proposal.id, file: proposal.file, gitCommit });
+            return { success: true, file: proposal.file, backup: commitResult.backup, gitCommit };
 
         } catch (err) {
             console.error(`[SelfImprovement] Apply error: ${err.message}`);
@@ -1146,14 +1465,18 @@ Respond ONLY in JSON format:
     }
 
     // ─── Auto-propose from AgentLoop recurring failures ───────────────────
-    async onRecurringFailure(pattern, failureCount) {
+    async onRecurringFailure(pattern, failureCount, opts = {}) {
         if (failureCount < 4) return;
         if (this._proposals.size >= 3) return;
         if (Date.now() - this._lastProposalAt < 30 * 60 * 1000) return;  // 30-min cooldown
 
         this._lastProposalAt = Date.now();
         const weakness = `AgentLoop recurring failure: ${pattern}`;
-        await this.propose(weakness, { source: 'agentloop_auto', priority: 0.8 }).catch(() => {});
+        await this.propose(weakness, {
+            source: 'agentloop_auto',
+            priority: 0.85,
+            ...(opts.file ? { file: opts.file } : {})
+        }).catch(() => {});
     }
 
     // ─── Trigger from CuriosityEngine: code improvement proposal ──────────
@@ -1183,7 +1506,10 @@ Respond ONLY in JSON format:
             file: targetFile,
             priority: 0.75,
             startLine: windowOpts.startLine || null,
-            endLine: windowOpts.endLine || null
+            endLine: windowOpts.endLine || null,
+            defectType: windowOpts.defectType || null,
+            failingTest: windowOpts.failingTest || null,
+            baselineErrors: windowOpts.baselineErrors ?? null
         }).catch((err) => {
             console.warn(`[SelfImprovement] Curiosity proposal failed: ${err.message}`);
             return null;
