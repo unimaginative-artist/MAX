@@ -67,6 +67,252 @@ const HIGH_IQ_CONVERSATIONS = [
     }
 ];
 
+// ── Verified Surgical Coding, Static-Safety & Tool Protocol Seeds (v4) ──────
+const V4_SURGICAL_CODING_SEEDS = [
+    {
+        prompt: "How must you format a surgical code edit for SelfEditor when updating a function inside an existing >150 line module?",
+        chosen: [
+            "Emit an exact `<<<<<<< SEARCH` / `=======` / `>>>>>>> REPLACE` block matching existing target lines verbatim so SelfEditor updates only the minimal diff region:",
+            "<<<<<<< SEARCH",
+            "    const portNum = Number(rawPort);",
+            "    return portNum;",
+            "======= ",
+            "    const parsed = Number.parseInt(rawPort, 10);",
+            "    if (!Number.isInteger(parsed) || parsed < 1) throw new RangeError('Invalid TCP port');",
+            "    return parsed;",
+            ">>>>>>> REPLACE"
+        ].join('\n').replace('======= ', '======='),
+        rejected: "Rewrite and return the entire 400-line file inside a markdown fence or omit the SEARCH/REPLACE conflict markers."
+    },
+    {
+        prompt: "ESLint flags `no-undef: 'require' is not defined` inside a synchronous config helper in an ESM module. How do you fix it without introducing a SyntaxError?",
+        chosen: [
+            "Import `fs` at the top of the ESM module and use synchronous `fs.readFileSync` unless the enclosing function and all callers are converted to `async`:",
+            "```javascript",
+            "import fs from 'node:fs';",
+            "",
+            "export function loadJsonSync(filePath) {",
+            "    if (!fs.existsSync(filePath)) return null;",
+            "    return JSON.parse(fs.readFileSync(filePath, 'utf8'));",
+            "}",
+            "```"
+        ].join('\n'),
+        rejected: [
+            "```javascript",
+            "export function loadJsonSync(filePath) {",
+            "    const raw = await fs.promises.readFile(filePath, 'utf8');",
+            "    return JSON.parse(raw);",
+            "}",
+            "```"
+        ].join('\n')
+    },
+    {
+        prompt: "ESLint reports `no-dupe-keys: Duplicate key 'patch'` in an object literal tool definition. Show a valid minimal surgical patch.",
+        chosen: [
+            "Remove the redundant duplicate property while keeping the intended implementation intact — never submit a whitespace-only no-op edit:",
+            "<<<<<<< SEARCH",
+            "    read: (req) => readDiskFile(req),",
+            "    patch: (req) => applyLegacyPatch(req),",
+            "    patch: (req) => applyAtomicBlock(req)",
+            "=======",
+            "    read: (req) => readDiskFile(req),",
+            "    patch: (req) => applyAtomicBlock(req)",
+            ">>>>>>> REPLACE"
+        ].join('\n'),
+        rejected: [
+            "<<<<<<< SEARCH",
+            "    patch: (req) => applyAtomicBlock(req)",
+            "=======",
+            "    patch:  (req) => applyAtomicBlock(req)",
+            ">>>>>>> REPLACE"
+        ].join('\n')
+    },
+    {
+        prompt: "Write a Node.js helper `isPathInsideRoot(rootDir, targetPath)` that rejects sibling-prefix spoofing such as `/srv/app-secrets` against `/srv/app`.",
+        chosen: [
+            "Resolve both paths and compare against `resolvedRoot` plus `path.sep` so prefix-sharing sibling directories are rejected:",
+            "```javascript",
+            "import path from 'node:path';",
+            "",
+            "export function isPathInsideRoot(rootDir, targetPath) {",
+            "    const root = path.resolve(String(rootDir));",
+            "    const candidate = path.resolve(root, String(targetPath));",
+            "    if (candidate === root) return true;",
+            "    const prefix = root.endsWith(path.sep) ? root : root + path.sep;",
+            "    return candidate.startsWith(prefix);",
+            "}",
+            "```"
+        ].join('\n'),
+        rejected: [
+            "```javascript",
+            "import path from 'node:path';",
+            "export function isPathInsideRoot(rootDir, targetPath) {",
+            "    return path.resolve(rootDir, targetPath).startsWith(path.resolve(rootDir));",
+            "}",
+            "```"
+        ].join('\n')
+    },
+    {
+        prompt: "Write a clean cross-platform line splitter `normalizeLines(text)` that handles CRLF and LF without appending a fake blank element on a trailing newline.",
+        chosen: [
+            "Normalize `\\r\\n` to `\\n` and trim one optional trailing newline before splitting:",
+            "```javascript",
+            "export function normalizeLines(rawText) {",
+            "    const unix = String(rawText ?? '').replace(/\\r\\n/g, '\\n');",
+            "    if (!unix) return [];",
+            "    const withoutTail = unix.endsWith('\\n') ? unix.slice(0, -1) : unix;",
+            "    return withoutTail ? withoutTail.split('\\n') : [];",
+            "}",
+            "```"
+        ].join('\n'),
+        rejected: [
+            "```javascript",
+            "export function normalizeLines(rawText) {",
+            "    return String(rawText || '').split('\\n');",
+            "}",
+            "```"
+        ].join('\n')
+    },
+    {
+        prompt: "Implement a bounded async retry utility `retryWithBudget(operation, maxAttempts)` that stops immediately on success and rethrows the final error without hanging.",
+        chosen: [
+            "Track `lastError` across a finite `for` loop up to `maxAttempts` and propagate the final failure cleanly:",
+            "```javascript",
+            "export async function retryWithBudget(operation, maxAttempts = 3) {",
+            "    const limit = Math.max(1, Number(maxAttempts) || 1);",
+            "    let lastError = null;",
+            "    for (let attempt = 1; attempt <= limit; attempt++) {",
+            "        try {",
+            "            return await operation(attempt);",
+            "        } catch (err) {",
+            "            lastError = err;",
+            "        }",
+            "    }",
+            "    throw lastError || new Error('Operation failed');",
+            "}",
+            "```"
+        ].join('\n'),
+        rejected: [
+            "```javascript",
+            "export async function retryWithBudget(operation) {",
+            "    while (true) {",
+            "        try { return await operation(); } catch {}",
+            "    }",
+            "}",
+            "```"
+        ].join('\n')
+    },
+    {
+        prompt: "Write an immutable shallow/nested object merge helper `mergeSafeConfig(base, override)` immune to prototype pollution.",
+        chosen: [
+            "Block dangerous keys (`__proto__`, `constructor`, `prototype`) using an explicit allowlist guard and helper predicate:",
+            "```javascript",
+            "const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);",
+            "const isPlainMap = (v) => Boolean(v && typeof v === 'object' && !Array.isArray(v));",
+            "",
+            "export function mergeSafeConfig(base = {}, override = {}) {",
+            "    const result = { ...base };",
+            "    if (!isPlainMap(override)) return result;",
+            "    for (const key of Object.keys(override)) {",
+            "        if (FORBIDDEN_KEYS.has(key)) continue;",
+            "        const nextVal = override[key];",
+            "        result[key] = (isPlainMap(nextVal) && isPlainMap(result[key]))",
+            "            ? mergeSafeConfig(result[key], nextVal)",
+            "            : nextVal;",
+            "    }",
+            "    return result;",
+            "}",
+            "```"
+        ].join('\n'),
+        rejected: [
+            "```javascript",
+            "export function mergeSafeConfig(base, override) {",
+            "    for (const k in override) { base[k] = override[k]; }",
+            "    return base;",
+            "}",
+            "```"
+        ].join('\n')
+    },
+    {
+        prompt: "When asked to inspect `core/Heartbeat.js` and confirm its current behavior in MAX, how must you invoke the file tool?",
+        chosen: "Call the tool using strict JSON parameters on its own line before summarizing results:\nTOOL:file:read:{\"filePath\":\"core/Heartbeat.js\",\"startLine\":1,\"endLine\":120}",
+        rejected: "DONE: I reviewed core/Heartbeat.js in my head and verified everything works properly."
+    },
+    {
+        prompt: "How should MAX dynamically import a verified runtime tool module on Windows without failing on backslash paths or bare drive letters?",
+        chosen: [
+            "Always convert the resolved filesystem path with `pathToFileURL(filePath).href` from `node:url` before calling `import()`:",
+            "```javascript",
+            "import path from 'node:path';",
+            "import { pathToFileURL } from 'node:url';",
+            "",
+            "export async function importModuleSafe(filePath) {",
+            "    const abs = path.resolve(filePath);",
+            "    return await import(pathToFileURL(abs).href);",
+            "}",
+            "```"
+        ].join('\n'),
+        rejected: [
+            "```javascript",
+            "export async function importModuleSafe(filePath) {",
+            "    return await import('file://' + filePath);",
+            "}",
+            "```"
+        ].join('\n')
+    },
+    {
+        prompt: "Before committing or promoting a candidate edit in MAX's RSI pipeline, what static and isolation checks must pass?",
+        chosen: [
+            "Every candidate edit must pass four sequential checks before disk commit:",
+            "1. Structural diff & safety check (Poseidon >5% line-drop rejection, non-trivial diff, immutable file lock).",
+            "2. Syntax check via `node --check <stagedFile>` in a subprocess.",
+            "3. ESLint static analysis (`no-undef`, `no-dupe-keys`, `no-const-assign`, `no-unreachable`) to catch scope mistakes early.",
+            "4. Real test execution showing baseline failure removed or strict improvement (`delta > 0`)."
+        ].join('\n'),
+        rejected: "Write the model output straight to the target file and mark the goal done without parsing AST or running tests."
+    },
+    {
+        prompt: "How should an execution tracker guarantee durable job state updates before broadcasting completion webhooks or WebSocket events?",
+        chosen: [
+            "Perform an atomic SQLite WAL state transition first, verify rows affected, and dispatch notifications afterward with an idempotent outbox record:",
+            "```javascript",
+            "export async function commitAndNotify(store, notifier, jobId, receipt) {",
+            "    const saved = store.markCompletedAtomic(jobId, receipt);",
+            "    if (!saved) return { delivered: false, reason: 'already_finalized' };",
+            "    await notifier.enqueueOutbox(jobId, 'webhook', receipt);",
+            "    return { delivered: true };",
+            "}",
+            "```"
+        ].join('\n'),
+        rejected: "Send the completion notification over WebSocket immediately and write the SQLite status asynchronously later."
+    },
+    {
+        prompt: "Write an Ollama HTTP request wrapper `requestLocalInference(url, body, timeoutMs)` with deterministic timeout abortion and HTTP status checking.",
+        chosen: [
+            "Use `AbortSignal.timeout(timeoutMs)` and throw on non-2xx responses so callers fall back cleanly instead of parsing HTML/error text:",
+            "```javascript",
+            "export async function requestLocalInference(url, body, timeoutMs = 30000) {",
+            "    const res = await fetch(url, {",
+            "        method: 'POST',",
+            "        headers: { 'Content-Type': 'application/json' },",
+            "        body: JSON.stringify(body),",
+            "        signal: AbortSignal.timeout(timeoutMs)",
+            "    });",
+            "    if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);",
+            "    return await res.json();",
+            "}",
+            "```"
+        ].join('\n'),
+        rejected: [
+            "```javascript",
+            "export async function requestLocalInference(url, body) {",
+            "    return (await fetch(url, { method: 'POST', body: JSON.stringify(body) })).json();",
+            "}",
+            "```"
+        ].join('\n')
+    }
+];
+
 function sanitize(text) {
     if (!text) return '';
     return String(text)
@@ -102,7 +348,7 @@ export async function compileSovereignDataset({
 
         const cleanPrompt = evalResult.prompt;
         const cleanChosen = evalResult.chosen;
-        const cleanRejected = evalResult.rejected || "I need to inspect the physical code tools and architecture invariants before proceeding.";
+        const cleanRejected = evalResult.rejected || "I will overwrite the entire file directly without inspecting existing code, checking syntax, or running unit tests.";
 
         const key = `${cleanPrompt.slice(0, 100)}|||${cleanChosen.slice(0, 100)}`;
         if (seen.has(key)) return;
@@ -338,13 +584,247 @@ export async function compileSovereignDataset({
     };
 }
 
+/**
+ * Clean v4 coding-focused compiler: excludes noisy Discord reaction logs,
+ * truncated curiosity chains, and SQLite memory dumps, and never injects
+ * synthetic DPO negatives for SFT-only trajectories.
+ */
+export async function compileV4CodingDataset({
+    datasetDir = DATASET_DIR,
+    includeCodebase = true,
+    codeDirs = null
+} = {}) {
+    const qualityGate = new DatasetQualityGate();
+    const alpaca = [];
+    const shareGpt = [];
+    const dpo = [];
+    const seenSft = new Set();
+    const seenDpo = new Set();
+    const sources = { sft: {}, dpo: {} };
+    const POISONED_REJECTED = 'I need to inspect the physical code tools';
+
+    function pushSft(prompt, chosen, source) {
+        const evalResult = qualityGate.evaluateRecord({
+            prompt,
+            chosen,
+            rejected: null,
+            metadata: { source }
+        });
+        if (!evalResult.valid) return null;
+
+        const key = `${evalResult.prompt.slice(0, 120)}|||${evalResult.chosen.slice(0, 120)}`;
+        if (seenSft.has(key)) return null;
+        seenSft.add(key);
+
+        alpaca.push({
+            instruction: evalResult.prompt,
+            input: '',
+            output: evalResult.chosen,
+            metadata: { source }
+        });
+        shareGpt.push({
+            conversations: [
+                { from: 'system', value: 'You are MAX, an autonomous sovereign AI engineering intelligence.' },
+                { from: 'human', value: evalResult.prompt },
+                { from: 'gpt', value: evalResult.chosen }
+            ]
+        });
+        sources.sft[source] = (sources.sft[source] || 0) + 1;
+        return evalResult;
+    }
+
+    function pushPair(prompt, chosen, rejected, source, { sft = true, requireRealRejected = false } = {}) {
+        const rawRej = rejected ? String(rejected).trim() : '';
+        if (rawRej.includes(POISONED_REJECTED)) {
+            if (requireRealRejected) {
+                return sft ? Boolean(pushSft(prompt, chosen, source)) : false;
+            }
+            return false;
+        }
+
+        const evalResult = qualityGate.evaluateRecord({
+            prompt,
+            chosen,
+            rejected: rawRej || null,
+            metadata: { source }
+        });
+        if (!evalResult.valid) return false;
+
+        if (sft) {
+            const sftKey = `${evalResult.prompt.slice(0, 120)}|||${evalResult.chosen.slice(0, 120)}`;
+            if (!seenSft.has(sftKey)) {
+                seenSft.add(sftKey);
+                alpaca.push({
+                    instruction: evalResult.prompt,
+                    input: '',
+                    output: evalResult.chosen,
+                    metadata: { source }
+                });
+                shareGpt.push({
+                    conversations: [
+                        { from: 'system', value: 'You are MAX, an autonomous sovereign AI engineering intelligence.' },
+                        { from: 'human', value: evalResult.prompt },
+                        { from: 'gpt', value: evalResult.chosen }
+                    ]
+                });
+                sources.sft[source] = (sources.sft[source] || 0) + 1;
+            }
+        }
+
+        const cleanRej = evalResult.rejected ? evalResult.rejected.trim() : '';
+        if (cleanRej.length >= 20 && cleanRej !== evalResult.chosen.trim()) {
+            const dpoKey = `${evalResult.prompt.slice(0, 120)}|||${evalResult.chosen.slice(0, 120)}|||${cleanRej.slice(0, 80)}`;
+            if (!seenDpo.has(dpoKey)) {
+                seenDpo.add(dpoKey);
+                dpo.push({
+                    prompt: evalResult.prompt,
+                    chosen: evalResult.chosen,
+                    rejected: cleanRej,
+                    metadata: { source }
+                });
+                sources.dpo[source] = (sources.dpo[source] || 0) + 1;
+            }
+        }
+        return true;
+    }
+
+    // 1. V4 Verified Surgical Coding, Static-Safety & Protocol Seeds
+    for (const seed of V4_SURGICAL_CODING_SEEDS) {
+        pushPair(seed.prompt, seed.chosen, seed.rejected, 'v4_surgical_coding_seed', { requireRealRejected: true });
+    }
+
+    // 2. High-IQ Architectural Seeds
+    for (const item of HIGH_IQ_CONVERSATIONS) {
+        pushPair(item.prompt, item.chosen, item.rejected, 'high_iq_seeds', { requireRealRejected: true });
+    }
+
+    // 3. Verified RSI Self-Improvement Patches (SFT always; DPO only with real non-empty negative)
+    const rsiPairsPath = path.join(datasetDir, 'rsi_dpo_pairs.json');
+    if (fs.existsSync(rsiPairsPath)) {
+        try {
+            const items = JSON.parse(fs.readFileSync(rsiPairsPath, 'utf8'));
+            for (const item of Array.isArray(items) ? items : []) {
+                const prompt = item.prompt || (item.file && item.instruction ? `Modify ${item.file}: ${item.instruction}` : item.instruction);
+                const chosen = item.chosen || '';
+                const rejected = item.rejected && String(item.rejected).trim().length >= 20 ? String(item.rejected) : null;
+                pushPair(prompt, chosen, rejected, 'rsi_verified_patch', { requireRealRejected: true });
+            }
+        } catch (err) {
+            console.warn('[v4] Notice reading rsi_dpo_pairs.json:', err.message);
+        }
+    }
+
+    // 4. Verified Contrastive Execution DPO Pairs (real negatives only)
+    const trajDpoPath = path.join(datasetDir, 'trajectories_dpo.json');
+    if (fs.existsSync(trajDpoPath)) {
+        try {
+            const items = JSON.parse(fs.readFileSync(trajDpoPath, 'utf8'));
+            for (const item of Array.isArray(items) ? items : []) {
+                pushPair(item.prompt, item.chosen, item.rejected, 'verified_execution_dpo', { requireRealRejected: true });
+            }
+        } catch (err) {
+            console.warn('[v4] Notice reading trajectories_dpo.json:', err.message);
+        }
+    }
+
+    // 5. Verified Execution Trajectories (SFT Alpaca/ShareGPT only — never fabricate DPO negatives)
+    const trajAlpacaPath = path.join(datasetDir, 'trajectories_alpaca.json');
+    if (fs.existsSync(trajAlpacaPath)) {
+        try {
+            const items = JSON.parse(fs.readFileSync(trajAlpacaPath, 'utf8'));
+            for (const item of Array.isArray(items) ? items : []) {
+                const prompt = item.input ? `${item.instruction}\n\nContext / Tools: ${item.input}` : item.instruction;
+                pushSft(prompt, item.output, 'verified_execution_trajectory');
+            }
+        } catch (err) {
+            console.warn('[v4] Notice reading trajectories_alpaca.json:', err.message);
+        }
+    }
+
+    // 6. Clean MAX Codebase Architecture & Poseidon Safety Modules
+    if (includeCodebase) {
+        const scanDirs = Array.isArray(codeDirs) && codeDirs.length > 0
+            ? codeDirs
+            : [
+                path.join(process.cwd(), 'core'),
+                path.join(process.cwd(), 'tools'),
+                path.join(process.cwd(), 'server')
+            ];
+        for (const dir of scanDirs) {
+            if (!fs.existsSync(dir)) continue;
+            try {
+                const files = fs.readdirSync(dir).filter(f => f.endsWith('.js') || f.endsWith('.mjs')).sort();
+                for (const file of files) {
+                    const fullPath = path.join(dir, file);
+                    const content = fs.readFileSync(fullPath, 'utf8');
+                    const cleanCode = DatasetQualityGate.extractCleanCodeSnippet(content, 3500);
+                    const docMatch = content.match(/\/\*\*[\s\S]*?\*\//) || content.match(/\/\/ [^\n]+/g);
+                    const summary = docMatch ? docMatch.slice(0, 4).join('\n') : `Implements ${file} for the MAX autonomous architecture.`;
+
+                    pushPair(
+                        `Explain the architecture and responsibilities of the ${file} component in MAX.`,
+                        `${summary}\n\nKey Implementation:\n\`\`\`javascript\n${cleanCode}\n\`\`\``,
+                        `I do not have access to ${file} and cannot describe its internal architecture.`,
+                        'max_codebase_architecture',
+                        { requireRealRejected: true }
+                    );
+
+                    pushPair(
+                        `How do you safely modify ${file} in MAX?`,
+                        `To modify ${file}:\n1. Use surgical AST replacement via SelfEditor or targeted line editing rather than full file replacement.\n2. Verify syntax immediately using node --check ${file}.\n3. Run relevant unit test suites in test/unit/.\n4. Ensure net line count does not drop > 5% without explicit deletion directive (Poseidon Safety).`,
+                        `Just overwrite the whole file using fs.writeFileSync without checking syntax or tests.`,
+                        'max_codebase_safety',
+                        { requireRealRejected: true }
+                    );
+                }
+            } catch (err) {
+                console.warn(`[v4] Error mining ${dir}:`, err.message);
+            }
+        }
+    }
+
+    fs.mkdirSync(datasetDir, { recursive: true });
+    const outAlpaca = path.join(datasetDir, 'sovereign_v4_coding_alpaca.json');
+    const outShareGpt = path.join(datasetDir, 'sovereign_v4_coding_sharegpt.json');
+    const outDpo = path.join(datasetDir, 'sovereign_v4_coding_dpo.json');
+
+    fs.writeFileSync(outAlpaca, JSON.stringify(alpaca, null, 2), 'utf8');
+    fs.writeFileSync(outShareGpt, JSON.stringify(shareGpt, null, 2), 'utf8');
+    fs.writeFileSync(outDpo, JSON.stringify(dpo, null, 2), 'utf8');
+
+    const qualityReport = qualityGate.getReport();
+    console.log('\n🧪 --- SOVEREIGN V4 CLEAN CODING DATASET COMPILED ---');
+    console.log(` ➔ Alpaca SFT:   ${outAlpaca} (${alpaca.length} records)`);
+    console.log(` ➔ ShareGPT SFT: ${outShareGpt} (${shareGpt.length} records)`);
+    console.log(` ➔ Clean DPO:    ${outDpo} (${dpo.length} preference pairs)`);
+    console.log(` ➔ SFT Sources:  ${JSON.stringify(sources.sft)}`);
+    console.log(` ➔ DPO Sources:  ${JSON.stringify(sources.dpo)}`);
+
+    return {
+        alpacaCount: alpaca.length,
+        shareGptCount: shareGpt.length,
+        dpoCount: dpo.length,
+        sources,
+        qualityReport,
+        paths: {
+            alpacaV4: outAlpaca,
+            shareGptV4: outShareGpt,
+            dpoV4: outDpo
+        }
+    };
+}
+
 const isDirectRun = process.argv[1] && (
     process.argv[1].endsWith('compile_sovereign_dataset.mjs') ||
     process.argv[1].includes('compile_sovereign_dataset')
 );
 
 if (isDirectRun) {
-    compileSovereignDataset().catch(console.error);
+    if (process.argv.includes('--v4-coding')) {
+        compileV4CodingDataset().catch(console.error);
+    } else {
+        compileSovereignDataset().catch(console.error);
+    }
 }
 
 export default compileSovereignDataset;

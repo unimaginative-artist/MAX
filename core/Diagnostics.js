@@ -74,7 +74,11 @@ export class DiagnosticsSystem {
      */
     async _scanTestCoverage() {
         const coreDir = path.join(process.cwd(), 'core');
-        const testDir = path.join(process.cwd(), 'tests');
+        const testDirs = [
+            path.join(process.cwd(), 'test', 'unit', 'core'),
+            path.join(process.cwd(), 'test', 'unit'),
+            path.join(process.cwd(), 'tests')
+        ];
 
         const files = await fs.readdir(coreDir);
         let goalsQueued = 0;
@@ -84,7 +88,10 @@ export class DiagnosticsSystem {
             if (goalsQueued >= MAX_TEST_GOALS) break;
             if (!file.endsWith('.js')) continue;
             const testFile = file.replace('.js', '.test.js');
-            const hasTest = await fs.access(path.join(testDir, testFile)).then(() => true).catch(() => false);
+            const checks = await Promise.all(
+                testDirs.map(dir => fs.access(path.join(dir, testFile)).then(() => true).catch(() => false))
+            );
+            const hasTest = checks.some(Boolean);
 
             if (!hasTest) {
                 this.max.goals.addGoal({

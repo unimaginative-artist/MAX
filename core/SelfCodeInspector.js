@@ -298,9 +298,10 @@ export class SelfCodeInspector {
                 if (seenPairs.has(dedupeKey)) continue;
                 seenPairs.add(dedupeKey);
 
+                const targetLine = this._resolveFailingTestLine(normMapped, testRel, testName);
                 const finding = {
                     file:        normMapped,
-                    line:        1,
+                    line:        targetLine,
                     label:       'FAILING_TEST',
                     text:        `${testRel} :: ${testName}`.slice(0, 120),
                     priority:    0.95,
@@ -315,6 +316,118 @@ export class SelfCodeInspector {
             return added;
         } catch {
             return [];
+        }
+    }
+
+    /**
+     * Resolve a failing Jest test name to the matching declaration line inside
+     * the mapped source file so RSI edits target the broken method instead of L1.
+     */
+    _resolveFailingTestLine(normMapped, testRel, testName) {
+        try {
+            const targetPath = path.join(ROOT, normMapped);
+            if (!fs.existsSync(targetPath)) return 1;
+            const srcLines = fs.readFileSync(targetPath, 'utf8').split(/\r?\n/);
+
+            const STOPWORDS = new Set([
+                'test', 'should', 'when', 'with', 'from', 'into', 'that', 'this',
+                'returns', 'return', 'handles', 'handle', 'rejects', 'reject',
+                'accepts', 'accept', 'throws', 'throw', 'fails', 'fail', 'pass',
+                'passes', 'passed', 'works', 'work', 'verify', 'validates', 'validate',
+                'checks', 'check', 'creates', 'create', 'updates', 'update',
+                'deletes', 'delete', 'cleanly', 'properly', 'without', 'error',
+                'errors', 'unit', 'integration', 'suite', 'describe', 'core',
+                'tools', 'memory', 'file', 'files', 'code', 'async', 'sync', 'null',
+                'undefined', 'true', 'false', 'only', 'using', 'instead', 'during'
+            ]);
+
+            const baseStem = path.posix.basename(normMapped, path.posix.extname(normMapped));
+            const rawTestName = String(testName || '');
+
+            // Extract dotted member calls first (e.g. "SelfEditor.validateStaticAnalysis" -> "validateStaticAnalysis")
+            const dottedMembers = [];
+            const dotRe = /[a-zA-Z_$][a-zA-Z0-9_$]*\.([a-zA-Z_$][a-zA-Z0-9_$]{2,})/g;
+            let dm;
+            while ((dm = dotRe.exec(rawTestName)) !== null) {
+                if (!STOPWORDS.has(dm[1].toLowerCase())) {
+                    dottedMembers.push(dm[1]);
+                }
+            }
+
+            const rawTokens = rawTestName.match(/[a-zA-Z_$][a-zA-Z0-9_$]{3,}/g) || [];
+            const filtered = [...new Set([...dottedMembers, ...rawTokens])].filter(t => !STOPWORDS.has(t.toLowerCase()));
+            const dottedSet = new Set(dottedMembers);
+            // Prioritize dotted members -> camelCase/snake_case methods -> bare file/class names last
+            const prioritized = filtered.sort((a, b) => {
+                const aScore = (dottedSet.has(a) ? 10 : 0) +
+                    (/[a-z][A-Z]|_/.test(a) ? 4 : 0) +
+                    (a.startsWith('_') ? 2 : 0) -
+                    (a === baseStem ? 8 : 0);
+                const bScore = (dottedSet.has(b) ? 10 : 0) +
+                    (/[a-z][A-Z]|_/.test(b) ? 4 : 0) +
+                    (b.startsWith('_') ? 2 : 0) -
+                    (b === baseStem ? 8 : 0);
+                return bScore - aScore;
+            });
+
+            const findDeclLine = (ident) => {
+                const esc = ident.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                const declRe = new RegExp(
+                    `^\\s*(?:export\\s+)?(?:async\\s+)?(?:function\\s+|class\\s+|const\\s+|let\\s+|var\\s+)?${esc}\\s*(?:\\(|=\\s*(?:async\\s*)?\\(|=\\s*function|\\{)`
+                );
+                for (let i = 0; i < srcLines.length; i++) {
+                    if (declRe.test(srcLines[i])) return i + 1;
+                }
+                return null;
+            };
+
+            // Pass 1: Match identifier directly from failing test name
+            for (const tok of prioritized) {
+                const line = findDeclLine(tok);
+                if (line) return line;
+            }
+
+            // Pass 2: Inspect the failing test block for invoked `.method(` calls
+            if (testRel) {
+                const testPath = path.join(ROOT, testRel);
+                if (fs.existsSync(testPath)) {
+                    const testContent = fs.readFileSync(testPath, 'utf8');
+                    const leafName = String(testName || '').split('::').pop()?.trim() || '';
+                    const searchSnippet = leafName.slice(0, 48);
+                    let slice = testContent;
+                    if (searchSnippet) {
+                        const idx = testContent.indexOf(searchSnippet);
+                        if (idx >= 0) {
+                            slice = testContent.slice(idx, idx + 2000);
+                        }
+                    }
+                    const JEST_BUILTINS = new Set([
+                        'expect', 'describe', 'test', 'it', 'beforeEach', 'afterEach',
+                        'beforeAll', 'afterAll', 'toBe', 'toEqual', 'toStrictEqual',
+                        'toContain', 'toMatch', 'toThrow', 'toBeDefined', 'toBeTruthy',
+                        'toBeFalsy', 'toBeNull', 'toHaveBeenCalled', 'mockReturnValue',
+                        'mockResolvedValue', 'mockRejectedValue', 'rejects', 'resolves',
+                        'push', 'map', 'filter', 'slice', 'trim', 'join', 'split'
+                    ]);
+                    const invoked = [];
+                    const callRe = /(?:^|[^a-zA-Z0-9_$])\.?([a-zA-Z_$][a-zA-Z0-9_$]{2,})\s*\(/g;
+                    let m;
+                    while ((m = callRe.exec(slice)) !== null) {
+                        const name = m[1];
+                        if (!JEST_BUILTINS.has(name) && !STOPWORDS.has(name.toLowerCase())) {
+                            invoked.push(name);
+                        }
+                    }
+                    for (const ident of [...new Set(invoked)]) {
+                        const line = findDeclLine(ident);
+                        if (line) return line;
+                    }
+                }
+            }
+
+            return 1;
+        } catch {
+            return 1;
         }
     }
 

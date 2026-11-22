@@ -120,6 +120,10 @@ export class Heartbeat extends EventEmitter {
 
     async _runCycle() {
         if (this.max?._chatBusy) return false;
+        if ((this.max?.selfImprovement?._inFlight?.size || 0) > 0) {
+            console.log('[Heartbeat] ⏸️ Yielding cycle — RSI currently holds local Ollama');
+            return false;
+        }
 
         // Companion / Muse mode: stay silent, don't run autonomous work
         if (this._muted) {
