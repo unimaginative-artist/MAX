@@ -73,8 +73,7 @@ if (existsSync('.env')) {
         'MAX_DAILY_AUTO_RSI_CAP',
         'MAX_RSI_SYNTHESIZE_TESTS',
         'MAX_RSI_AUTO_GIT_COMMIT',
-        'MAX_RSI_REQUIRE_PROOF',
-        'OLLAMA_MODEL_CODE'
+        'MAX_RSI_REQUIRE_PROOF'
     ]);
     for (const line of readFileSync('.env', 'utf8').split(/\r?\n/)) {
         const match = line.match(/^\s*([A-Za-z_][A-Za-z_0-9]*)\s*=\s*(.*?)\s*$/);
@@ -108,7 +107,7 @@ process.env.MAX_LOCAL_FIRST = 'true';
 process.env.OLLAMA_MODEL = 'gemma3:4b';
 process.env.OLLAMA_MODEL_FAST = 'qwen2.5-coder:1.5b';
 process.env.OLLAMA_MODEL_SMART = 'gemma3:4b';
-process.env.OLLAMA_MODEL_CODE = process.env.OLLAMA_MODEL_CODE || 'max-coder:v3';
+process.env.OLLAMA_MODEL_CODE = 'max-coder:v3';
 
 // Keep HTTP/approval handling schedulable while Ollama is CPU-bound. Heavy
 // background work is paced by MAX_ECO_MODE rather than starving the API process.
