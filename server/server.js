@@ -16,7 +16,7 @@ import { applyProposal, isSomaHealthy } from '../core/SomaController.js';
 import { VirtualShell } from '../core/VirtualShell.js';
 import { getRunningProcesses, getProcessLog, setProcessLogBroadcast, setErrorExplainHandler, shutdownShellTool } from '../tools/ShellTool.js';
 import { createClusterRoutes } from './clusterRoutes.js';
-import { createBridgeRoutes } from './bridgeRoutes.js';
+import { createBridgeRoutes, getEvolutionSnapshot } from './bridgeRoutes.js';
 import { SatelliteGateway } from './satelliteGateway.js';
 import { ExecutionJobStore } from '../core/ExecutionJobStore.js';
 import { ExecutionReporter } from '../core/ExecutionReporter.js';
@@ -106,7 +106,7 @@ export async function createServer(max, portOrOptions = 3100) {
 
     // ── Auth middleware — protect all API routes ───────────────────────────
     // Dashboard HTML + /health are public. Everything else requires the key.
-    const PUBLIC_PATHS = new Set(['/', '/health', '/favicon.ico', '/maxwell', '/maxwell.html', '/ide', '/preview', '/satellite', '/satellite.html']);
+    const PUBLIC_PATHS = new Set(['/', '/health', '/favicon.ico', '/maxwell', '/maxwell.html', '/ide', '/telemetry', '/telemetry.html', '/preview', '/satellite', '/satellite.html']);
     app.use((req, res, next) => {
         // Static dashboard, satellite, choko, and health are always public
         if (PUBLIC_PATHS.has(req.path) || req.path.startsWith('/assets') || req.path.startsWith('/preview/') || req.path.startsWith('/api/satellite/') || req.path.startsWith('/api/choko/')) return next();
@@ -634,6 +634,29 @@ try { localStorage.setItem('maxwell_api_key', ${JSON.stringify(API_KEY)}); } cat
     app.get('/maxwell.html',   serveMaxwell);
     app.get('/ide',            serveMaxwell);
     app.get('/satellite',      serveSatellite);
+    function serveTelemetry(req, res) {
+        const htmlPath = join(__dirname, 'telemetry.html');
+        if (!existsSync(htmlPath)) {
+            return res.status(404).send('Telemetry UI not found');
+        }
+        try {
+            let html = readFileSync(htmlPath, 'utf8');
+            const injection = `<script>
+window.__MAX_API_KEY = ${JSON.stringify(API_KEY)};
+window.__MAX_BASE_URL = window.location.origin || 'http://localhost:${port}';
+</script>`;
+            html = html.includes('</head>')
+                ? html.replace('</head>', `${injection}\n</head>`)
+                : `${injection}\n${html}`;
+            res.setHeader('Content-Type', 'text/html; charset=utf-8');
+            res.send(html);
+        } catch (err) {
+            res.status(500).send(`Telemetry UI error: ${err.message}`);
+        }
+    }
+
+    app.get('/telemetry',      serveTelemetry);
+    app.get('/telemetry.html', serveTelemetry);
     app.get('/satellite.html', serveSatellite);
 
     // ── File tree ─────────────────────────────────────────────────────────
@@ -1306,6 +1329,97 @@ Reply ONLY with JSON: {"verdict":"approve"|"deny"|"escalate","confidence":0.0-1.
             return res.json(report);
         } catch (err) {
             return res.status(500).json({ ok: false, error: err.message });
+        }
+    });
+
+    // ── Sovereign Telemetry Overview, Cognitive Pulse & RSI Control API ─────
+    app.get('/api/telemetry/overview', async (req, res) => {
+        try {
+            const subsystems = max?.subsystems?.getHealthReport
+                ? await max.subsystems.getHealthReport().catch(() => null)
+                : null;
+            const brain = max?.brain?.getStatus?.() || null;
+            const cognitive = max?.cognitiveKernel?.getStatus?.() || null;
+            const rsiBase = max?.selfImprovement?.getStatus?.() || null;
+            const appliedRecent = max?.selfImprovement?._appliedProposals instanceof Map
+                ? [...max.selfImprovement._appliedProposals.values()].slice(-10).reverse()
+                : [];
+            const rsi = rsiBase
+                ? {
+                    ...rsiBase,
+                    appliedRecent,
+                    policy: {
+                        autonomous: process.env.MAX_AUTONOMOUS_SELF_IMPROVE === 'true',
+                        dailyCap: process.env.MAX_DAILY_AUTO_RSI_CAP || '3',
+                        autoGitCommit: process.env.MAX_RSI_AUTO_GIT_COMMIT === 'true',
+                        requireProof: process.env.MAX_RSI_REQUIRE_PROOF !== 'false',
+                        synthesizeTests: process.env.MAX_RSI_SYNTHESIZE_TESTS === 'true'
+                    }
+                }
+                : null;
+            const inspector = max?.selfInspector?.getStatus?.() || null;
+            const evolution = await getEvolutionSnapshot(max, max?.config?.baseDir || process.cwd());
+            const soma = {
+                available: Boolean(max?.soma?.available || max?.soma?._available),
+                signalConnected: Boolean(max?.soma?._signalConnected),
+                url: max?.soma?.baseUrl || process.env.SOMA_URL || null
+            };
+            const quant = max?.quantSentinel?.getStatus?.() || null;
+            const economics = max?.economics?.getBudgetStatus?.() || null;
+
+            return res.json({
+                ok: true,
+                timestamp: new Date().toISOString(),
+                uptimeSeconds: Math.round(process.uptime()),
+                nodeId: max?.nodeId || process.env.MAX_NODE_ID || 'machine_b',
+                subsystems,
+                brain,
+                cognitive,
+                rsi,
+                inspector,
+                evolution,
+                soma,
+                quant,
+                economics
+            });
+        } catch (err) {
+            return res.status(500).json({ ok: false, error: err.message });
+        }
+    });
+
+    app.post('/api/cognitive/pulse', async (req, res) => {
+        try {
+            if (!max?.cognitiveKernel?.runCognitivePulse) {
+                return res.status(503).json({ ok: false, error: 'CognitiveKernel not initialized' });
+            }
+            const pulse = await max.cognitiveKernel.runCognitivePulse(req.body || {});
+            return res.json({ ok: true, pulse });
+        } catch (err) {
+            return res.status(500).json({ ok: false, error: err.message });
+        }
+    });
+
+    app.post('/api/rsi/approve/:id', async (req, res) => {
+        try {
+            if (!max?.selfImprovement?.approve) {
+                return res.status(503).json({ ok: false, error: 'SelfImprovementEngine not initialized' });
+            }
+            const result = await max.selfImprovement.approve(req.params.id);
+            return res.status(result?.success ? 200 : 400).json(result || { success: false });
+        } catch (err) {
+            return res.status(500).json({ success: false, error: err.message });
+        }
+    });
+
+    app.post('/api/rsi/deny/:id', async (req, res) => {
+        try {
+            if (!max?.selfImprovement?.deny) {
+                return res.status(503).json({ ok: false, error: 'SelfImprovementEngine not initialized' });
+            }
+            const result = await max.selfImprovement.deny(req.params.id);
+            return res.status(result?.success ? 200 : 400).json(result || { success: false });
+        } catch (err) {
+            return res.status(500).json({ success: false, error: err.message });
         }
     });
 

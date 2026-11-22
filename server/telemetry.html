@@ -1,0 +1,654 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MAX Sovereign Telemetry</title>
+<style>
+  :root {
+    --bg: #0b0e14;
+    --panel: #131822;
+    --panel-alt: #181f2c;
+    --border: #252f42;
+    --text: #e6edf7;
+    --muted: #8b9bb4;
+    --accent: #38bdf8;
+    --accent-dim: rgba(56, 189, 248, 0.14);
+    --green: #22c55e;
+    --green-dim: rgba(34, 197, 94, 0.14);
+    --amber: #f59e0b;
+    --amber-dim: rgba(245, 158, 11, 0.14);
+    --red: #ef4444;
+    --red-dim: rgba(239, 68, 68, 0.14);
+    --purple: #a78bfa;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.45;
+  }
+  .wrap { max-width: 1380px; margin: 0 auto; padding: 20px; }
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 16px 20px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    margin-bottom: 18px;
+  }
+  .title-block h1 {
+    margin: 0;
+    font-size: 20px;
+    letter-spacing: 0.3px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .title-block .sub {
+    color: var(--muted);
+    font-size: 12px;
+    margin-top: 4px;
+  }
+  .controls {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    border: 1px solid var(--border);
+    background: var(--panel-alt);
+  }
+  .pill.ok { color: var(--green); background: var(--green-dim); border-color: rgba(34,197,94,0.35); }
+  .pill.warn { color: var(--amber); background: var(--amber-dim); border-color: rgba(245,158,11,0.35); }
+  .pill.err { color: var(--red); background: var(--red-dim); border-color: rgba(239,68,68,0.35); }
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: currentColor;
+    display: inline-block;
+  }
+  button {
+    cursor: pointer;
+    border: 1px solid var(--border);
+    background: var(--panel-alt);
+    color: var(--text);
+    padding: 7px 13px;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 600;
+    transition: background 0.15s, border-color 0.15s;
+  }
+  button:hover:not(:disabled) { background: #20293a; border-color: #3a4a68; }
+  button:disabled { opacity: 0.55; cursor: not-allowed; }
+  button.primary { background: var(--accent-dim); border-color: rgba(56,189,248,0.45); color: var(--accent); }
+  button.primary:hover:not(:disabled) { background: rgba(56,189,248,0.24); }
+  button.approve { background: var(--green-dim); border-color: rgba(34,197,94,0.4); color: var(--green); padding: 4px 10px; font-size: 12px; }
+  button.deny { background: var(--red-dim); border-color: rgba(239,68,68,0.4); color: var(--red); padding: 4px 10px; font-size: 12px; }
+  label.toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--muted);
+    cursor: pointer;
+    user-select: none;
+  }
+  .kpis {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 14px;
+    margin-bottom: 18px;
+  }
+  .kpi {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px 16px;
+  }
+  .kpi .k-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.7px; color: var(--muted); }
+  .kpi .k-val { font-size: 22px; font-weight: 700; margin: 6px 0 4px; }
+  .kpi .k-sub { font-size: 12px; color: var(--muted); }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(460px, 1fr));
+    gap: 16px;
+    margin-bottom: 16px;
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 16px 18px;
+  }
+  .card h2 {
+    margin: 0 0 12px;
+    font-size: 14px;
+    text-transform: uppercase;
+    letter-spacing: 0.6px;
+    color: var(--muted);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .bar-row { margin-bottom: 11px; }
+  .bar-head {
+    display: flex;
+    justify-content: space-between;
+    font-size: 13px;
+    margin-bottom: 4px;
+  }
+  .bar-track {
+    height: 10px;
+    background: var(--panel-alt);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    overflow: hidden;
+  }
+  .bar-fill {
+    height: 100%;
+    background: linear-gradient(90deg, var(--accent), var(--purple));
+    border-radius: 999px;
+    transition: width 0.35s ease;
+  }
+  .bar-fill.champ { background: linear-gradient(90deg, var(--green), var(--accent)); }
+  .niches {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 12px;
+  }
+  .niche-badge {
+    background: var(--panel-alt);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 6px 10px;
+    font-size: 12px;
+  }
+  .niche-badge strong { color: var(--accent); display: block; font-size: 11px; text-transform: uppercase; }
+  .kv-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+  .kv {
+    background: var(--panel-alt);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+  }
+  .kv .lbl { font-size: 11px; color: var(--muted); text-transform: uppercase; }
+  .kv .val { font-size: 14px; font-weight: 600; margin-top: 2px; word-break: break-word; }
+  .proposal-box, .commit-row {
+    background: var(--panel-alt);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    margin-bottom: 10px;
+  }
+  .proposal-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 13px;
+  }
+  pre.diff {
+    margin: 8px 0 0;
+    padding: 8px 10px;
+    background: #080b10;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11px;
+    overflow-x: auto;
+    max-height: 180px;
+    color: #cbd5e1;
+  }
+  .filters { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+  .filter-btn { padding: 4px 10px; font-size: 12px; border-radius: 999px; }
+  .filter-btn.active { background: var(--accent-dim); border-color: var(--accent); color: var(--accent); }
+  .subsys-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .subsys-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--panel-alt);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 5px 9px;
+    font-size: 12px;
+  }
+  .subsys-chip .s-dot { width: 7px; height: 7px; border-radius: 50%; }
+  .s-ready { background: var(--green); }
+  .s-degraded { background: var(--amber); }
+  .s-offline { background: var(--red); }
+  .s-registered { background: var(--muted); }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .muted { color: var(--muted); font-size: 12px; }
+  .toast {
+    margin-bottom: 14px;
+    padding: 10px 14px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--panel-alt);
+    font-size: 13px;
+    display: none;
+  }
+  .toast.show { display: block; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="title-block">
+      <h1>
+        <span>MAX Sovereign Telemetry</span>
+        <span id="connPill" class="pill warn"><span class="dot"></span><span id="connText">Connecting</span></span>
+      </h1>
+      <div class="sub" id="metaLine">Node: — | Uptime: — | Last Sync: —</div>
+    </div>
+    <div class="controls">
+      <label class="toggle"><input type="checkbox" id="autoRefresh" checked> Auto-refresh (10s)</label>
+      <button id="refreshBtn">Refresh</button>
+      <button id="pulseBtn" class="primary">Run Cognitive Pulse</button>
+    </div>
+  </header>
+
+  <div id="toast" class="toast"></div>
+
+  <section class="kpis">
+    <div class="kpi">
+      <div class="k-label">Subsystems Ready</div>
+      <div class="k-val" id="kpiSubsystems">—</div>
+      <div class="k-sub" id="kpiSubsystemsSub">Waiting for telemetry</div>
+    </div>
+    <div class="kpi">
+      <div class="k-label">Code Champion (MaxBench)</div>
+      <div class="k-val" id="kpiChampion">—</div>
+      <div class="k-sub" id="kpiChampionSub">No archived runs</div>
+    </div>
+    <div class="kpi">
+      <div class="k-label">SOMA Machine A Link</div>
+      <div class="k-val" id="kpiSoma">—</div>
+      <div class="k-sub" id="kpiSomaSub">Signal bridge: —</div>
+    </div>
+    <div class="kpi">
+      <div class="k-label">RSI Proof &amp; Auto-Commit</div>
+      <div class="k-val" id="kpiRsi">—</div>
+      <div class="k-sub" id="kpiRsiSub">Cap: — | Reverted: —</div>
+    </div>
+    <div class="kpi">
+      <div class="k-label">Daily Budget</div>
+      <div class="k-val" id="kpiBudget">—</div>
+      <div class="k-sub" id="kpiBudgetSub">Local-first zero-spend</div>
+    </div>
+  </section>
+
+  <div class="grid">
+    <section class="card">
+      <h2>
+        <span>MaxBench IQ Curve &amp; Niche Champions</span>
+        <span class="mono muted" id="archiveCount">0 entries</span>
+      </h2>
+      <div id="iqCurveBody"><div class="muted">Loading benchmark history...</div></div>
+      <div class="niches" id="nicheChampions"></div>
+    </section>
+
+    <section class="card">
+      <h2>
+        <span>Brain Tiers &amp; Co-Evolution Datasets</span>
+        <span class="mono muted" id="preflightBadge">Preflight: —</span>
+      </h2>
+      <div class="kv-list" id="brainTiers"></div>
+      <div class="kv-list" id="datasetList" style="margin-top: 12px;"></div>
+    </section>
+  </div>
+
+  <div class="grid">
+    <section class="card">
+      <h2>
+        <span>RSI Pending Proposals (Approve / Deny)</span>
+        <span class="mono muted" id="pendingCount">0 pending</span>
+      </h2>
+      <div id="pendingList"><div class="muted">No pending proposals.</div></div>
+    </section>
+
+    <section class="card">
+      <h2>
+        <span>Verified RSI Auto-Commits &amp; Receipts</span>
+        <span class="mono muted" id="appliedCount">0 recent</span>
+      </h2>
+      <div id="appliedList"><div class="muted">No recent commits in this session.</div></div>
+    </section>
+  </div>
+
+  <section class="card">
+    <h2>
+      <span>Subsystem Tier Matrix</span>
+      <span class="mono muted" id="matrixCount">0 subsystems</span>
+    </h2>
+    <div class="filters" id="tierFilters"></div>
+    <div class="subsys-grid" id="subsysGrid"><div class="muted">Loading subsystems...</div></div>
+  </section>
+</div>
+
+<script>
+(function () {
+  const BASE = (window.__MAX_BASE_URL || window.location.origin).replace(/\/+$/, '');
+  const API_KEY = window.__MAX_API_KEY || '';
+  let activeTier = 'all';
+  let lastOverview = null;
+  let timer = null;
+
+  function esc(val) {
+    return String(val ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function showToast(msg, isErr) {
+    const el = document.getElementById('toast');
+    el.textContent = msg;
+    el.style.borderColor = isErr ? 'rgba(239,68,68,0.5)' : 'rgba(56,189,248,0.45)';
+    el.style.color = isErr ? '#fca5a5' : '#bae6fd';
+    el.classList.add('show');
+    clearTimeout(el._t);
+    el._t = setTimeout(() => el.classList.remove('show'), 6000);
+  }
+
+  async function api(path, opts) {
+    const headers = Object.assign({ 'Content-Type': 'application/json' }, opts?.headers || {});
+    if (API_KEY) headers['Authorization'] = 'Bearer ' + API_KEY;
+    const res = await fetch(BASE + path, Object.assign({}, opts, { headers }));
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || data.message || ('HTTP ' + res.status));
+    return data;
+  }
+
+  function renderOverview(ov, coev) {
+    lastOverview = ov;
+    const connPill = document.getElementById('connPill');
+    connPill.className = 'pill ok';
+    document.getElementById('connText').textContent = 'ONLINE';
+    document.getElementById('metaLine').textContent =
+      'Node: ' + (ov.nodeId || 'machine_b') +
+      ' | Uptime: ' + (ov.uptimeSeconds ?? 0) + 's' +
+      ' | Last Sync: ' + new Date().toLocaleTimeString();
+
+    const sub = ov.subsystems || {};
+    const sum = sub.summary || {};
+    const list = Array.isArray(sub.subsystems) ? sub.subsystems : [];
+    const total = sum.total ?? list.length ?? 0;
+    const ready = sum.ready ?? 0;
+    document.getElementById('kpiSubsystems').textContent = ready + ' / ' + total;
+    document.getElementById('kpiSubsystemsSub').textContent =
+      'degraded: ' + (sum.degraded ?? 0) + ' | offline: ' + (sum.offline ?? 0);
+
+    const evo = ov.evolution || coev?.evolutionArchive || {};
+    const codeChamp = evo.champions?.code;
+    document.getElementById('kpiChampion').textContent = codeChamp ? codeChamp.label : 'Unseeded';
+    document.getElementById('kpiChampionSub').textContent = codeChamp
+      ? ((Number(codeChamp.overallScore || 0) * 100).toFixed(1) + '% MaxBench score')
+      : 'Run MaxBench --record';
+
+    const soma = ov.soma || {};
+    document.getElementById('kpiSoma').textContent = soma.available ? 'Online' : 'Offline';
+    document.getElementById('kpiSoma').style.color = soma.available ? 'var(--green)' : 'var(--amber)';
+    document.getElementById('kpiSomaSub').textContent =
+      'WS signal: ' + (soma.signalConnected ? 'connected' : 'standby') + (soma.url ? ' (' + soma.url + ')' : '');
+
+    const rsi = ov.rsi || {};
+    const pol = rsi.policy || {};
+    document.getElementById('kpiRsi').textContent = (rsi.approved ?? 0) + ' applied / ' + (rsi.pending ?? 0) + ' pending';
+    document.getElementById('kpiRsiSub').textContent =
+      'Cap: ' + (pol.dailyCap || '—') +
+      ' | Proof: ' + (pol.requireProof ? 'STRICT' : 'off') +
+      ' | Git: ' + (pol.autoGitCommit ? 'ON' : 'off') +
+      ' | Reverted: ' + (rsi.reverted ?? 0);
+
+    const econ = ov.economics || {};
+    document.getElementById('kpiBudget').textContent = '$' + Number(econ.spent ?? econ.used ?? 0).toFixed(2);
+    document.getElementById('kpiBudgetSub').textContent =
+      'Cap: $' + (econ.dailyCap ?? econ.cap ?? '0.50') + ' | Free local Ollama inference';
+
+    renderEvolution(evo);
+    renderBrainAndDatasets(ov.brain, coev);
+    renderRsiPanels(rsi);
+    renderSubsystemMatrix(list);
+  }
+
+  function renderEvolution(evo) {
+    const entries = evo.trends?.code || [];
+    const champId = evo.champions?.code?.id;
+    document.getElementById('archiveCount').textContent = (evo.totalEntries ?? entries.length) + ' entries';
+
+    const curveEl = document.getElementById('iqCurveBody');
+    if (!entries.length) {
+      curveEl.innerHTML = '<div class="muted">No MaxBench entries recorded yet.</div>';
+    } else {
+      curveEl.innerHTML = entries.map(e => {
+        const pct = Math.max(0, Math.min(100, Number(e.overallScore || 0) * 100));
+        const isChamp = champId && e.id === champId;
+        return (
+          '<div class="bar-row">' +
+            '<div class="bar-head">' +
+              '<span class="mono">' + esc(e.label) + (isChamp ? ' (CHAMPION)' : '') + '</span>' +
+              '<span class="mono">' + pct.toFixed(1) + '%</span>' +
+            '</div>' +
+            '<div class="bar-track"><div class="bar-fill ' + (isChamp ? 'champ' : '') + '" style="width:' + pct.toFixed(1) + '%"></div></div>' +
+          '</div>'
+        );
+      }).join('');
+    }
+
+    const niches = evo.nicheChampions || {};
+    const nicheEl = document.getElementById('nicheChampions');
+    const keys = Object.keys(niches);
+    nicheEl.innerHTML = keys.length
+      ? keys.map(k => {
+          const n = niches[k];
+          return '<div class="niche-badge"><strong>' + esc(k) + '</strong><span class="mono">' +
+            esc(n.label || n.id || '—') + ' (' + ((Number(n.score || 0) * 100).toFixed(0)) + '%)</span></div>';
+        }).join('')
+      : '<span class="muted">No niche champions recorded yet.</span>';
+  }
+
+  function renderBrainAndDatasets(brain, coev) {
+    const tiersEl = document.getElementById('brainTiers');
+    if (!brain) {
+      tiersEl.innerHTML = '<div class="muted">Brain telemetry unavailable.</div>';
+    } else {
+      const tiers = ['fast', 'smart', 'code'].map(name => {
+        const t = brain[name] || {};
+        return (
+          '<div class="kv">' +
+            '<div class="lbl">' + esc(name) + ' tier (' + esc(t.backend || 'off') + ')</div>' +
+            '<div class="val mono">' + esc(t.model || '—') + '</div>' +
+          '</div>'
+        );
+      });
+      tiersEl.innerHTML = tiers.join('');
+    }
+
+    const ds = coev?.datasets || {};
+    const dsEl = document.getElementById('datasetList');
+    const dsKeys = ['alpaca', 'sharegpt', 'dpo', 'rsiDpo'];
+    dsEl.innerHTML = dsKeys.map(k => {
+      const item = ds[k] || {};
+      const kb = ((item.bytes || 0) / 1024).toFixed(1);
+      return (
+        '<div class="kv">' +
+          '<div class="lbl">Dataset: ' + esc(k) + '</div>' +
+          '<div class="val mono">' + esc(item.records ?? 0) + ' rows (' + kb + ' KB)</div>' +
+        '</div>'
+      );
+    }).join('');
+
+    const pre = coev?.preflight;
+    const preEl = document.getElementById('preflightBadge');
+    if (pre) {
+      preEl.textContent = 'Preflight: ' + (pre.fitConfirmed ? 'FIT CONFIRMED' : 'CHECK') +
+        (pre.estimatedVramGb ? ' (~' + pre.estimatedVramGb + 'GB)' : '');
+      preEl.style.color = pre.fitConfirmed ? 'var(--green)' : 'var(--amber)';
+    } else {
+      preEl.textContent = 'Preflight: none';
+    }
+  }
+
+  function renderRsiPanels(rsi) {
+    const proposals = Array.isArray(rsi.proposals) ? rsi.proposals : [];
+    document.getElementById('pendingCount').textContent = proposals.length + ' pending';
+    const pendingEl = document.getElementById('pendingList');
+
+    if (!proposals.length) {
+      pendingEl.innerHTML = '<div class="muted">Queue is empty — no pending edits awaiting manual approval.</div>';
+    } else {
+      pendingEl.innerHTML = proposals.map(p => (
+        '<div class="proposal-box">' +
+          '<div class="proposal-head">' +
+            '<span><strong class="mono">#' + esc(p.id) + '</strong> <span class="mono">' + esc(p.file) + '</span></span>' +
+            '<span>' +
+              '<button class="approve" data-action="approve" data-id="' + esc(p.id) + '">Approve</button> ' +
+              '<button class="deny" data-action="deny" data-id="' + esc(p.id) + '">Deny</button>' +
+            '</span>' +
+          '</div>' +
+          '<div class="muted" style="margin-top:4px;">' + esc(p.instruction || p.weakness || '') + '</div>' +
+          (p.diff ? '<pre class="diff">' + esc(p.diff) + '</pre>' : '') +
+        '</div>'
+      )).join('');
+    }
+
+    const applied = Array.isArray(rsi.appliedRecent) ? rsi.appliedRecent : [];
+    document.getElementById('appliedCount').textContent = applied.length + ' recent';
+    const appliedEl = document.getElementById('appliedList');
+    if (!applied.length) {
+      appliedEl.innerHTML = '<div class="muted">No RSI auto-commits recorded in this daemon session yet.</div>';
+    } else {
+      appliedEl.innerHTML = applied.map(a => {
+        const sha = a.gitCommit?.committed ? a.gitCommit.sha : null;
+        return (
+          '<div class="commit-row">' +
+            '<div class="proposal-head">' +
+              '<span class="mono">#' + esc(a.id) + ' ' + esc(a.file) + '</span>' +
+              (sha ? '<span class="pill ok mono">' + esc(sha) + '</span>' : '<span class="muted">' + esc(a.approvedBy || 'applied') + '</span>') +
+            '</div>' +
+            '<div class="muted" style="margin-top:4px;">' + esc(a.instruction || '') + '</div>' +
+          '</div>'
+        );
+      }).join('');
+    }
+  }
+
+  function renderSubsystemMatrix(list) {
+    document.getElementById('matrixCount').textContent = list.length + ' subsystems';
+    const tiers = ['all', ...new Set(list.map(s => s.tier).filter(Boolean))];
+    const filterEl = document.getElementById('tierFilters');
+    filterEl.innerHTML = tiers.map(t =>
+      '<button class="filter-btn ' + (t === activeTier ? 'active' : '') + '" data-tier="' + esc(t) + '">' + esc(t) + '</button>'
+    ).join('');
+
+    const visible = activeTier === 'all' ? list : list.filter(s => s.tier === activeTier);
+    const gridEl = document.getElementById('subsysGrid');
+    gridEl.innerHTML = visible.length
+      ? visible.map(s => {
+          const st = s.status || 'registered';
+          const cls = st === 'ready' ? 's-ready' : st === 'degraded' ? 's-degraded' : st === 'offline' ? 's-offline' : 's-registered';
+          const title = s.tier + ' | ' + st + (s.error ? ' | ' + s.error : '');
+          return '<div class="subsys-chip" title="' + esc(title) + '">' +
+            '<span class="s-dot ' + cls + '"></span>' +
+            '<span class="mono">' + esc(s.name) + '</span>' +
+          '</div>';
+        }).join('')
+      : '<div class="muted">No subsystems match filter.</div>';
+  }
+
+  async function refreshAll() {
+    try {
+      const [ov, coev] = await Promise.all([
+        api('/api/telemetry/overview'),
+        api('/api/bridge/coevolution').catch(() => null)
+      ]);
+      renderOverview(ov, coev);
+    } catch (err) {
+      const connPill = document.getElementById('connPill');
+      connPill.className = 'pill err';
+      document.getElementById('connText').textContent = 'OFFLINE';
+      showToast('Telemetry fetch failed: ' + err.message, true);
+    }
+  }
+
+  document.getElementById('refreshBtn').addEventListener('click', refreshAll);
+
+  document.getElementById('pulseBtn').addEventListener('click', async function () {
+    const btn = this;
+    btn.disabled = true;
+    btn.textContent = 'Running Pulse...';
+    try {
+      const res = await api('/api/cognitive/pulse', { method: 'POST', body: '{}' });
+      showToast('Cognitive pulse completed: ' + JSON.stringify(res.pulse?.skipped ? res.pulse.reason : 'OK'), false);
+      await refreshAll();
+    } catch (err) {
+      showToast('Pulse error: ' + err.message, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Run Cognitive Pulse';
+    }
+  });
+
+  document.getElementById('pendingList').addEventListener('click', async function (ev) {
+    const btn = ev.target.closest('button[data-action]');
+    if (!btn) return;
+    const action = btn.dataset.action;
+    const id = btn.dataset.id;
+    btn.disabled = true;
+    try {
+      await api('/api/rsi/' + action + '/' + encodeURIComponent(id), { method: 'POST', body: '{}' });
+      showToast('Proposal #' + id + ' ' + action + ' succeeded.', false);
+      await refreshAll();
+    } catch (err) {
+      showToast('Proposal #' + id + ' ' + action + ' failed: ' + err.message, true);
+      btn.disabled = false;
+    }
+  });
+
+  document.getElementById('tierFilters').addEventListener('click', function (ev) {
+    const btn = ev.target.closest('button[data-tier]');
+    if (!btn) return;
+    activeTier = btn.dataset.tier || 'all';
+    renderSubsystemMatrix(lastOverview?.subsystems?.subsystems || []);
+  });
+
+  function syncTimer() {
+    clearInterval(timer);
+    if (document.getElementById('autoRefresh').checked) {
+      timer = setInterval(refreshAll, 10000);
+    }
+  }
+  document.getElementById('autoRefresh').addEventListener('change', syncTimer);
+
+  refreshAll();
+  syncTimer();
+})();
+</script>
+</body>
+</html>

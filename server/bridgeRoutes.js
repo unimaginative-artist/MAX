@@ -9,9 +9,86 @@ import express from 'express';
 import fs from 'fs/promises';
 import path from 'path';
 
+export async function getEvolutionSnapshot(max, rootDir = process.cwd()) {
+    const archive = max?.modelTrainer?.archive;
+    if (archive && typeof archive.getStatus === 'function') {
+        const status = archive.getStatus();
+        const rawNiches = typeof archive.getNicheChampions === 'function'
+            ? archive.getNicheChampions('code')
+            : {};
+        const nicheChampions = {};
+        for (const [niche, entry] of Object.entries(rawNiches || {})) {
+            if (entry) {
+                nicheChampions[niche] = {
+                    id: entry.id,
+                    label: entry.label,
+                    score: entry.nicheScores?.[niche] ?? entry.overallScore
+                };
+            }
+        }
+        return { ...status, nicheChampions };
+    }
+
+    const archivePath = path.resolve(rootDir, '.max', 'eval', 'evolution_archive.json');
+    try {
+        const raw = await fs.readFile(archivePath, 'utf8');
+        const data = JSON.parse(raw);
+        const entries = Array.isArray(data?.entries) ? data.entries : [];
+        const byId = new Map(entries.filter(e => e && e.id).map(e => [e.id, e]));
+        const champions = {};
+        for (const [domain, id] of Object.entries(data?.champions || {})) {
+            const entry = byId.get(id);
+            if (entry) {
+                champions[domain] = { id: entry.id, label: entry.label, overallScore: entry.overallScore };
+            }
+        }
+        const nicheChampions = {};
+        for (const [key, id] of Object.entries(data?.nicheChampions || {})) {
+            if (!key.startsWith('code::')) continue;
+            const entry = byId.get(id);
+            if (entry) {
+                const niche = key.slice('code::'.length);
+                nicheChampions[niche] = {
+                    id: entry.id,
+                    label: entry.label,
+                    score: entry.nicheScores?.[niche] ?? entry.overallScore
+                };
+            }
+        }
+        const trends = {};
+        for (const entry of entries) {
+            const d = entry.domain || 'code';
+            if (!trends[d]) trends[d] = [];
+            trends[d].push({
+                id: entry.id,
+                label: entry.label,
+                overallScore: entry.overallScore,
+                timestamp: entry.timestamp
+            });
+        }
+        return {
+            totalEntries: entries.length,
+            maxEntries: 50,
+            champions,
+            nicheChampionCount: Object.keys(data?.nicheChampions || {}).length,
+            nicheChampions,
+            trends
+        };
+    } catch {
+        return {
+            totalEntries: 0,
+            maxEntries: 50,
+            champions: {},
+            nicheChampionCount: 0,
+            nicheChampions: {},
+            trends: {}
+        };
+    }
+}
+
 export function createBridgeRoutes(max) {
     const router = express.Router();
-    const rootDir = process.cwd();
+    const rootDir = max?.config?.baseDir || process.cwd();
 
     // ── LAN Peer Access Guard ─────────────────────────────────────────────
     // SOMA Queen on Machine A (192.168.1.254) and local loopback have direct access.
@@ -47,7 +124,7 @@ export function createBridgeRoutes(max) {
             gpu: {
                 model: 'GTX 1650 Ti (4GB VRAM)',
                 inferenceMode: 'Local Ollama (100% VRAM)',
-                activeModel: process.env.OLLAMA_MODEL || 'gemma3:4b',
+                activeModel: process.env.OLLAMA_MODEL_CODE || process.env.OLLAMA_MODEL || 'max-coder:v3',
                 spend: '$0.00'
             },
             somaBridge: {
@@ -57,8 +134,8 @@ export function createBridgeRoutes(max) {
             },
             rsi: {
                 autonomousMode: process.env.MAX_AUTONOMOUS_SELF_IMPROVE === 'true',
-                proposalsEvaluated: max.selfImprovement?._stats?.totalProposals || 8,
-                proposalsApplied: max.selfImprovement?._stats?.appliedProposals || 8,
+                proposalsEvaluated: max.selfImprovement?.stats?.proposed ?? 0,
+                proposalsApplied: max.selfImprovement?.stats?.approved ?? 0,
                 activeVerificationGate: 'SOMA Queen LAN Review + MAX Jest Gate'
             }
         });
@@ -261,6 +338,67 @@ export function createBridgeRoutes(max) {
             res.send(content);
         } catch (err) {
             res.status(404).json({ error: err.message });
+        }
+    });
+
+    // ── 6. Co-Evolution Telemetry Snapshot (MAX ↔ SOMA) ───────────────────
+    router.get('/coevolution', async (req, res) => {
+        try {
+            const evolutionArchive = await getEvolutionSnapshot(max, rootDir);
+            const datasetSpecs = [
+                ['alpaca', 'sovereign_v3_alpaca.json'],
+                ['sharegpt', 'sovereign_v3_sharegpt.json'],
+                ['dpo', 'sovereign_v3_dpo.json'],
+                ['rsiDpo', 'rsi_dpo_pairs.json']
+            ];
+            const datasets = {};
+            for (const [key, fname] of datasetSpecs) {
+                const filePath = path.resolve(rootDir, '.max', 'dataset', fname);
+                try {
+                    const st = await fs.stat(filePath);
+                    let records = null;
+                    try {
+                        const parsed = JSON.parse(await fs.readFile(filePath, 'utf8'));
+                        if (Array.isArray(parsed)) records = parsed.length;
+                    } catch {}
+                    datasets[key] = { path: `.max/dataset/${fname}`, bytes: st.size, records };
+                } catch {
+                    datasets[key] = { path: `.max/dataset/${fname}`, bytes: 0, records: 0 };
+                }
+            }
+
+            let preflight = null;
+            try {
+                const preflightRaw = await fs.readFile(
+                    path.resolve(rootDir, '.max', 'distillation', 'latest_inspect.json'),
+                    'utf8'
+                );
+                preflight = JSON.parse(preflightRaw);
+            } catch {}
+
+            const appliedValues = max.selfImprovement?._appliedProposals instanceof Map
+                ? [...max.selfImprovement._appliedProposals.values()].slice(-10).reverse()
+                : [];
+
+            res.json({
+                ok: true,
+                nodeId: max.nodeId || process.env.MAX_NODE_ID || 'machine_b',
+                timestamp: new Date().toISOString(),
+                somaBridge: {
+                    url: max.soma?.baseUrl || process.env.SOMA_URL || 'http://192.168.1.254:3001',
+                    available: Boolean(max.soma?.available || max.soma?._available),
+                    signalConnected: Boolean(max.soma?._signalConnected)
+                },
+                evolutionArchive,
+                rsi: {
+                    status: max.selfImprovement?.getStatus?.() || null,
+                    appliedRecent: appliedValues
+                },
+                datasets,
+                preflight
+            });
+        } catch (err) {
+            res.status(500).json({ ok: false, error: err.message });
         }
     });
 

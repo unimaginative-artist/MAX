@@ -492,6 +492,10 @@ CRITICAL RULES:
     // ─── 7. Master Curiosity Execution Cycle ──────────────────────────────
     async runCuriosityCycle(max = this.max) {
         if (this.isInvestigating) return null;
+        if (max?.selfImprovement?._inFlight?.size > 0 || max?._chatBusy) {
+            console.log('[CuriosityEngine] ⏸️ Yielding cycle — RSI or live chat currently holds local Ollama');
+            return null;
+        }
         this.isInvestigating = true;
 
         try {
