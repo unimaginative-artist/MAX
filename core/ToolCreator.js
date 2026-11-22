@@ -10,10 +10,16 @@
 
 import fs   from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
+import { fileURLToPath, pathToFileURL } from 'url';
+import { lintSourceCode } from './SelfCodeInspector.js';
 
-const __dirname  = path.dirname(fileURLToPath(import.meta.url));
-const TOOLS_DIR  = path.join(__dirname, '..', 'tools', 'generated');
+const execFileAsync = promisify(execFile);
+const __dirname     = path.dirname(fileURLToPath(import.meta.url));
+const TOOLS_DIR     = path.join(__dirname, '..', 'tools', 'generated');
+const WORKER_PATH   = path.join(__dirname, 'ToolVerifierWorker.mjs');
+const VERIFY_RESULT_PREFIX = '__TOOL_VERIFY_RESULT__:';
 
 // Patterns that are never allowed in generated tools
 const BLOCKED_PATTERNS = [
@@ -60,18 +66,120 @@ function hasTopLevelExecution(code) {
 }
 
 export class ToolCreator {
-    constructor(brain, toolRegistry) {
+    constructor(brain, toolRegistry, toolsDir = TOOLS_DIR) {
         this.brain    = brain;
         this.tools    = toolRegistry;
+        this.toolsDir = toolsDir || TOOLS_DIR;
         this._created = [];
 
-        if (!fs.existsSync(TOOLS_DIR)) fs.mkdirSync(TOOLS_DIR, { recursive: true });
+        if (!fs.existsSync(this.toolsDir)) fs.mkdirSync(this.toolsDir, { recursive: true });
+    }
+
+    _parseWorkerOutput(stdout = '') {
+        const lines = String(stdout || '').split(/\r?\n/);
+        for (let i = lines.length - 1; i >= 0; i--) {
+            const trimmed = lines[i].trim();
+            if (trimmed.startsWith(VERIFY_RESULT_PREFIX)) {
+                try {
+                    return JSON.parse(trimmed.slice(VERIFY_RESULT_PREFIX.length));
+                } catch {
+                    return null;
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Multi-stage verification of a generated tool before loading it into the
+     * main MAX process: static safety -> `node --check` -> ESLint static
+     * analysis -> isolated child-process ESM contract verification.
+     */
+    async verifyToolFile(filePath, exportName = null, { timeoutMs = 5000 } = {}) {
+        if (!filePath || !fs.existsSync(filePath)) {
+            return { ok: false, stage: 'missing', error: `Tool file not found: ${filePath}` };
+        }
+
+        const code = fs.readFileSync(filePath, 'utf8');
+
+        // 1. Static safety & top-level execution check
+        const violation = BLOCKED_PATTERNS.find(p => p.test(code));
+        if (violation) {
+            return { ok: false, stage: 'safety', error: `Generated tool contains blocked pattern: ${violation}` };
+        }
+
+        const topLevel = hasTopLevelExecution(code);
+        if (topLevel.found) {
+            return { ok: false, stage: 'top_level_execution', error: `Generated tool has top-level executable code: "${topLevel.line}"` };
+        }
+
+        // 2. Syntax validation via isolated node --check
+        try {
+            await execFileAsync(process.execPath, ['--check', filePath], {
+                timeout: timeoutMs,
+                windowsHide: true
+            });
+        } catch (err) {
+            const detail = (err.stderr || err.message || 'Syntax check failed').trim();
+            return { ok: false, stage: 'syntax', error: detail };
+        }
+
+        // 3. ESLint static analysis (no-undef, no-dupe-keys, etc.)
+        const lint = lintSourceCode(path.basename(filePath), code);
+        if (lint.count > 0) {
+            const summary = lint.errors
+                .slice(0, 3)
+                .map(e => `line ${e.line}: ${e.ruleId || 'error'} - ${e.message}`)
+                .join('; ');
+            return { ok: false, stage: 'static_analysis', error: `Static analysis errors (${lint.count}): ${summary}` };
+        }
+
+        // 4. Isolated child-process import & contract verification
+        try {
+            const { stdout } = await execFileAsync(
+                process.execPath,
+                [WORKER_PATH, filePath, exportName || ''],
+                { timeout: timeoutMs, windowsHide: true }
+            );
+            const parsed = this._parseWorkerOutput(stdout);
+            if (!parsed?.ok) {
+                return {
+                    ok: false,
+                    stage: 'sandbox_worker',
+                    error: parsed?.error || 'Sandbox worker did not return a valid tool verification receipt'
+                };
+            }
+            return {
+                ok: true,
+                exportName: parsed.exportName,
+                name: parsed.name,
+                description: parsed.description,
+                actions: parsed.actions || [],
+                stages: {
+                    safety: 'pass',
+                    syntax: 'pass',
+                    staticAnalysis: 'pass',
+                    sandboxWorker: 'pass'
+                }
+            };
+        } catch (err) {
+            if (err.killed || err.signal === 'SIGTERM' || err.code === 'ETIMEDOUT') {
+                return {
+                    ok: false,
+                    stage: 'sandbox_timeout',
+                    error: `Verification worker timed out after ${timeoutMs}ms (possible infinite loop at import time)`
+                };
+            }
+            const parsed = this._parseWorkerOutput(err.stdout);
+            const detail = parsed?.error || (err.stderr || err.message || 'Sandbox verification failed').trim();
+            return { ok: false, stage: 'sandbox_worker', error: detail };
+        }
     }
 
     // ─── Main: generate + validate + load a new tool ──────────────────────
     // description: what the tool should do
     // context:     optional extra context (error message, what failed, etc.)
-    async create(description, context = '') {
+    async create(description, context = '', options = {}) {
         if (!this.brain._ready) throw new Error('Brain not ready');
 
         console.log(`[ToolCreator] 🔧 Generating tool: "${description}"`);
@@ -141,55 +249,96 @@ Return ONLY the JavaScript code. No explanation.`;
 
         const exportName = nameMatch[1];
         const fileName   = `${exportName}_${Date.now()}.js`;
-        const filePath   = path.join(TOOLS_DIR, fileName);
+        const filePath   = path.join(this.toolsDir, fileName);
 
-        // Write to disk
+        if (!fs.existsSync(this.toolsDir)) fs.mkdirSync(this.toolsDir, { recursive: true });
+
+        // Write to disk, then isolate syntax + ESLint + worker contract checks BEFORE main-process import
         fs.writeFileSync(filePath, code, 'utf8');
-        console.log(`[ToolCreator] 📝 Written: tools/generated/${fileName}`);
+        console.log(`[ToolCreator] 📝 Written: ${path.basename(this.toolsDir)}/${fileName}`);
 
-        // Dynamic import (ESM — convert path to file URL)
-        const fileUrl  = new URL(`file:///${filePath.replace(/\\/g, '/')}`).href;
-        const module   = await import(fileUrl);
-        const toolDef  = module[exportName];
+        try {
+            const verification = await this.verifyToolFile(filePath, exportName, {
+                timeoutMs: options.verifyTimeoutMs ?? 5000
+            });
+            if (!verification.ok) {
+                throw new Error(`Generated tool verification failed (${verification.stage}): ${verification.error}`);
+            }
 
-        if (!toolDef?.name || !toolDef?.actions) {
-            fs.unlinkSync(filePath);
-            throw new Error(`Generated tool "${exportName}" has invalid structure`);
+            // Safe dynamic import into main process AFTER isolated worker pass
+            const fileUrl  = pathToFileURL(filePath).href;
+            const module   = await import(fileUrl);
+            const toolDef  = module[exportName];
+
+            if (!toolDef?.name || !toolDef?.actions) {
+                throw new Error(`Generated tool "${exportName}" has invalid structure`);
+            }
+
+            // Register with ToolRegistry
+            this.tools.register(toolDef);
+            this._created.push({ name: toolDef.name, description: toolDef.description, file: fileName, ts: Date.now() });
+
+            console.log(`[ToolCreator] ✅ Tool "${toolDef.name}" verified & registered`);
+            return { name: toolDef.name, description: toolDef.description, file: fileName, verification };
+        } catch (err) {
+            try { if (fs.existsSync(filePath)) fs.unlinkSync(filePath); } catch { /* ignore cleanup error */ }
+            throw err;
         }
-
-        // Register with ToolRegistry
-        this.tools.register(toolDef);
-        this._created.push({ name: toolDef.name, description: toolDef.description, file: fileName, ts: Date.now() });
-
-        console.log(`[ToolCreator] ✅ Tool "${toolDef.name}" registered and ready`);
-        return { name: toolDef.name, description: toolDef.description, file: fileName };
     }
 
     // ─── List all runtime-generated tools ────────────────────────────────
     listGenerated() { return this._created; }
 
-    // ─── Reload all previously generated tools on boot ───────────────────
-    async reloadSaved() {
-        if (!fs.existsSync(TOOLS_DIR)) return;
-        const files = fs.readdirSync(TOOLS_DIR).filter(f => f.endsWith('.js'));
-        let loaded  = 0;
+    // ─── Reload all previously generated tools on boot (sandbox-verified) ─
+    async reloadSaved({ timeoutMs = 5000 } = {}) {
+        if (!fs.existsSync(this.toolsDir)) {
+            return { loaded: 0, skipped: [], tools: [] };
+        }
+        const files = fs.readdirSync(this.toolsDir)
+            .filter(f => f.endsWith('.js') || f.endsWith('.mjs'))
+            .sort();
+        let loaded = 0;
+        const skipped = [];
+        const tools = [];
 
         for (const file of files) {
+            const filePath = path.join(this.toolsDir, file);
             try {
-                const filePath = path.join(TOOLS_DIR, file);
-                const fileUrl  = new URL(`file:///${filePath.replace(/\\/g, '/')}`).href;
-                const module   = await import(fileUrl);
+                const verification = await this.verifyToolFile(filePath, null, { timeoutMs });
+                if (!verification.ok) {
+                    skipped.push({ file, stage: verification.stage, error: verification.error });
+                    continue;
+                }
+                if (this.tools?.has?.(verification.name)) {
+                    continue;
+                }
 
-                const toolDef  = Object.values(module).find(v => v?.name && v?.actions);
-                if (toolDef && !this.tools.has(toolDef.name)) {
+                const fileUrl = pathToFileURL(filePath).href;
+                const module  = await import(fileUrl);
+                const toolDef = (verification.exportName && module[verification.exportName]) ||
+                    Object.values(module).find(v => v?.name && v?.actions);
+
+                if (toolDef && !this.tools?.has?.(toolDef.name)) {
                     this.tools.register(toolDef);
-                    this._created.push({ name: toolDef.name, file, ts: fs.statSync(filePath).mtimeMs });
+                    this._created.push({
+                        name: toolDef.name,
+                        description: toolDef.description,
+                        file,
+                        ts: fs.statSync(filePath).mtimeMs
+                    });
+                    tools.push(toolDef.name);
                     loaded++;
                 }
-            } catch { /* skip broken tools */ }
+            } catch (err) {
+                skipped.push({ file, stage: 'reload', error: err.message });
+            }
         }
 
-        if (loaded > 0) console.log(`[ToolCreator] ♻️  Reloaded ${loaded} generated tool(s)`);
+        if (loaded > 0) console.log(`[ToolCreator] ♻️  Reloaded ${loaded} verified generated tool(s)`);
+        if (skipped.length > 0) {
+            console.warn(`[ToolCreator] ⚠️  Skipped ${skipped.length} unverified generated file(s): ${skipped.map(s => `${s.file}(${s.stage})`).join(', ')}`);
+        }
+        return { loaded, skipped, tools };
     }
 
     getStatus() {

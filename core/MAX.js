@@ -917,6 +917,7 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
         this.evolution.swarm = this.swarm; // Link swarm for adversarial reviews
         this.evolution.max   = this;       // Link MAX so UserProxy can read user profile
         this.toolCreator = new ToolCreator(this.brain, this.tools, path.join(__dirname, '..', 'tools', 'generated'));
+        await this.toolCreator?.reloadSaved?.().catch(err => console.warn('[MAX] ToolCreator reload warning:', err.message));
         this.selfInspector = new SelfCodeInspector(this.goals, this.selfImprovement);
         this.reflection = new ReflectionEngine(this.brain, this.goals, this.outcomes, this.kb, this, this.directiveRegistry);
 
