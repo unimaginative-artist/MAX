@@ -80,7 +80,8 @@ export class DatasetQualityGate {
                 .replace(/^\s*import\s+[\s\S]*?from\s+['"][^'"]+['"];?/gm, '// import stripped')
                 .replace(/^\s*import\s+['"][^'"]+['"];?/gm, '// import stripped')
                 .replace(/^\s*export\s+default\s+/gm, 'const __default_export = ')
-                .replace(/^\s*export\s+(?:async\s+)?function\s+/gm, 'function ')
+                .replace(/^\s*export\s+async\s+function\s+/gm, 'async function ')
+                .replace(/^\s*export\s+function\s+/gm, 'function ')
                 .replace(/^\s*export\s+class\s+/gm, 'class ')
                 .replace(/^\s*export\s+(?:const|let|var)\s+/gm, 'const ');
 
