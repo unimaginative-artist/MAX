@@ -137,6 +137,7 @@ def main():
     else:
         dataset_dir = Path(os.getcwd()) / ".max" / "dataset"
         candidates = [
+            f"sovereign_v4_coding_{args.format}.json",
             f"sovereign_v3_{args.format}.json",
             f"sovereign_v2_{args.format}.json",
             f"master_{args.format}.json",

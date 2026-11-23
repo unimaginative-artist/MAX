@@ -185,8 +185,16 @@ export class Scheduler extends EventEmitter {
         this._saveState();
     }
 
+    _isOllamaBusy() {
+        return Boolean(this.max?._chatBusy || (this.max?.selfImprovement?._inFlight?.size || 0) > 0);
+    }
+
     async _runBrainJob(job) {
         if (!this.max?.brain?._ready) return;
+        if (this._isOllamaBusy()) {
+            console.log('[Scheduler] ⏸️ Yielding LLM job — RSI or live chat currently holds local Ollama');
+            return;
+        }
 
         const resultObj = await this.max.brain.think(job.prompt, {
             systemPrompt: 'You are MAX, an autonomous AI agent running a scheduled background task.',
@@ -208,6 +216,10 @@ export class Scheduler extends EventEmitter {
 
     async _runCuriosityJob() {
         if (!this.max?.brain?._ready) return;
+        if (this._isOllamaBusy()) {
+            console.log('[Scheduler] ⏸️ Yielding LLM job — RSI or live chat currently holds local Ollama');
+            return;
+        }
 
         const task = this.max?.curiosity?.getNextTask();
         if (!task) return;
@@ -263,13 +275,18 @@ export class Scheduler extends EventEmitter {
         const changed = updated ? ' (tasks.md was updated)' : '';
 
         // Ask brain to surface anything worth reminding the user about
-        if (!this.max?.brain?._ready) {
-            // No brain yet — just emit the task list as-is
-            this.emit('insight', {
-                source: 'tasks',
-                label:  `Active tasks${changed}`,
-                result: tasks.map((t, i) => `${i+1}. ${t}`).join('\n')
-            });
+        if (!this.max?.brain?._ready || this._isOllamaBusy()) {
+            if (this._isOllamaBusy()) {
+                console.log('[Scheduler] ⏸️ Yielding task-check LLM call — RSI or live chat currently holds local Ollama');
+            }
+            // No brain / Ollama busy — emit summary only if brain wasn't ready
+            if (!this.max?.brain?._ready) {
+                this.emit('insight', {
+                    source: 'tasks',
+                    label:  `Active tasks${changed}`,
+                    result: tasks.map((t, i) => `${i+1}. ${t}`).join('\n')
+                });
+            }
             return;
         }
 

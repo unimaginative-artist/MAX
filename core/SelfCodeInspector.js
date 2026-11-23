@@ -104,16 +104,30 @@ const BROWSER_DOM_GLOBALS = {
     getComputedStyle: 'readonly'
 };
 
+const JEST_GLOBALS = {
+    describe: 'readonly',
+    test: 'readonly',
+    it: 'readonly',
+    expect: 'readonly',
+    beforeEach: 'readonly',
+    afterEach: 'readonly',
+    beforeAll: 'readonly',
+    afterAll: 'readonly',
+    jest: 'readonly'
+};
+
 export function lintSourceCode(relPath, code) {
     const src = String(code || '');
     const fileStr = String(relPath || '');
     const isCjs = fileStr.endsWith('.cjs');
     const isBrowser = /Browser/i.test(fileStr) || src.includes('page.evaluate(');
+    const isTest = /\.(test|spec)\.[cm]?js$/i.test(fileStr);
 
     const globals = {
         ...BASE_NODE_GLOBALS,
         ...(isCjs ? CJS_GLOBALS : {}),
-        ...(isBrowser ? BROWSER_DOM_GLOBALS : {})
+        ...(isBrowser ? BROWSER_DOM_GLOBALS : {}),
+        ...(isTest ? JEST_GLOBALS : {})
     };
 
     try {

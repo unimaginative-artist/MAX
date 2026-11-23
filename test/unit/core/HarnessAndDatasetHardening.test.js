@@ -1,10 +1,13 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execSync } from 'node:child_process';
 import { jest } from '@jest/globals';
 import { Heartbeat } from '../../../core/Heartbeat.js';
 import { DiagnosticsSystem } from '../../../core/Diagnostics.js';
-import { SelfCodeInspector } from '../../../core/SelfCodeInspector.js';
+import { SelfCodeInspector, lintSourceCode } from '../../../core/SelfCodeInspector.js';
+import { SelfEditor } from '../../../core/SelfEditor.js';
+import { Scheduler } from '../../../core/Scheduler.js';
 import { compileV4CodingDataset } from '../../../tools/compile_sovereign_dataset.mjs';
 
 function makeTempDir(prefix) {
@@ -217,6 +220,113 @@ describe('Phase 5A Harness & Dataset Hardening', () => {
                 expect(String(pair.rejected).trim().length).toBeGreaterThanOrEqual(20);
                 expect(pair.chosen.trim()).not.toBe(pair.rejected.trim());
             }
+        });
+    });
+
+    describe('5. Phase 5B RSI Unblocker, Scheduler Lock & v4 Finetune Targeting', () => {
+        test('SelfEditor.validateStaticAnalysis() allows Jest globals in .test.js while still catching real no-undef', async () => {
+            const editor = new SelfEditor();
+            const testRel = 'test/unit/core/__Phase5bSample__.test.js';
+
+            editor._staged.set(testRel, {
+                originalCode: '',
+                newCode: [
+                    "describe('Sample', () => {",
+                    '    let val = 0;',
+                    '    beforeEach(() => { val = 1; });',
+                    "    test('adds', () => { expect(val + 1).toBe(2); });",
+                    '});'
+                ].join('\n'),
+                instruction: 'valid test',
+                ts: Date.now()
+            });
+            const passRes = await editor.validateStaticAnalysis(testRel);
+            expect(passRes.ok).toBe(true);
+            expect(passRes.errors).toEqual([]);
+
+            editor._staged.set(testRel, {
+                originalCode: '',
+                newCode: [
+                    "describe('BadSample', () => {",
+                    "    test('uses undeclared helper', () => { expect(totallyUndefinedHelper()).toBe(1); });",
+                    '});'
+                ].join('\n'),
+                instruction: 'bad test',
+                ts: Date.now()
+            });
+            const failRes = await editor.validateStaticAnalysis(testRel);
+            expect(failRes.ok).toBe(false);
+            expect(failRes.error).toMatch(/no-undef.*totallyUndefinedHelper/);
+        });
+
+        test('lintSourceCode() allows Jest globals on .test.js files while rejecting real undefined identifiers', () => {
+            const good = lintSourceCode('test/unit/core/Sample.test.js', [
+                "describe('Suite', () => {",
+                '    let spy;',
+                '    beforeEach(() => { spy = jest.fn(() => 42); });',
+                '    afterEach(() => { spy.mockClear(); });',
+                "    it('runs', () => { expect(spy()).toBe(42); });",
+                '});'
+            ].join('\n'));
+            expect(good.count).toBe(0);
+
+            const bad = lintSourceCode('test/unit/core/Sample.test.js', [
+                "describe('Suite', () => {",
+                "    test('broken', () => { expect(totallyUndefinedHelper()).toBe(1); });",
+                '});'
+            ].join('\n'));
+            expect(bad.count).toBeGreaterThan(0);
+            expect(bad.errors[0].ruleId).toBe('no-undef');
+        });
+
+        test('Scheduler yields LLM jobs (_runBrainJob, _runCuriosityJob, _runTaskCheck) on RSI/_chatBusy while running custom handlers', async () => {
+            const tmpSchedDir = makeTempDir('max-sched-lock-');
+            tempDirs.push(tmpSchedDir);
+
+            const brainThink = jest.fn(async () => ({ text: 'should not run' }));
+            const nextTask = jest.fn(() => ({ label: 't', prompt: 'p' }));
+            const customHandler = jest.fn(async () => {});
+
+            const maxRsiBusy = {
+                _chatBusy: false,
+                selfImprovement: { _inFlight: new Set(['core/SelfEditor.js']) },
+                brain: { _ready: true, think: brainThink },
+                curiosity: { getNextTask: nextTask },
+                profile: { refresh: () => false, getActiveTasks: () => ['Task A'], buildContextBlock: () => '' }
+            };
+
+            const scheduler = new Scheduler(maxRsiBusy);
+            scheduler._statePath = path.join(tmpSchedDir, 'scheduler.json');
+            scheduler.addJob({ id: 'brain-j', type: 'brain', label: 'b', every: '1m', prompt: 'think' });
+            scheduler.addJob({ id: 'cur-j', type: 'curiosity', label: 'c', every: '1m' });
+            scheduler.addJob({ id: 'task-j', type: 'task-check', label: 't', every: '1m' });
+            scheduler.addJob({ id: 'custom-j', label: 'maint', every: '1m', handler: customHandler });
+
+            // Force all jobs due
+            for (const id of ['brain-j', 'cur-j', 'task-j', 'custom-j']) {
+                scheduler._lastRun[id] = 0;
+            }
+            await scheduler._tick();
+            await new Promise(r => setTimeout(r, 25));
+
+            expect(brainThink).not.toHaveBeenCalled();
+            expect(nextTask).not.toHaveBeenCalled();
+            expect(customHandler).toHaveBeenCalledTimes(1);
+
+            // Also verify _chatBusy yields cleanly
+            maxRsiBusy.selfImprovement._inFlight.clear();
+            maxRsiBusy._chatBusy = true;
+            await scheduler._runBrainJob({ label: 'b2', prompt: 'hi' });
+            expect(brainThink).not.toHaveBeenCalled();
+        });
+
+        test('finetune_unsloth.py --inspect prioritizes sovereign_v4_coding_dpo.json and confirms Machine A VRAM fit', () => {
+            const stdout = execSync(
+                'python scripts/finetune_unsloth.py --profile machine_a --format dpo --inspect',
+                { encoding: 'utf8', cwd: process.cwd() }
+            );
+            expect(stdout).toContain('sovereign_v4_coding_dpo.json');
+            expect(stdout).toContain('FIT CONFIRMED');
         });
     });
 });

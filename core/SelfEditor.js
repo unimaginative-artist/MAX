@@ -347,7 +347,15 @@ ${win.windowCode}
 CRITICAL RULES:
 1. Apply the instruction to TARGET WINDOW above.
 2. Preserve all surrounding lines, methods, and exact first/last boundary lines of TARGET WINDOW.
-3. Return either a SEARCH/REPLACE block OR the complete updated TARGET WINDOW inside a \`\`\`javascript code block.`;
+3. Prefer exact unified search-replace format:
+<<<<<<< SEARCH
+exact existing lines
+=======
+updated lines
+>>>>>>> REPLACE
+   (Or return the complete updated TARGET WINDOW inside a \`\`\`javascript code block.)
+4. Never put 'await' inside a synchronous function (use synchronous APIs like fs.readFileSync unless converting the function signature to async).
+5. Never return a whitespace-only or comment-only no-op; apply an actual semantic code change.`;
 
                 const surgicalRes = await brain.think(surgicalPrompt, { temperature: 0.1, maxTokens: 1200, tier: 'code' });
                 const spec = this._parseSurgicalResponse(surgicalRes?.text, win);
@@ -377,7 +385,7 @@ CRITICAL RULES:
                 await fs.writeFile(stagePath, surgicalCode, 'utf8');
 
                 const checkProc = await new Promise(res => {
-                    const proc = spawn('node', ['--check', stagePath], { timeout: 5000, windowsHide: true });
+                    const proc = spawn(process.execPath, ['--check', stagePath], { timeout: 5000, windowsHide: true });
                     let errStr = '';
                     proc.stderr.on('data', d => { errStr += d.toString(); });
                     proc.on('close', c => res({ ok: c === 0, error: errStr.trim() }));
@@ -388,7 +396,10 @@ CRITICAL RULES:
                     console.log(`[SelfEditor] ⚡ Applied windowed surgical edit (${spec.mode || 'replace'}, L${win.startLine}-L${win.endLine}, attempt ${attempt}) to ${relPath}`);
                     return surgicalCode;
                 } else {
-                    lastError = `Syntax error in proposed block:\n${checkProc.error.split('\n').slice(0, 5).join('\n')}`;
+                    const asyncHint = /Unexpected reserved word/i.test(checkProc.error)
+                        ? "\nHINT: 'await' cannot be used inside a synchronous function. Use synchronous APIs (e.g. fs.readFileSync) or mark the enclosing function async."
+                        : '';
+                    lastError = `Syntax error in proposed block:\n${checkProc.error.split('\n').slice(0, 5).join('\n')}${asyncHint}`;
                     console.warn(`[SelfEditor] Surgical attempt ${attempt} had syntax error (${checkProc.error.split('\n')[0]}), retrying with compiler feedback...`);
                 }
             } catch (e) {
@@ -550,6 +561,7 @@ Return ONLY the complete modified file. No explanation. No markdown fences.`,
         if (!entry) throw new Error(`No staged version of ${relPath}`);
 
         const isCjs = relPath.endsWith('.cjs');
+        const isTest = /\.(test|spec)\.[cm]?js$/i.test(String(relPath || ''));
         const linter = new Linter({ configType: 'flat' });
         const globals = {
             console: 'readonly',
@@ -603,6 +615,17 @@ Return ONLY the complete modified file. No explanation. No markdown fences.`,
                 require: 'readonly',
                 module: 'readonly',
                 exports: 'readonly'
+            } : {}),
+            ...(isTest ? {
+                describe: 'readonly',
+                test: 'readonly',
+                it: 'readonly',
+                expect: 'readonly',
+                beforeEach: 'readonly',
+                afterEach: 'readonly',
+                beforeAll: 'readonly',
+                afterAll: 'readonly',
+                jest: 'readonly'
             } : {})
         };
 
