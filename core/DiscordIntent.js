@@ -1,6 +1,12 @@
 // Keep action routing separate from conversational questions. A request to do
 // work must enter the execution path; a question about work or a live web lookup stays in chat (with inline web search/scrape).
 const LOCAL_TARGET_RE = /(?:\b(?:codebase|soma|repo|repository|test suite|unit test)\b|(?<![\w\/:.@-])(?:core|tools|server|arbiters)\/[\w.-]+|(?<![\w\/:.@-])(?:[\w.-]+\/)*[\w-]+\.(?:js|mjs|cjs|ts)\b|\bgit\s+(?:log|diff|status|commit|branch)\b)/i;
+function hasLocalTarget(text) {
+    if (!LOCAL_TARGET_RE.test(text)) return false;
+    // Strip pathless framework names like "Node.js" or "React.js" unless paired with real repo targets
+    const cleaned = String(text || '').replace(/(?<![\w\/.-])(?:node|react|next|vue|nuxt|express|three|discord|electron|nest|d3|chart|alpine|htmx|bun|deno)\.(?:js|ts)\b/gi, '');
+    return LOCAL_TARGET_RE.test(cleaned);
+}
 
 export function isDiscordGreeting(content) {
     return /^(?:test|hello|hi|hey|yo|ping|pong|awake|u awake|you awake|are you awake|sup|what'?s up|what'?s good|wassup|howdy|good morning|morning|evening)(?:[ ,]+(?:max(?:well)?|buddy|man|dude))?[.!?]*$/i.test(content.trim());
@@ -15,7 +21,7 @@ export function isDiscordWebLookupRequest(content) {
     const WEB_TRIGGER = /\b(?:online|on\s+the\s+(?:internet|web)|(?:search|scrape|crawl|browse)\s+(?:the\s+)?(?:internet|web))\b/i;
     if (!text) return false;
     // Do not classify local codebase/SOMA file tasks as generic web lookups
-    if (LOCAL_TARGET_RE.test(text)) {
+    if (hasLocalTarget(text)) {
         if (!WEB_TRIGGER.test(text)) return false;
     }
     // Check for 'image generation' related terms to avoid misclassification
@@ -28,7 +34,13 @@ export function isDiscordWebLookupRequest(content) {
     if (/\b(?:look\s+(?:into|(?:[\w-]+\s+)?up)|find|search|read|check|pull|get|grab)\b[\s\S]*\b(?:online|on\s+the\s+(?:internet|web))\b/i.test(text)) {
         return true;
     }
-    if (/\blook\s+into\b/i.test(text) && !LOCAL_TARGET_RE.test(text)) {
+    if (/\blook\s+into\b/i.test(text) && !hasLocalTarget(text)) {
+        return true;
+    }
+    if (/https?:\/\/[^\s<>()]+/i.test(text) && /\b(?:scrape|crawl|fetch|read|check|summarize|summary|inspect|grab|pull|what'?s)\b/i.test(text)) {
+        return true;
+    }
+    if (!hasLocalTarget(text) && /\b(?:scrape|crawl|fetch|browse)\b/i.test(text)) {
         return true;
     }
     if (/\b(?:scrape\s+(?:the\s+)?(?:internet|web)|search\s+(?:the\s+)?(?:internet|web)|find\s+(?:everything\s+about|online|on\s+the\s+(?:internet|web)))\b/i.test(text)) {

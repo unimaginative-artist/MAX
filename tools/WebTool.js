@@ -7,14 +7,52 @@
 
 import fetch from 'node-fetch';
 
-// 10-minute page cache
+// 10-minute cache for successful search/fetch results + 15m Brave 429 cooldown
 const _cache   = new Map();
 const CACHE_MS = 10 * 60 * 1000;
+let _braveCooldownUntil = 0;
 
 function _cached(key, fn) {
     const hit = _cache.get(key);
     if (hit && Date.now() - hit.ts < CACHE_MS) return Promise.resolve(hit.value);
-    return fn().then(val => { _cache.set(key, { value: val, ts: Date.now() }); return val; });
+    return fn().then(val => {
+        if (val?.success !== false) {
+            _cache.set(key, { value: val, ts: Date.now() });
+        }
+        return val;
+    });
+}
+
+function _decodeEntities(str = '') {
+    return String(str || '')
+        .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+        .replace(/<[^>]+>/g, '')
+        .replace(/&amp;/g, '&')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/&#39;/g, "'")
+        .replace(/&apos;/g, "'")
+        .replace(/&nbsp;/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+export function _parseRssResults(xml, maxResults = 6) {
+    const results = [];
+    const items = String(xml || '').match(/<item\b[^>]*>[\s\S]*?<\/item>/gi) || [];
+    for (const item of items) {
+        if (results.length >= maxResults) break;
+        const titleM = item.match(/<title>([\s\S]*?)<\/title>/i);
+        const linkM  = item.match(/<link>([\s\S]*?)<\/link>/i);
+        const descM  = item.match(/<description>([\s\S]*?)<\/description>/i);
+        const title  = _decodeEntities(titleM?.[1] || '');
+        const url    = _decodeEntities(linkM?.[1] || '');
+        const snippet = _decodeEntities(descM?.[1] || '');
+        if (!title || !/^https?:\/\//i.test(url)) continue;
+        results.push({ title, snippet, url });
+    }
+    return results;
 }
 
 // Strip HTML down to readable text while preserving useful structure
@@ -88,46 +126,118 @@ export const WebTool = {
     actions: {
         async search({ query, limit, maxResults = 6 }) {
             const count = Number(limit || maxResults) || 6;
-            return _cached(`search:${query}`, async () => {
-                const encoded = encodeURIComponent(query);
+            const encoded = encodeURIComponent(String(query || '').trim());
+            if (!encoded) return { success: false, query, error: 'query required' };
 
-                // ── Odyssey Layer: Priority Search (Brave) ──────────────────
-                if (process.env.BRAVE_SEARCH_API_KEY) {
+            return _cached(`search:${query}:${count}`, async () => {
+                // ── Layer 1: Priority Search (Brave — respects 429 cooldown) ──
+                if (process.env.BRAVE_SEARCH_API_KEY && Date.now() >= _braveCooldownUntil) {
                     try {
                         const res = await fetch(`https://api.search.brave.com/res/v1/web/search?q=${encoded}&count=${count}`, {
-                            headers: {
-                                'X-Subscription-Token': process.env.BRAVE_SEARCH_API_KEY
-                            },
+                            headers: { 'X-Subscription-Token': process.env.BRAVE_SEARCH_API_KEY },
                             signal: AbortSignal.timeout(10000)
                         });
-                        if (res.ok) {
+                        if (res.status === 429) {
+                            _braveCooldownUntil = Date.now() + 15 * 60 * 1000;
+                            console.warn('[Odyssey] Brave Search hit HTTP 429 quota — cooling down 15m and failing over.');
+                        } else if (res.ok) {
                             const data = await res.json();
-                            const results = (data.web?.results || []).map(r => ({
-                                title:   r.title,
+                            const results = (data.web?.results || []).slice(0, count).map(r => ({
+                                title: r.title,
                                 snippet: r.description,
-                                url:     r.url
+                                url: r.url
                             }));
                             if (results.length > 0) return { success: true, query, source: 'brave', results };
                         }
                     } catch (err) { console.warn(`[Odyssey] Brave search failed: ${err.message}`); }
                 }
 
-                // ── Fallback: DuckDuckGo Deep Scrape ────────────────────────
-                try {
-                    const res = await fetch(`https://html.duckduckgo.com/html/?q=${encoded}`, {
-                        signal:  AbortSignal.timeout(12000),
-                        headers: {
-                            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-                            'Accept':     'text/html'
-                        }
-                    });
+                const tryGoogleNewsRss = async () => {
+                    try {
+                        const res = await fetch(`https://news.google.com/rss/search?q=${encoded}&hl=en-US&gl=US&ceid=US:en`, {
+                            signal: AbortSignal.timeout(10000),
+                            headers: { 'User-Agent': 'MAX-Agent/1.0' }
+                        });
+                        if (!res.ok) return null;
+                        const results = _parseRssResults(await res.text(), count);
+                        return results.length > 0 ? { success: true, query, source: 'google-news-rss', results } : null;
+                    } catch { return null; }
+                };
 
-                    if (res.ok) {
-                        const html    = await res.text();
-                        const results = _parseDDGResults(html, maxResults);
-                        if (results.length > 0) return { success: true, query, source: 'odyssey-ddg', results };
-                    }
-                } catch { /* fall through */ }
+                const tryBingRss = async () => {
+                    try {
+                        const res = await fetch(`https://www.bing.com/search?format=rss&q=${encoded}`, {
+                            signal: AbortSignal.timeout(10000),
+                            headers: {
+                                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+                                'Accept': 'application/rss+xml, application/xml, text/xml'
+                            }
+                        });
+                        if (!res.ok) return null;
+                        const results = _parseRssResults(await res.text(), count);
+                        return results.length > 0 ? { success: true, query, source: 'bing-rss', results } : null;
+                    } catch { return null; }
+                };
+
+                const tryDdgHtml = async () => {
+                    try {
+                        const res = await fetch(`https://html.duckduckgo.com/html/?q=${encoded}`, {
+                            signal: AbortSignal.timeout(10000),
+                            headers: {
+                                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+                                'Accept': 'text/html'
+                            }
+                        });
+                        // Only parse HTTP 200 search pages; skip 202 anti-bot challenge responses cleanly
+                        if (res.status !== 200) return null;
+                        const results = _parseDDGResults(await res.text(), count);
+                        return results.length > 0 ? { success: true, query, source: 'odyssey-ddg', results } : null;
+                    } catch { return null; }
+                };
+
+                const tryPublicApis = async () => {
+                    const combined = [];
+                    try {
+                        const [hnRes, wikiRes] = await Promise.all([
+                            fetch(`https://hn.algolia.com/api/v1/search?query=${encoded}&hitsPerPage=${count}`, {
+                                signal: AbortSignal.timeout(8000)
+                            }).catch(() => null),
+                            fetch(`https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encoded}&srlimit=${count}&format=json`, {
+                                signal: AbortSignal.timeout(8000),
+                                headers: { 'User-Agent': 'MAX-Agent/1.0' }
+                            }).catch(() => null)
+                        ]);
+                        if (hnRes?.ok) {
+                            const hn = await hnRes.json().catch(() => null);
+                            for (const hit of (hn?.hits || [])) {
+                                const url = hit.url || (hit.objectID ? `https://news.ycombinator.com/item?id=${hit.objectID}` : '');
+                                if (hit.title && url) {
+                                    combined.push({ title: hit.title, snippet: hit.story_text || `HN discussion (${hit.points || 0} pts)`, url });
+                                }
+                            }
+                        }
+                        if (wikiRes?.ok) {
+                            const wk = await wikiRes.json().catch(() => null);
+                            for (const item of (wk?.query?.search || [])) {
+                                const url = `https://en.wikipedia.org/wiki/${encodeURIComponent(String(item.title || '').replace(/ /g, '_'))}`;
+                                combined.push({ title: item.title, snippet: _decodeEntities(item.snippet || ''), url });
+                            }
+                        }
+                    } catch { /* non-fatal */ }
+                    return combined.length > 0
+                        ? { success: true, query, source: 'public-json', results: combined.slice(0, count) }
+                        : null;
+                };
+
+                const isNewsQuery = /\b(?:news|breaking|today|latest|current|headline|surprise)\b/i.test(query);
+                const waterfall = isNewsQuery
+                    ? [tryGoogleNewsRss, tryBingRss, tryDdgHtml, tryPublicApis]
+                    : [tryBingRss, tryGoogleNewsRss, tryDdgHtml, tryPublicApis];
+
+                for (const layer of waterfall) {
+                    const out = await layer();
+                    if (out?.success && out.results?.length > 0) return out;
+                }
 
                 return { success: false, query, error: 'All search layers failed' };
             });
@@ -135,9 +245,7 @@ export const WebTool = {
 
         async fetch({ url, maxChars = 15000 }) {
             return _cached(`fetch:${url}`, async () => {
-                // ── THE ODYSSEY GATEWAY: Jina Reader Protocol ────────────────
-                // This protocol converts ANY site (even JS-heavy ones) into clean Markdown.
-                // It is the industry standard for production agents.
+                // ── THE ODYSSEY GATEWAY: Jina Reader Protocol (Clean Markdown) ──
                 let jinaError = null;
                 try {
                     console.log(`  [Odyssey] 🌀 Deep Scrape: ${url}`);
@@ -145,7 +253,7 @@ export const WebTool = {
                     const res = await fetch(readerUrl, {
                         signal:  AbortSignal.timeout(20000),
                         headers: {
-                            'Accept': 'text/event-stream', // triggers high-fidelity mode
+                            'Accept': 'text/plain',
                             'X-No-Cache': 'true'
                         }
                     });
@@ -188,6 +296,16 @@ export const WebTool = {
                     return { success: false, url, error: err.message, jinaError: jinaError };
                 }
             });
+        },
+
+        async scrape({ url, query, maxChars = 8000 } = {}) {
+            if (url) {
+                return await WebTool.actions.fetch({ url, maxChars });
+            }
+            if (query) {
+                return await WebTool.actions.research({ query, maxChars });
+            }
+            return { success: false, error: 'url or query required for web:scrape' };
         },
 
         // Convenience: search then fetch the top result's content

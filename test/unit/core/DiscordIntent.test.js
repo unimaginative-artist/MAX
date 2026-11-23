@@ -1,4 +1,4 @@
-import { isDiscordExecutionRequest, isDiscordGreeting, isDiscordSignOff, executionModeFor } from '../../../core/DiscordIntent.js';
+import { isDiscordExecutionRequest, isDiscordGreeting, isDiscordSignOff, isDiscordWebLookupRequest, executionModeFor } from '../../../core/DiscordIntent.js';
 
 test.each(['No problem im headed to bed anyhow', 'goodnight, buddy', 'Heading to bed now.'])(
     'recognizes the Discord sign-off %s', text => expect(isDiscordSignOff(text)).toBe(true)
@@ -48,5 +48,15 @@ describe('Discord execution routing', () => {
         expect(executionModeFor('Can you build it?')).toBe('modify');
         expect(executionModeFor('Can we repair the connection?')).toBe('modify');
         expect(executionModeFor('Analyze the codebase')).toBe('inspect');
+    });
+
+    test.each([
+        'scrape https://example.com',
+        'scrape the web for AI agents',
+        'scrape hacker news for Node.js',
+        'Can you search the web and tell me about the most current idk surprise me'
+    ])('routes natural web scrape/lookup request to chat web pipeline: %s', req => {
+        expect(isDiscordWebLookupRequest(req)).toBe(true);
+        expect(isDiscordExecutionRequest(req)).toBe(false);
     });
 });

@@ -1,4 +1,5 @@
-import { WebTool, _htmlToText, _parseDDGResults } from '../../../tools/WebTool.js';
+import { jest } from '@jest/globals';
+import { WebTool, _htmlToText, _parseDDGResults, _parseRssResults } from '../../../tools/WebTool.js';
 
 describe('WebTool', () => {
     test('_htmlToText strips scripts/styles/nav, decodes entities, preserves paragraphs, and honors maxChars', () => {
@@ -44,5 +45,44 @@ describe('WebTool', () => {
         expect(parsed[0].url).toBe('https://nodejs.org/api');
         expect(parsed[0].snippet).toContain('Official Node.js runtime documentation');
         expect(WebTool.name).toBe('web');
+    });
+
+    test('_parseRssResults decodes CDATA and XML entities while honoring result limit', () => {
+        const xml = `
+            <rss><channel>
+                <item>
+                    <title><![CDATA[Node.js v24 &amp; Ecosystem Update]]></title>
+                    <link>https://example.com/node-24</link>
+                    <description><![CDATA[<p>Release highlights &quot;here&quot;.</p>]]></description>
+                </item>
+                <item>
+                    <title>Second Item</title>
+                    <link>https://example.com/second</link>
+                    <description>Details</description>
+                </item>
+                <item>
+                    <title>Invalid Relative Link</title>
+                    <link>/relative/path</link>
+                    <description>Should skip</description>
+                </item>
+            </channel></rss>
+        `;
+
+        const parsed = _parseRssResults(xml, 1);
+        expect(parsed).toHaveLength(1);
+        expect(parsed[0]).toEqual({
+            title: 'Node.js v24 & Ecosystem Update',
+            url: 'https://example.com/node-24',
+            snippet: 'Release highlights "here".'
+        });
+
+        const parsedAll = _parseRssResults(xml, 5);
+        expect(parsedAll).toHaveLength(2);
+    });
+
+    test('exposes scrape action delegating to fetch/research and rejects empty args cleanly', async () => {
+        expect(typeof WebTool.actions.scrape).toBe('function');
+        const bad = await WebTool.actions.scrape({});
+        expect(bad.success).toBe(false);
     });
 });
