@@ -555,14 +555,19 @@ export class MaxBench {
     constructor({
         ollamaUrl = process.env.MAX_DISCORD_OLLAMA_URL || 'http://127.0.0.1:11435',
         timeoutMs = 90_000,
+        numCtx = null,
         queryFn = null
     } = {}) {
         this.ollamaUrl = ollamaUrl;
         this.timeoutMs = timeoutMs;
+        this.numCtx = numCtx && Number(numCtx) > 0 ? Number(numCtx) : null;
         this.queryFn = queryFn;
     }
 
     async _queryOllama(modelName, prompt, timeoutMs = this.timeoutMs) {
+        const options = { temperature: 0.1, num_predict: 512 };
+        if (this.numCtx) options.num_ctx = this.numCtx;
+
         const res = await fetch(`${this.ollamaUrl}/api/generate`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -570,7 +575,7 @@ export class MaxBench {
                 model: modelName,
                 prompt,
                 stream: false,
-                options: { temperature: 0.1, num_predict: 512 }
+                options
             }),
             signal: AbortSignal.timeout(timeoutMs)
         });
@@ -675,14 +680,16 @@ async function runCli() {
     const host = getFlag('--host') || process.env.MAX_DISCORD_OLLAMA_URL || 'http://127.0.0.1:11435';
     const timeoutRaw = getFlag('--timeout');
     const timeoutMs = timeoutRaw ? Number(timeoutRaw) : 120_000;
+    const numCtxRaw = getFlag('--num-ctx');
+    const numCtx = numCtxRaw ? Number(numCtxRaw) : null;
     const shouldRecord = args.includes('--record');
 
-    const bench = new MaxBench({ ollamaUrl: host, timeoutMs });
+    const bench = new MaxBench({ ollamaUrl: host, timeoutMs, numCtx });
     const archive = shouldRecord ? new EvolutionArchive() : null;
     const completedRuns = [];
 
     for (const model of models) {
-        console.log(`\n[MaxBench] Running ${MAX_BENCH_VERSION} on "${model}"${limit ? ` (limit ${limit})` : ''} @ ${host}...`);
+        console.log(`\n[MaxBench] Running ${MAX_BENCH_VERSION} on "${model}"${limit ? ` (limit ${limit})` : ''}${numCtx ? ` (num_ctx=${numCtx})` : ''} @ ${host}...`);
         const run = await bench.run(model, { limit, timeoutMs });
         completedRuns.push(run);
         console.log(`Model: ${run.modelName} | Score: ${(run.overallScore * 100).toFixed(1)}% (${run.passedTasks}/${run.totalTasks}) | Avg Latency: ${run.avgLatencyMs}ms | Hash: ${run.suiteHash}`);
