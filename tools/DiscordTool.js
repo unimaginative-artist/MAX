@@ -54,6 +54,69 @@ let _selfImprovementWired = false;
 let _approvalBridge = null;
 let _lastInboundAt = null;
 let _lastReply = null;
+const _processedMessageIds = new Set();
+
+function markMessageProcessed(messageId) {
+    if (!messageId) return;
+    _processedMessageIds.add(messageId);
+    if (_processedMessageIds.size > 500) {
+        const oldest = _processedMessageIds.values().next().value;
+        if (oldest) _processedMessageIds.delete(oldest);
+    }
+}
+
+function formatMessageWithAttachments(rawContent, attachments = []) {
+    const cleanText = String(rawContent || '').trim();
+    if (!Array.isArray(attachments) || attachments.length === 0) return cleanText;
+    const attachSummary = `[Attachments: ${attachments.map(a => `${a.name || 'file'} (${a.url})`).join(', ')}]`;
+    return [cleanText, attachSummary].filter(Boolean).join('\n');
+}
+
+export async function catchUpPendingDMs(client = _client, { maxAgeMs = 4 * 60 * 60 * 1000, respond = DiscordTool.onRespond } = {}) {
+    if (!client || typeof respond !== 'function') {
+        return { checked: 0, replied: 0 };
+    }
+    let checked = 0;
+    let replied = 0;
+    try {
+        const allowedUsers = allowedDmUserIds();
+        for (const userId of allowedUsers) {
+            const user = await client.users.fetch(userId).catch(() => null);
+            if (!user) continue;
+            const dmChannel = await user.createDM().catch(() => null);
+            if (!dmChannel) continue;
+            checked++;
+            const recent = await dmChannel.messages.fetch({ limit: 5 }).catch(() => null);
+            if (!recent || recent.size === 0) continue;
+            const msgs = [...recent.values()].sort((a, b) => a.createdTimestamp - b.createdTimestamp);
+            const lastMsg = msgs[msgs.length - 1];
+            const attachments = [...(lastMsg.attachments?.values?.() || [])];
+            const effectiveContent = formatMessageWithAttachments(lastMsg.content, attachments);
+            if (lastMsg.author?.id === userId && effectiveContent && (Date.now() - lastMsg.createdTimestamp < maxAgeMs)) {
+                if (_processedMessageIds.has(lastMsg.id)) continue;
+                markMessageProcessed(lastMsg.id);
+                console.log(`[Discord] Processing pending DM ${lastMsg.id}`);
+                const payload = {
+                    author: user.username,
+                    authorId: user.id,
+                    channel: 'DM',
+                    channelId: dmChannel.id,
+                    content: effectiveContent,
+                    attachments: attachments.map(a => ({ name: a.name, url: a.url, contentType: a.contentType || null })),
+                    messageId: lastMsg.id,
+                    guildId: null,
+                    isDirectMessage: true,
+                    ts: lastMsg.createdTimestamp
+                };
+                replied++;
+                setImmediate(() => deliverDiscordChatReply(lastMsg, payload, respond));
+            }
+        }
+    } catch (dmErr) {
+        console.warn('[Discord] Catch-up DM check failed:', dmErr.message);
+    }
+    return { checked, replied };
+}
 
 // Channels where MAX auto-reads and replies { channelId -> { guildName, channelName } }
 const _monitored = new Map();
@@ -125,7 +188,7 @@ export function canProcessDiscordMessage({ authorId, guildId, channelId, mention
     return isOwner || allowed.has(String(authorId || ''));
 }
 
-export async function deliverDiscordChatReply(msg, payload, respond, { timeoutMs = 45_000 } = {}) {
+export async function deliverDiscordChatReply(msg, payload, respond, { timeoutMs = 75_000 } = {}) {
     const start = Date.now();
     const controller = new AbortController();
     let timer;
@@ -437,13 +500,17 @@ export async function executeDiscordOperatorCommand({
 const _FULL_INTENTS = [
     GatewayIntentBits.Guilds,
     GatewayIntentBits.GuildMessages,
+    GatewayIntentBits.GuildMessageReactions,
     GatewayIntentBits.MessageContent,
-    GatewayIntentBits.DirectMessages
+    GatewayIntentBits.DirectMessages,
+    GatewayIntentBits.DirectMessageReactions
 ];
 const _BASIC_INTENTS = [
     GatewayIntentBits.Guilds,
     GatewayIntentBits.GuildMessages,
-    GatewayIntentBits.DirectMessages
+    GatewayIntentBits.GuildMessageReactions,
+    GatewayIntentBits.DirectMessages,
+    GatewayIntentBits.DirectMessageReactions
 ];
 let _intentSet = _FULL_INTENTS;
 function _isDisallowedIntents(err) {
@@ -615,7 +682,9 @@ async function connectClient(token) {
             _client.on('messageCreate', async (msg) => {
                 if (msg.author.bot && !msg.mentions.has(_client.user.id)) return;
                 if (msg.author.id === _client.user.id) return;
-                if (!msg.content?.trim()) return;
+                const attachments = [...(msg.attachments?.values?.() || [])];
+                const effectiveContent = formatMessageWithAttachments(msg.content, attachments);
+                if (!effectiveContent) return;
                 if (shouldIgnoreForeignMention({
                     guildId: msg.guildId,
                     mentionedUserIds: [...(msg.mentions?.users?.keys?.() || [])],
@@ -639,16 +708,18 @@ async function connectClient(token) {
                     console.log(`[Discord] ⏭️ Skipping unmonitored channel #${msg.channel?.name || msg.channelId} (not mentioned)`);
                     return;
                 }
+                if (_processedMessageIds.has(msg.id)) return;
+                markMessageProcessed(msg.id);
                 _lastInboundAt = Date.now();
-                console.log(`[Discord] Accepted message ${msg.id} [dm=${isDirectMessage}, mention=${isMentioned}]`);
+                console.log(`[Discord] Accepted message ${msg.id} [dm=${isDirectMessage}, mention=${isMentioned}, attachments=${attachments.length}]`);
 
                 // ── Operator Command Dispatcher (/status, /build-agent, /distill, /warp, /eval, /proposals, etc.) ──
-                const commandContent = msg.content.replace(/<@!?\d+>/g, '').trim();
+                const commandContent = effectiveContent.replace(/<@!?\d+>/g, '').trim();
                 const isOperator = isAuthorizedDiscordOperator(msg.author.id);
                 try {
                     const opCmdRes = await executeDiscordOperatorCommand({
                         commandContent,
-                        rawContent: msg.content,
+                        rawContent: effectiveContent,
                         isOperator,
                         maxInstance: _maxInstance
                     });
@@ -669,7 +740,8 @@ async function connectClient(token) {
                     authorId:  msg.author.id,
                     channel:   msg.channel?.name || 'DM',
                     channelId: msg.channelId,
-                    content:   msg.content,
+                    content:   effectiveContent,
+                    attachments: attachments.map(a => ({ name: a.name, url: a.url, contentType: a.contentType || null })),
                     messageId: msg.id,
                     guildId:   msg.guildId,
                     isDirectMessage,
@@ -691,19 +763,26 @@ async function connectClient(token) {
             resolve(_client);
         });
 
-        const markConnected = () => {
+        const markConnected = (reason = 'shardReady') => {
             _connected = true;
             _lastError = null;
             _lastConnectedAt = Date.now();
             if (_reconnectTimer) clearTimeout(_reconnectTimer);
             _reconnectTimer = null;
+            console.log(`[Discord] 🔄 Gateway ${reason} — connected`);
+            if (reason === 'shardResume' || reason === 'shardReady') {
+                setImmediate(() => catchUpPendingDMs(_client).catch(err => {
+                    console.warn('[Discord] Resume DM catch-up failed:', err.message);
+                }));
+            }
         };
-        _client.on('shardReady', markConnected);
-        _client.on('shardResume', markConnected);
+        _client.on('shardReady', () => markConnected('shardReady'));
+        _client.on('shardResume', () => markConnected('shardResume'));
 
         _client.on('shardDisconnect', (_event, shardId) => {
             _connected = false;
             _lastError = `Discord shard ${shardId} disconnected`;
+            console.warn(`[Discord] ⚠️ Shard ${shardId} disconnected — scheduling reconnect`);
             scheduleReconnect();
         });
 
@@ -1243,38 +1322,7 @@ export async function autoConnectDiscord(max) {
             } catch { /* channel may have been deleted */ }
         }
         // Process any recent direct messages from authorized operators received during offline/reboot
-        try {
-            const allowedUsers = allowedDmUserIds();
-            for (const userId of allowedUsers) {
-                const user = await _client.users.fetch(userId).catch(() => null);
-                if (!user) continue;
-                const dmChannel = await user.createDM().catch(() => null);
-                if (!dmChannel) continue;
-                const recent = await dmChannel.messages.fetch({ limit: 5 }).catch(() => null);
-                if (!recent || recent.size === 0) continue;
-                const msgs = [...recent.values()].sort((a, b) => a.createdTimestamp - b.createdTimestamp);
-                const lastMsg = msgs[msgs.length - 1];
-                if (lastMsg.author.id === userId && (Date.now() - lastMsg.createdTimestamp < 4 * 60 * 60 * 1000)) {
-                    console.log(`[Discord] Processing pending DM ${lastMsg.id}`);
-                    const payload = {
-                        author: user.username,
-                        authorId: user.id,
-                        channel: 'DM',
-                        channelId: dmChannel.id,
-                        content: lastMsg.content,
-                        messageId: lastMsg.id,
-                        guildId: null,
-                        isDirectMessage: true,
-                        ts: lastMsg.createdTimestamp
-                    };
-                    if (DiscordTool.onRespond) {
-                        setImmediate(() => deliverDiscordChatReply(lastMsg, payload, DiscordTool.onRespond));
-                    }
-                }
-            }
-        } catch (dmErr) {
-            console.warn('[Discord] Catch-up DM check failed:', dmErr.message);
-        }
+        await catchUpPendingDMs(_client);
 
         console.log(`[Discord] ♻️  Auto-connected as ${_client?.user?.tag} (${_monitored.size} channels monitored)`);
         return true;

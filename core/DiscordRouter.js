@@ -49,12 +49,18 @@ export class DiscordRouter {
             .filter(g => g.visibility !== 'internal' && g.title);
         const quant = m.quantSentinel?.getStatus?.();
         const kernel = m.cognitiveKernel?.getStatus?.();
+        const champion = m.modelTrainer?.evolutionArchive?.getChampion?.('code')
+            || m.evolutionArchive?.getChampion?.('code')
+            || null;
+        const pendingRsi = m.selfImprovement?.list?.()?.length ?? 0;
+        const generatedTools = m.toolCreator?.getStatus?.()?.generated ?? 0;
 
         const liveStateLines = [
             `Active jobs: ${activeJobs.length > 0 ? activeJobs.slice(0, 2).map(j => j.task).join('; ') : 'none'}`,
             `Recent completed goals: ${recentGoals.length > 0 ? recentGoals.map(g => g.title).join('; ') : 'none recorded'}`,
             `Quant Sentinel (paper): ${quant?.isRunning ? `running (${quant.stats?.totalPolls || 0} polls, ${quant.stats?.signalsDetected || 0} signals)` : 'idle'}`,
             `Cognitive Kernel: ${kernel ? `online (pulses=${kernel.pulseCount}, busyYields=${kernel.yieldCount})` : 'standby'}`,
+            `Code champion: ${champion ? `${champion.label} (${((champion.overallScore || 0) * 100).toFixed(1)}% MaxBench)` : 'max-coder:v3'} | RSI pending: ${pendingRsi} | Generated tools: ${generatedTools}`,
             `SOMA Machine A link: ${m.soma?.available ? 'online' : 'offline'}`
         ];
 

@@ -288,18 +288,51 @@ export class Brain {
         const quickMessages = [messages[0], ...messages.slice(1).slice(-3)];
         const quickAnswer = (timeoutMs) => this._ollama(quick, prompt, '', 0.35, Math.min(maxTokens, 90), timeoutMs,
             null, quickMessages, signal, { contextTokens: 2048, localUrl });
+        let lastErr = null;
         try {
             const result = quickReply || quick === primary
                 ? await quickAnswer(20_000)
                 : await this._ollama(primary, prompt, '', 0.4, maxTokens, 23_000, null, messages, signal, { contextTokens: 4096, localUrl });
-            if (result.text) return result;
-            throw new Error('The primary chat model returned an empty reply');
+            if (result?.text) return result;
+            lastErr = new Error('The primary chat model returned an empty reply');
         } catch (err) {
             signal?.throwIfAborted();
-            if (quickReply || quick === primary) throw err;
-            console.warn('[Brain] Discord primary model failed, trying quick model:', err.message);
-            return quickAnswer(18_000);
+            lastErr = err;
+            if (!quickReply && quick !== primary) {
+                console.warn('[Brain] Discord primary model failed, trying quick model:', err.message);
+                try {
+                    const qRes = await quickAnswer(18_000);
+                    if (qRes?.text) return qRes;
+                } catch (qErr) {
+                    signal?.throwIfAborted();
+                    lastErr = qErr;
+                }
+            }
         }
+
+        if (!signal?.aborted && this._validKey(this._smart.deepseekKey) && this._cloudAllowed('interactive')) {
+            try {
+                console.warn('[Brain] Discord local Ollama unavailable/busy — failing over to DeepSeek');
+                const dsRes = await this._deepseek(
+                    prompt,
+                    '',
+                    0.4,
+                    maxTokens,
+                    this._smart.deepseekModel,
+                    null,
+                    messages,
+                    25_000,
+                    signal
+                );
+                if (dsRes?.text) return dsRes;
+            } catch (dsErr) {
+                signal?.throwIfAborted();
+                console.warn('[Brain] Discord DeepSeek failover failed:', dsErr.message);
+                lastErr = dsErr;
+            }
+        }
+
+        throw lastErr || new Error('All Discord response backends failed');
     }
 
     // ─── Fast tier execution — Ollama only, falls back to DeepSeek ───────

@@ -541,7 +541,18 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
         DiscordTool.onMessage = (payload) => {
             this.emit('discord_message', payload);
         };
-        this._processDiscordMessage = async (payload, { signal } = {}) => {
+        this._processDiscordMessage = async (payload, options = {}) => {
+            this._activeDiscordChats = (this._activeDiscordChats || 0) + 1;
+            this._chatBusy = true;
+            try {
+                return await this._processDiscordMessageInner(payload, options);
+            } finally {
+                this._activeDiscordChats = Math.max(0, (this._activeDiscordChats || 1) - 1);
+                if (this._activeDiscordChats === 0) this._chatBusy = false;
+            }
+        };
+
+        this._processDiscordMessageInner = async (payload, { signal } = {}) => {
             const content = transformProse(String(payload?.content || ''), text => text
                 .replace(/<@!?\d+>/g, ' ')
                 .replace(/\[\s*Discord message from [^\]]+\]:?/gi, '')
@@ -760,44 +771,76 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
             // up on the internet, search the web, or scrape information, run web:search (and web:fetch
             // on the top result when scraping) automatically so 7B local models have real web evidence.
             let liveWebEvidence = '';
-            if (allowTools && isDiscordWebLookupRequest(content)) {
-                try {
-                    let searchQuery = content
-                        .replace(/^(?:can|could|would|will)\s+you\s+(?:please\s+)?/i, '')
-                        .replace(/^(?:i\s+want\s+you\s+to|i\s+need\s+you\s+to|please)\s+/i, '')
-                        .replace(/\b(?:scrape\s+(?:the\s+)?(?:internet|web)\s+(?:and\s+)?(?:find\s+(?:everything\s+about\s+)?)?|look\s+(?:it\s+|that\s+)?up\s*(?:on\s+the\s+(?:internet|web)|online)?|look\s+into|search\s+(?:the\s+)?(?:internet|web)\s+for)\b/gi, '')
-                        .trim();
+            const explicitUrls = [...new Set(content.match(/https?:\/\/[^\s<>()]+/gi) || [])].slice(0, 2);
+            const wantsScrape = explicitUrls.length > 0 || /\b(?:scrape|crawl|fetch|read|article|deep|everything|summarize|details|compile|news|current|surprise|latest)\b/i.test(content);
 
-                    // If query is empty or just a pronoun ("it", "that"), resolve from previous user turn
-                    if (searchQuery.length < 6 || /^(?:it|that|this|them)[.?!]*$/i.test(searchQuery)) {
-                        const prevUser = [...history].reverse().find(m => m.role === 'user' && m.content && m.content.length > 10);
-                        if (prevUser) {
-                            searchQuery = prevUser.content.slice(0, 140).replace(/\s+/g, ' ').trim();
+            if (allowTools && (explicitUrls.length > 0 || isDiscordWebLookupRequest(content))) {
+                try {
+                    const evidenceSections = [];
+
+                    // Path A: Direct URL scraping for any URL(s) provided in the message
+                    for (const targetUrl of explicitUrls) {
+                        const fetchRes = await this.tools.execute('web', 'fetch', { url: targetUrl, maxChars: 3500, signal }).catch(() => null);
+                        signal?.throwIfAborted();
+                        const pageText = fetchRes?.content || fetchRes?.text || '';
+                        if (fetchRes?.success && pageText) {
+                            evidenceSections.push(`## Scraped Page (${targetUrl}, method=${fetchRes.method || 'fetch'}):\n${String(pageText).slice(0, 3500)}`);
                         }
                     }
 
-                    if (searchQuery.length >= 3) {
-                        console.log(`[Discord] 🌐 Executing live web search for: "${searchQuery}"`);
-                        const searchRes = await this.tools.execute('web', 'search', { query: searchQuery, limit: 5, signal });
-                        signal?.throwIfAborted();
-                        if (searchRes?.success && Array.isArray(searchRes.results) && searchRes.results.length > 0) {
-                            const formatted = searchRes.results.slice(0, 5).map((r, i) =>
-                                `${i + 1}. **${r.title}** (${r.url})\n   ${r.snippet || r.description || ''}`
-                            ).join('\n');
-                            liveWebEvidence = `\n\n## Live Web Search Results (Query: "${searchQuery}")\n${formatted}`;
+                    // Path B: Search + auto-scrape top 2 result pages when web lookup/scrape requested
+                    if (isDiscordWebLookupRequest(content) && (explicitUrls.length === 0 || evidenceSections.length === 0)) {
+                        let searchQuery = content
+                            .replace(/https?:\/\/[^\s<>()]+/gi, ' ')
+                            .replace(/^(?:can|could|would|will)\s+you\s+(?:please\s+)?/i, '')
+                            .replace(/^(?:i\s+want\s+you\s+to|i\s+need\s+you\s+to|please)\s+/i, '')
+                            .replace(/\b(?:scrape\s+(?:the\s+)?(?:internet|web)(?:\s+(?:for|about|and))?|search\s+(?:the\s+)?(?:internet|web)(?:\s+(?:for|about|and))?|crawl\s+(?:the\s+)?(?:internet|web)?|browse\s+(?:the\s+)?(?:internet|web)?|look\s+(?:it\s+|that\s+)?up\s*(?:on\s+the\s+(?:internet|web)|online)?|look\s+into|tell\s+me\s+about|find\s+(?:everything\s+about|online|on\s+the\s+(?:internet|web))?)\b/gi, ' ')
+                            .replace(/\s+/g, ' ')
+                            .trim();
 
-                            // If scraping was requested, fetch full page content from the top result
-                            if (/\b(?:scrape|everything|deep|details|article|compile)\b/i.test(content) && searchRes.results[0]?.url) {
-                                const topUrl = searchRes.results[0].url;
-                                const fetchRes = await this.tools.execute('web', 'fetch', { url: topUrl, signal }).catch(() => null);
-                                const pageText = fetchRes?.content || fetchRes?.text || '';
-                                if (pageText) {
-                                    liveWebEvidence += `\n\n### Scraped Page Excerpt (${topUrl}):\n${String(pageText).slice(0, 1500)}`;
+                        const isVagueQuery = searchQuery.length < 4
+                            || /^(?:it|that|this|them|anything|something|the most current.*|idk.*|surprise me.*)[.?!]*$/i.test(searchQuery)
+                            || /\bsurprise me\b/i.test(searchQuery);
+
+                        if (isVagueQuery) {
+                            const prevUser = [...history].reverse().find(m =>
+                                m.role === 'user' && m.content && m.content.length > 12 && !isDiscordWebLookupRequest(m.content)
+                            );
+                            searchQuery = prevUser
+                                ? prevUser.content.slice(0, 120).replace(/\s+/g, ' ').trim()
+                                : 'latest breaking technology AI news today';
+                        }
+
+                        if (searchQuery.length >= 3) {
+                            console.log(`[Discord] 🌐 Executing live web search for: "${searchQuery}"`);
+                            const searchRes = await this.tools.execute('web', 'search', { query: searchQuery, limit: 5, signal });
+                            signal?.throwIfAborted();
+                            if (searchRes?.success && Array.isArray(searchRes.results) && searchRes.results.length > 0) {
+                                const formatted = searchRes.results.slice(0, 5).map((r, i) =>
+                                    `${i + 1}. **${r.title}** (${r.url})\n   ${r.snippet || r.description || ''}`
+                                ).join('\n');
+                                evidenceSections.push(`## Live Web Search Results (Source: ${searchRes.source || 'web'}, Query: "${searchQuery}")\n${formatted}`);
+
+                                if (wantsScrape) {
+                                    const topUrls = searchRes.results.map(r => r.url).filter(Boolean).slice(0, 2);
+                                    for (const topUrl of topUrls) {
+                                        const fetchRes = await this.tools.execute('web', 'fetch', { url: topUrl, maxChars: 2200, signal }).catch(() => null);
+                                        signal?.throwIfAborted();
+                                        const pageText = fetchRes?.content || fetchRes?.text || '';
+                                        if (fetchRes?.success && pageText) {
+                                            evidenceSections.push(`### Scraped Excerpt (${topUrl}):\n${String(pageText).slice(0, 2200)}`);
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
+
+                    if (evidenceSections.length > 0) {
+                        liveWebEvidence = `\n\n${evidenceSections.join('\n\n')}`;
+                    }
                 } catch (webErr) {
+                    signal?.throwIfAborted();
                     console.warn('[Discord] Live web pre-grounding warning:', webErr.message);
                 }
             }
@@ -815,7 +858,7 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
                     'Only mention tasks, trades, tests, or system status grounded in conversation history.',
                     userModelCtx
                 ].filter(Boolean).join('\n');
-            const userTurnContent = `${content}${liveWebEvidence ? `\n\nUse and cite the following search results as evidence:${liveWebEvidence.slice(0, 4400)}` : ''}`;
+            const userTurnContent = `${content}${liveWebEvidence ? `\n\nUse and cite the following scraped web evidence:${liveWebEvidence.slice(0, 5500)}` : ''}`;
             const messages = [
                 { role: 'system', content: systemPrompt },
                 ...history.slice(liveWebEvidence ? -2 : -6).map(turn => ({ ...turn, content: turn.content.slice(0, 550) })),
@@ -823,7 +866,7 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
             ];
 
             const result = await this.brain.thinkDiscord(userTurnContent, messages, {
-                maxTokens: liveWebEvidence || content.length > 160 ? 240 : 120,
+                maxTokens: liveWebEvidence ? 360 : (content.length > 160 ? 240 : 120),
                 quickReply: !liveWebEvidence && content.length <= 120 && !/\b(compare|tradeoffs?|in detail|step by step|deep dive)\b/i.test(content),
                 signal
             });
