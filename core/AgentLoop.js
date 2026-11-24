@@ -26,6 +26,7 @@ import { DreamLoop }      from './loops/DreamLoop.js';
 import { VisionLoop }     from './loops/VisionLoop.js';
 import { commandSucceeded } from './CodingVerification.js';
 import { requiresOperatorApproval } from './CommandPolicyEngine.js';
+import { AutonomousJudge } from './AutonomousJudge.js';
 
 // Actions that require human approval before running
 const REQUIRES_APPROVAL = ['shell', 'git.commit', 'git.push', 'file.delete', 'file.write', 'file.replace', 'file.patch', 'self_evolution.commit'];
@@ -59,6 +60,7 @@ export class AgentLoop extends EventEmitter {
             autoApproveLevel: config.autoApproveLevel || 'read', // 'read'|'write'|'all'
             maxReplans:       config.maxReplans       || 3,      // pivot attempts before giving up
             verifySteps:      config.verifySteps      ?? true,   // LLM verification gate per step
+            autonomousJudge:  config.autonomousJudge  ?? null,   // null = follow MAX_AUTONOMOUS_JUDGE env
             ...config
         };
 
@@ -70,6 +72,7 @@ export class AgentLoop extends EventEmitter {
         this._abortController = null;   // cancels the active brain/tool call immediately
         this._interruptFile   = path.join(process.cwd(), '.max', 'interrupt_state.json');
         this._toolFailures    = new Map(); // toolName -> count (Level 4 Meta-Correction)
+        this.judge            = config.judge || max?.autonomousJudge || new AutonomousJudge(max);
 
         // â”€â”€ Loop dispatch infrastructure â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
         this._selector = new LoopSelector();
@@ -773,7 +776,11 @@ export class AgentLoop extends EventEmitter {
             const approvalRes = await this.requestApproval(toolName, action, step.params || {}, goal, { step: step.step });
             const isApproved = approvalRes === true || (approvalRes && approvalRes.approved === true);
             if (!isApproved) {
-                const errReason = approvalRes?.reason === 'approval_timeout' ? 'Approval request timed out' : 'User denied';
+                const errReason = approvalRes?.reason === 'approval_timeout'
+                    ? 'Approval request timed out'
+                    : (approvalRes?.autonomous
+                        ? `[${approvalRes.judge || 'AutonomousJudge'}] ${approvalRes.reason || 'Denied'}`
+                        : 'User denied');
                 return { step: step.step, success: false, error: errReason, summary: '' };
             }
         }
@@ -1618,6 +1625,44 @@ Root cause guide:
         let auditReport = null;
         if (tool === 'self_evolution' && action === 'commit' && this.max.evolution?.lastReport) {
             auditReport = this.max.evolution.lastReport;
+        }
+
+        const useAutonomousJudge = context.forceManual !== true && (
+            this.config.autonomousJudge === true
+            || (this.config.autonomousJudge === null && process.env.MAX_AUTONOMOUS_JUDGE === 'true')
+        );
+        if (useAutonomousJudge && this.judge) {
+            const decision = await this.judge.evaluate({
+                tool,
+                action,
+                params,
+                goal,
+                context: { ...context, auditReport }
+            });
+            if (decision.approved) {
+                this.stats.approvalsGranted++;
+                this.emit('approvalGranted', {
+                    jobId: context.jobId || goal?.jobId || null,
+                    tool,
+                    action,
+                    autonomous: true,
+                    judge: decision.judge,
+                    riskSeverity: decision.riskSeverity,
+                    rationale: decision.rationale
+                });
+            } else {
+                this.stats.approvalsDenied++;
+                this.emit('approvalDenied', {
+                    jobId: context.jobId || goal?.jobId || null,
+                    tool,
+                    action,
+                    autonomous: true,
+                    judge: decision.judge,
+                    riskSeverity: decision.riskSeverity,
+                    reason: decision.reason
+                });
+            }
+            return decision;
         }
 
         const jobId = context.jobId || goal?.jobId || null;

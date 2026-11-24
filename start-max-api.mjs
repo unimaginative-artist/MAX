@@ -70,6 +70,8 @@ if (existsSync('.env')) {
         'MAX_DAILY_BUDGET',
         'MAX_AUTO_APPROVE_SELF_MOD',
         'MAX_AUTONOMOUS_SELF_IMPROVE',
+        'MAX_AUTONOMOUS_GOALS',
+        'MAX_AUTONOMOUS_JUDGE',
         'MAX_DAILY_AUTO_RSI_CAP',
         'MAX_RSI_SYNTHESIZE_TESTS',
         'MAX_RSI_AUTO_GIT_COMMIT',
@@ -85,7 +87,8 @@ process.env.LOCAL_FIRST = process.env.LOCAL_FIRST ?? process.env.MAX_LOCAL_FIRST
 
 // Safe all-day autonomy configuration
 process.env.MAX_API_BACKGROUND = 'true';
-process.env.MAX_AUTONOMOUS_GOALS = 'false';
+process.env.MAX_AUTONOMOUS_GOALS = process.env.MAX_AUTONOMOUS_GOALS || 'true';
+process.env.MAX_AUTONOMOUS_JUDGE = process.env.MAX_AUTONOMOUS_JUDGE || 'true';
 process.env.MAX_AUTONOMOUS_CI = 'false'; // Keep infinite CI test loops strictly off
 process.env.MAX_CLUSTER_ROLE = 'worker';
 process.env.MAX_NODE_ID = 'machine_b';

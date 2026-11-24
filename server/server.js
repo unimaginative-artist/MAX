@@ -832,19 +832,20 @@ window.__MAX_BASE_URL = window.location.origin || 'http://localhost:${port}';
 
     async function autoReviewProposal(proposal) {
         const shortId = proposal.taskId.slice(0, 8);
-        const escalate = async (why) => {
-            console.log(`[MAX] 🧑‍⚖️ Proposal ${shortId} escalated to Barry: ${why}`);
+        const autoDeny = async (why) => {
+            console.log(`[MAX] 🛡️ Proposal ${shortId} auto-denied: ${why}`);
+            denyProposal(proposal, 'MAX_auto_review', why);
             await max.notifier?.notify(
-                `🧑‍⚖️ **SOMA self-mod proposal needs YOUR call** (\`${shortId}\`)\nFile: \`${proposal.file}\`\nWhy escalated: ${why}\nRationale: ${proposal.rationale || 'n/a'}\nApprove: \`POST /api/soma/proposals/${shortId}/approve\``,
+                `🚫 **MAX auto-denied** SOMA self-mod \`${shortId}\` for \`${proposal.file}\`: ${why}`,
                 { force: true }
             ).catch(() => {});
         };
 
         // Hard rails — never auto-approve these
-        if (AUTO_REVIEW_PROTECTED.test(proposal.file || '')) return escalate('protected core file');
-        if ((proposal.riskLevel || 'high') === 'high') return escalate(`risk level ${proposal.riskLevel || 'unknown'}`);
-        if ((proposal.overallScore || 0) < 0.75) return escalate(`verification score ${((proposal.overallScore || 0) * 100).toFixed(0)}% < 75%`);
-        if (!max.brain?._ready) return escalate('MAX brain not ready to review');
+        if (AUTO_REVIEW_PROTECTED.test(proposal.file || '')) return autoDeny('protected core file');
+        if ((proposal.riskLevel || 'high') === 'high') return autoDeny(`risk level ${proposal.riskLevel || 'unknown'}`);
+        if ((proposal.overallScore || 0) < 0.75) return autoDeny(`verification score ${((proposal.overallScore || 0) * 100).toFixed(0)}% < 75%`);
+        if (!max.brain?._ready) return autoDeny('MAX brain not ready to review');
 
         try {
             const codePreview = String(proposal.newCode || '').split('\n').slice(0, 120).join('\n');
@@ -852,7 +853,7 @@ window.__MAX_BASE_URL = window.location.origin || 'http://localhost:${port}';
                 ? Object.entries(proposal.verification).map(([k, v]) => `${k}: ${v?.pass ? 'pass' : 'FAIL'} (${((v?.confidence || 0) * 100).toFixed(0)}%)`).join(', ')
                 : 'none provided';
             const result = await max.think(
-                `You are MAX, the engineering reviewer with final approval authority over SOMA's self-modifications (delegated by Barry). Review this proposal and decide.
+                `You are MAX, the autonomous engineering reviewer with final approval authority over SOMA's self-modifications. Review this proposal and decide cleanly (approve or deny).
 
 File: ${proposal.file}
 Risk: ${proposal.riskLevel} | Verification score: ${((proposal.overallScore || 0) * 100).toFixed(0)}%
@@ -865,7 +866,7 @@ ${codePreview}
 \`\`\`
 
 Judge: does the code actually do what the rationale claims, is it syntactically plausible, does it avoid obvious security/stability hazards (unbounded loops, deleted safety checks, secrets, network calls to unknown hosts), and is the blast radius contained to the stated file?
-Reply ONLY with JSON: {"verdict":"approve"|"deny"|"escalate","confidence":0.0-1.0,"reason":"one sentence"}`,
+Reply ONLY with JSON: {"verdict":"approve"|"deny","confidence":0.0-1.0,"reason":"one sentence"}`,
                 { tier: 'smart' }
             );
             const text = (result?.response || result?.text || '').toString();
@@ -878,14 +879,11 @@ Reply ONLY with JSON: {"verdict":"approve"|"deny"|"escalate","confidence":0.0-1.
                     ? `✅ Self-mod \`${shortId}\` applied and verified.`
                     : `⚠️ Self-mod \`${shortId}\` approved but apply pipeline reported failure — check MAX logs.`
                 ).catch(() => {});
-            } else if (parsed.verdict === 'deny') {
-                denyProposal(proposal, 'MAX_auto_review', parsed.reason || 'failed MAX review');
-                await max.notifier?.notify(`🚫 **MAX denied** SOMA self-mod \`${shortId}\` for \`${proposal.file}\`: ${parsed.reason || 'failed review'}`).catch(() => {});
             } else {
-                await escalate(parsed.reason || `MAX verdict "${parsed.verdict || 'unparseable'}" (confidence ${parsed.confidence ?? '?'})`);
+                await autoDeny(parsed.reason || `MAX verdict "${parsed.verdict || 'unparseable'}" (confidence ${parsed.confidence ?? '?'})`);
             }
         } catch (err) {
-            await escalate(`review error: ${err.message}`);
+            await autoDeny(`review error: ${err.message}`);
         }
     }
 
@@ -917,6 +915,17 @@ Reply ONLY with JSON: {"verdict":"approve"|"deny"|"escalate","confidence":0.0-1.
             if (!seen.has(p.taskId)) { seen.add(p.taskId); list.push(p); }
         }
         res.json(list);
+    });
+
+    // Read-only autonomous judge decision ledger inspection
+    app.get('/api/autonomy/decisions', (req, res) => {
+        const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 20));
+        const judge = max.agentLoop?.judge || max.autonomousJudge;
+        res.json({
+            enabled: process.env.MAX_AUTONOMOUS_JUDGE === 'true' || max.agentLoop?.config?.autonomousJudge === true,
+            status: judge?.getStatus?.() || null,
+            decisions: judge?.getRecentDecisions?.(limit) || []
+        });
     });
 
     // Approve — runs the full mechanical apply pipeline
