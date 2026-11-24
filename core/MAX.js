@@ -429,7 +429,18 @@ export class MAX extends EventEmitter {
             if (decision?.warning) {
                 console.warn(`[AutonomyPolicy] High-risk ${toolName}.${action}: ${decision.reason}`);
             }
-            return originalExecute(resolved.toolName, resolved.action, params);
+            const result = await originalExecute(resolved.toolName, resolved.action, params);
+            if (result && (resolved.toolName === 'web' || resolved.toolName === 'browser' || resolved.toolName === 'mcp_playwright')) {
+                const taintCheck = this.autonomy?.observeToolResult?.(resolved.toolName, resolved.action, result, params);
+                if (taintCheck?.tainted) {
+                    console.warn(`[Security] 🛡️ Web taint lockout armed (${taintCheck.taint.verdict}) from ${taintCheck.taint.url || resolved.toolName}`);
+                    this.security?.reviewWebContent?.(result.content || '', {
+                        url: result.url || params?.url || '',
+                        escalateLlm: false
+                    }).catch?.(() => {});
+                }
+            }
+            return result;
         };
     }
 

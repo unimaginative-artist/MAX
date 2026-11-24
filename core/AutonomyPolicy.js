@@ -24,13 +24,66 @@ export class AutonomyPolicy {
         if (!LEVELS.includes(this.level)) this.level = 'act';
 
         this.externalSend = config.externalSend ?? process.env.MAX_EXTERNAL_SEND === 'true';
+        this._webTaint = null;
         this.stats = {
             checked: 0,
             allowed: 0,
             blocked: 0,
             warnings: 0,
+            taintBlocks: 0,
             lastDecision: null
         };
+    }
+
+    markWebTaint({ source = 'web', url = '', verdict = 'hostile', riskScore = 0, findings = [], ttlMs = 120_000 } = {}) {
+        const safeTtl = Math.max(1000, Number(ttlMs) || 120_000);
+        const now = Date.now();
+        this._webTaint = {
+            source: String(source || 'web'),
+            url: String(url || ''),
+            verdict: String(verdict || 'hostile'),
+            riskScore: Number(riskScore) || 0,
+            findings: Array.isArray(findings) ? findings.slice(0, 10) : [],
+            taintedAt: now,
+            expiresAt: now + safeTtl
+        };
+        return { ...this._webTaint };
+    }
+
+    clearWebTaint() {
+        this._webTaint = null;
+    }
+
+    isWebTainted() {
+        if (!this._webTaint) return false;
+        if (Date.now() >= this._webTaint.expiresAt) {
+            this._webTaint = null;
+            return false;
+        }
+        return true;
+    }
+
+    getWebTaint() {
+        return this.isWebTainted() ? { ...this._webTaint } : null;
+    }
+
+    observeToolResult(toolName, action, result, params = {}) {
+        if (toolName !== 'web' && toolName !== 'browser' && toolName !== 'mcp_playwright') {
+            return { tainted: false };
+        }
+        const verdict = result?.security?.verdict;
+        if (verdict === 'hostile' || verdict === 'suspicious') {
+            const taint = this.markWebTaint({
+                source: `${toolName}.${action}`,
+                url: result.url || params?.url || '',
+                verdict,
+                riskScore: result.security.riskScore || 0,
+                findings: result.security.findings || [],
+                ttlMs: verdict === 'hostile' ? 180_000 : 90_000
+            });
+            return { tainted: true, taint };
+        }
+        return { tainted: false };
     }
 
     can(tool, action, params = {}, context = {}) {
@@ -69,6 +122,24 @@ export class AutonomyPolicy {
 
         if (READ_ACTIONS.has(action)) {
             return this._allow('Read/status action', 'low');
+        }
+
+        if (this.isWebTainted() && source !== 'ui' && params?.__approvedTaintOverride !== true) {
+            const isMutatingOrExfil =
+                tool === 'shell'
+                || (tool === 'file' && FILE_WRITE_ACTIONS.has(action))
+                || (tool === 'git' && !['status', 'diff', 'log', 'show'].includes(action))
+                || (tool === 'email' && EXTERNAL_SEND_ACTIONS.has(action))
+                || (tool === 'discord' && EXTERNAL_SEND_ACTIONS.has(action) && source !== 'discord' && context?.source !== 'discord')
+                || (['self_evolution', 'evolution', 'self_improve', 'hydra'].includes(tool) && !['status', 'list', 'deny'].includes(action));
+
+            if (isMutatingOrExfil) {
+                this.stats.taintBlocks++;
+                return this._block(
+                    `Web taint lockout active (${this._webTaint.verdict} content from ${this._webTaint.url || this._webTaint.source}): ${tool}.${action} blocked until operator override or cooldown`,
+                    'critical'
+                );
+            }
         }
 
         if (tool === 'goals' && ['add', 'list', 'status'].includes(action)) {
@@ -144,6 +215,7 @@ export class AutonomyPolicy {
         return {
             level: this.level,
             externalSend: this.externalSend,
+            webTaint: this.getWebTaint(),
             ...this.stats
         };
     }
