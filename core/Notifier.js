@@ -87,12 +87,16 @@ export class Notifier {
     async onInsight(insight) {
         if (!this.enabled) return;
 
-        const { source, label, result } = insight;
+        const { source, label, result } = insight || {};
+        // Direct receipts already handle scheduled executes, watchers, and reminders
+        if (source === 'scheduled_execute' || source === 'watcher' || source === 'reminder') {
+            return;
+        }
         const isHighSignal =
             source === 'agent' ||
             source === 'proactive' ||
             source === 'curiosity_outreach' ||
-            (source === 'curiosity' && /critical|urgent|fail|error/i.test(label + result)) ||
+            (source === 'curiosity' && /critical|urgent|fail|error/i.test(String(label || '') + String(result || ''))) ||
             (result?.length > 20 && /complet|success|fix|solved|done/i.test(result));
 
         if (!isHighSignal) return;
@@ -101,27 +105,98 @@ export class Notifier {
         await this.notify(`**MAX** — ${body}`);
     }
 
-    async briefing(max) {
-        if (!this.enabled) return;
+    buildBriefing(max = {}, now = new Date()) {
+        const nowMs = now instanceof Date ? now.getTime() : Date.now();
+        const cutoffMs = nowMs - 86_400_000;
+        const day = (now instanceof Date ? now : new Date(nowMs)).toLocaleDateString('en-US', {
+            weekday: 'long',
+            month: 'short',
+            day: 'numeric'
+        });
 
-        const goals    = max.goals?.listActive().slice(0, 8) || [];
-        const outcomes = max.outcomes?.getStats?.() || {};
+        // 1. Autonomous Judge decisions over the last 24h
+        const recentRaw = max?.agentLoop?.judge?.getRecentDecisions?.(50)
+            || max?.autonomousJudge?.getRecentDecisions?.(50)
+            || [];
+        const last24h = recentRaw.filter(d => {
+            const ts = d?.ts ? Date.parse(d.ts) : NaN;
+            return !Number.isFinite(ts) || ts >= cutoffMs;
+        });
+        const approved = last24h.filter(d => d?.approved).length;
+        const denied   = last24h.filter(d => d && !d.approved).length;
+        const somaCount = last24h.filter(d => String(d?.judge || '').includes('SOMA')).length;
+        const maxCount  = last24h.filter(d => String(d?.judge || '').includes('MAX')).length;
+        const railCount = last24h.filter(d => String(d?.judge || '').includes('Hard Safety Rail')).length;
+        const vetoes    = last24h.filter(d => d && !d.approved).slice(-2);
+
+        // 2. Persistent custom schedules & watchers
+        const allJobs = max?.scheduler?.listJobs?.() || [];
+        const customJobs = allJobs.filter(j => j?.persistent);
+        const activeCustom = customJobs.filter(j => !j.paused && !j.completed).length;
+        const pausedCustom = customJobs.filter(j => j.paused && !j.completed).length;
+        const watchChanges = max?.scheduler?.stats?.watchChanges ?? 0;
+
+        // 3. Goals & outcome stats
+        const goals    = max?.goals?.listActive?.().slice(0, 5) || [];
+        const outcomes = max?.outcomes?.getStats?.() || {};
         const rate     = outcomes.total > 0
-            ? Math.round(outcomes.success / outcomes.total * 100) + '%'
+            ? `${Math.round((outcomes.success / outcomes.total) * 100)}%`
             : '—';
 
-        const day   = new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' });
+        // 4. Cluster, Quant Sentinel & Web Security state
+        const somaOnline = Boolean(max?.soma?.available || max?.soma?._available);
+        const qStatus = max?.quantSentinel?.getStatus?.() || max?.quantSentinel || null;
+        const qPolls = qStatus?.totalPolls ?? qStatus?.polls ?? 0;
+        const qSignals = qStatus?.signalsDetected ?? qStatus?.signals ?? 0;
+        const taint = max?.autonomy?.getWebTaint?.() || max?.autonomy?._webTaint || null;
+        const securityLine = taint
+            ? `Web Security: TAINTED (${taint.verdict || 'hostile'} from ${taint.url || taint.source || 'web'})`
+            : 'Web Security: clean';
+
         const lines = [
             `## MAX — Morning Briefing · ${day}`,
             '',
-            `**Active Goals (${goals.length})**`,
-            ...goals.map(g => `• **${g.title}** \`${g.status}\``),
-            goals.length === 0 ? '• *(none)*' : '',
+            `**Autonomous Governance (24h)** — ${last24h.length} judged (${approved} approved · ${denied} denied | SOMA: ${somaCount}, MAX: ${maxCount}, Rails: ${railCount})`,
+            ...vetoes.map(v => `• Veto: \`${v.tool}.${v.action}\` (${v.judge}): ${String(v.reason || '').slice(0, 100)}`),
             '',
-            `**Performance** — ${outcomes.total || 0} actions · ${rate} success rate`,
-        ].filter(l => l !== undefined);
+            `**Schedules & Watchers** — ${activeCustom} active · ${pausedCustom} paused · ${watchChanges} watch diff(s)`,
+            ...(customJobs.length > 0
+                ? customJobs.slice(0, 4).map(j => {
+                    const state = j.completed ? 'done' : (j.paused ? 'paused' : `next ${j.nextRunIn || '?'}`);
+                    return `• \`${j.id}\` [${j.type}] ${String(j.label || '').slice(0, 50)} (${state})`;
+                })
+                : ['• *(no custom schedules)*']),
+            '',
+            `**Active Goals (${goals.length})** · Actions: ${outcomes.total || 0} (${rate} success)`,
+            ...(goals.length > 0
+                ? goals.map(g => `• **${String(g.title || '').slice(0, 70)}** \`${g.status || 'pending'}\``)
+                : ['• *(none)*']),
+            '',
+            `**Cluster & Defense** — SOMA Queen: ${somaOnline ? 'online' : 'offline'} · Quant: ${qPolls} polls/${qSignals} sig · ${securityLine}`
+        ];
 
-        await this._send(lines.join('\n'), true);
+        const text = lines.join('\n');
+        return text.length <= 1900 ? text : `${text.slice(0, 1897)}...`;
+    }
+
+    async briefing(max, options = {}) {
+        if (!this.enabled) return false;
+        const content = this.buildBriefing(max);
+        return await this._send(content, true, options);
+    }
+
+    async sendReceipt({ title, summary = '', status = 'done', judge = null, toolsUsed = [], dm = false, userId = null, force = false } = {}) {
+        if (!this.enabled) return false;
+        const icon = status === 'vetoed' ? '🛡️' : (status === 'failed' ? '⚠️' : '✅');
+        const parts = [`${icon} **${title || 'MAX Autonomous Action'}**`];
+        if (judge) parts.push(`Judge: ${judge}`);
+        if (Array.isArray(toolsUsed) && toolsUsed.length > 0) parts.push(`Tools: ${toolsUsed.join(', ')}`);
+        if (summary) parts.push(String(summary).slice(0, 800));
+        return await this.notify(parts.join('\n'), {
+            force,
+            dm: Boolean(dm),
+            ...(userId ? { userId } : {})
+        });
     }
 
     getStatus() {

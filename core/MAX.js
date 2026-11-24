@@ -600,6 +600,12 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
                     : `I could not run MAX diagnostics: ${status.error || 'unknown error'}`;
             }
 
+            if (isShortCommand && isAuthorizedDiscordOperator(payload?.authorId) && /\b(?:morning\s+briefing|daily\s+briefing|give\s+me\s+(?:a\s+|the\s+)?briefing|status\s+briefing)\b/i.test(content)) {
+                return this.notifier?.buildBriefing
+                    ? this.notifier.buildBriefing(this)
+                    : 'Briefing generator is not initialized yet.';
+            }
+
             // SOMA execution & health inquiry (Target-aware status check — short commands only)
             const somaExecutionIntent = isShortCommand && /\b(is soma executing|is she executing|is soma running(?: a task)?|what is soma (?:doing|executing)|check on soma(?:'s execution)?|did soma execute|how(?:'s| is|s) soma(?: doing)?|how is she(?: doing)?|hows soma)\b/i.test(content);
             if (somaExecutionIntent) {
@@ -1437,6 +1443,16 @@ Actions:
         this.scheduler.addJob({ id: 'longitudinal_snapshot', label: 'LongitudinalSelf: state snapshot', every: '24h', type: 'custom', handler: () => this.longitudinal?.takeSnapshot?.() });
         this.scheduler.addJob({ id: 'rsi_autonomous_scan', label: 'RSI: autonomous code inspection & proposal', every: '6h', type: 'custom', handler: () => this.selfImprovement?.runAutonomousCycle?.() });
         this.scheduler.addJob({ id: 'cognitive_pulse', label: 'CognitiveKernel: coordinated pulse (yields on chat)', every: '20m', type: 'custom', handler: () => this.cognitiveKernel?.runCognitivePulse({ phases: isLocalFirst ? ['curiosity', 'selfImprovement'] : ['curiosity', 'selfImprovement', 'sovereign'] }) });
+        const briefingAt = process.env.MAX_MORNING_BRIEFING_AT || '08:00';
+        if (process.env.MAX_MORNING_BRIEFING !== 'false') {
+            this.scheduler.addJob({
+                id: 'morning_briefing',
+                label: `Morning Briefing (${briefingAt})`,
+                at: briefingAt,
+                type: 'custom',
+                handler: () => this.notifier?.briefing?.(this)
+            });
+        }
 
         if (!isLocalFirst) {
             this.scheduler.addJob({ id: 'reflection', label: 'System self-reflection', every: '30m', handler: () => this.reflection.forceReflect() });
@@ -1530,6 +1546,15 @@ Actions:
                         source:      'soma_signal',
                         priority:    Math.min(0.55, data.priority || 0.4),
                     });
+                }
+            });
+        }
+
+        if (!this._notifierInsightsWired && this.heartbeat && this.notifier) {
+            this._notifierInsightsWired = true;
+            this.heartbeat.on('insight', (insight) => {
+                if (insight?.source === 'proactive') {
+                    this.notifier.onInsight(insight).catch(() => {});
                 }
             });
         }
