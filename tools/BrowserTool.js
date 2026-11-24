@@ -2,6 +2,7 @@ import path from 'path';
 import fs   from 'fs';
 import { EventEmitter } from 'events';
 import { validateExternalUrl } from './UrlSafety.js';
+import { sanitizeWebContent } from './WebContentGuard.js';
 
 const screenshotDir = path.join(process.cwd(), '.max', 'screenshots');
 const browserEvents = new EventEmitter();
@@ -13,6 +14,8 @@ let _pw      = null;
 let _idleTimer = null;
 let _idleTimeoutMs = 180_000;
 let _activeEphemeralPages = 0;
+const _pageAllowLocal = new WeakMap();
+const _hardenedPages = new WeakSet();
 
 export function setPlaywrightModule(customPw) {
     _pw = customPw;
@@ -54,37 +57,77 @@ async function pw() {
     return _pw;
 }
 
+function hardenPage(page, allowLocal) {
+    if (!page) return page;
+    if (allowLocal !== undefined) {
+        _pageAllowLocal.set(page, !!allowLocal);
+    }
+    if (!_hardenedPages.has(page)) {
+        _hardenedPages.add(page);
+        page.on?.('dialog', (dialog) => { dialog?.dismiss?.().catch?.(() => {}); });
+        page.on?.('popup', (popup) => { popup?.close?.().catch?.(() => {}); });
+    }
+    return page;
+}
+
+async function createHardenedContext(browser) {
+    const ctx = await browser.newContext({
+        userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36',
+        viewport:  { width: 1280, height: 800 },
+        acceptDownloads: false
+    });
+    if (typeof ctx.route === 'function') {
+        await ctx.route('**/*', async (route) => {
+            const req = route.request();
+            const reqUrl = req.url();
+            if (/^(?:about:blank|data:|blob:)/i.test(reqUrl)) {
+                return route.continue();
+            }
+            let pageLocal = false;
+            try {
+                const p = req.frame?.()?.page?.();
+                if (p) pageLocal = _pageAllowLocal.get(p) === true;
+            } catch {}
+            const check = validateExternalUrl(reqUrl, { allowLocal: pageLocal });
+            if (!check.valid) {
+                console.warn(`[BrowserTool] 🛡️ Blocked subresource/navigation request: ${reqUrl} (${check.error})`);
+                return route.abort('blockedbyclient');
+            }
+            return route.continue();
+        });
+    }
+    return ctx;
+}
+
 async function ensureContext() {
     const { chromium } = await pw();
     if (!_browser || !_browser.isConnected()) {
-        _browser = await chromium.launch({ headless: true, args: ['--no-sandbox'] });
-        _context = await _browser.newContext({
-            userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36',
-            viewport:  { width: 1280, height: 800 }
-        });
+        const launchArgs = (process.platform === 'win32' && process.env.MAX_BROWSER_NO_SANDBOX !== 'true')
+            ? []
+            : ['--no-sandbox'];
+        _browser = await chromium.launch({ headless: true, args: launchArgs });
+        _context = await createHardenedContext(_browser);
     } else if (!_context) {
-        _context = await _browser.newContext({
-            userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36',
-            viewport:  { width: 1280, height: 800 }
-        });
+        _context = await createHardenedContext(_browser);
     }
     touchIdleTimer();
     return _context;
 }
 
-async function getPage() {
+async function getPage({ allowLocal } = {}) {
     const ctx = await ensureContext();
     if (!_page || _page.isClosed()) {
         _page = await ctx.newPage();
     }
+    hardenPage(_page, allowLocal);
     touchIdleTimer();
     return _page;
 }
 
-async function withEphemeralPage(fn) {
+async function withEphemeralPage(fn, { allowLocal = false } = {}) {
     const ctx = await ensureContext();
     _activeEphemeralPages++;
-    const page = await ctx.newPage();
+    const page = hardenPage(await ctx.newPage(), allowLocal);
     try {
         return await fn(page);
     } finally {
@@ -113,8 +156,27 @@ function extractCleanDomText(selector = null) {
     target = target || document.body;
     if (!target) return '';
 
+    const hiddenIndices = new Set();
+    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function' && typeof target.querySelectorAll === 'function') {
+        const liveAll = target.querySelectorAll('*');
+        for (let i = 0; i < liveAll.length; i++) {
+            const cs = window.getComputedStyle(liveAll[i]);
+            if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0 || parseFloat(cs.fontSize) === 0)) {
+                hiddenIndices.add(i);
+            }
+        }
+    }
+
     const clone = target.cloneNode(true);
-    ['script', 'style', 'nav', 'footer', 'header', 'aside', 'iframe', 'noscript', '.ad', '.ads', '.cookie-banner'].forEach(sel => {
+    if (hiddenIndices.size > 0 && typeof clone.querySelectorAll === 'function') {
+        const clonedAll = clone.querySelectorAll('*');
+        const toRemove = [];
+        hiddenIndices.forEach(idx => {
+            if (clonedAll[idx]) toRemove.push(clonedAll[idx]);
+        });
+        toRemove.forEach(el => el.remove?.());
+    }
+    ['script', 'style', 'nav', 'footer', 'header', 'aside', 'iframe', 'noscript', 'template', '[hidden]', '[aria-hidden="true"]', '.ad', '.ads', '.cookie-banner'].forEach(sel => {
         clone.querySelectorAll(sel).forEach(el => el.remove());
     });
     return (clone.innerText || clone.textContent || '').trim();
@@ -232,7 +294,7 @@ Use browser:goto + browser:extract (or browser:renderPage) as a high-fidelity al
             const check = validateExternalUrl(url, { allowLocal });
             if (!check.valid) return { success: false, url, error: check.error, blocked: true };
 
-            const page = await getPage();
+            const page = await getPage({ allowLocal });
             const res  = await page.goto(check.url, { waitUntil, timeout: 30_000 });
             const title = await page.title();
             touchIdleTimer();
@@ -264,9 +326,20 @@ Use browser:goto + browser:extract (or browser:renderPage) as a high-fidelity al
         extract: async ({ selector } = {}) => {
             const page = await getPage();
             const url  = page.url();
-            const content = await page.evaluate(extractCleanDomText, selector || null);
+            const rawContent = await page.evaluate(extractCleanDomText, selector || null);
+            const guard = sanitizeWebContent(rawContent || '', { url });
             touchIdleTimer();
-            return { success: true, url, content: String(content || '').slice(0, 10_000) };
+            return {
+                success: true,
+                url,
+                content: guard.text.slice(0, 10_000),
+                security: {
+                    verdict: guard.verdict,
+                    riskScore: guard.riskScore,
+                    quarantined: guard.quarantined,
+                    findings: guard.findings
+                }
+            };
         },
 
         screenshot: async ({ name = 'shot', fullPage = false } = {}) => {
@@ -318,7 +391,8 @@ Use browser:goto + browser:extract (or browser:renderPage) as a high-fidelity al
             return withEphemeralPage(async (page) => {
                 const res = await page.goto(check.url, { waitUntil: 'domcontentloaded', timeout: 30_000 });
                 const title = await page.title();
-                const text = String(await page.evaluate(extractCleanDomText, null) || '');
+                const rawText = String(await page.evaluate(extractCleanDomText, null) || '');
+                const guard = sanitizeWebContent(rawText, { url: page.url() });
                 const cap = Math.max(1000, maxChars);
 
                 return {
@@ -326,10 +400,16 @@ Use browser:goto + browser:extract (or browser:renderPage) as a high-fidelity al
                     url: page.url(),
                     title,
                     status: res?.status(),
-                    content: text.slice(0, cap),
-                    length: Math.min(text.length, cap)
+                    content: guard.text.slice(0, cap),
+                    length: Math.min(guard.text.length, cap),
+                    security: {
+                        verdict: guard.verdict,
+                        riskScore: guard.riskScore,
+                        quarantined: guard.quarantined,
+                        findings: guard.findings
+                    }
                 };
-            });
+            }, { allowLocal });
         },
 
         renderPage: async ({ url, maxChars = 15_000, waitUntil = 'domcontentloaded', allowLocal = false } = {}) => {
@@ -341,18 +421,25 @@ Use browser:goto + browser:extract (or browser:renderPage) as a high-fidelity al
                 const res = await page.goto(check.url, { waitUntil, timeout: 25_000 });
                 await Promise.resolve(page.waitForLoadState?.('networkidle', { timeout: 2500 })).catch(() => {});
                 const title = await page.title();
-                const text = String(await page.evaluate(extractCleanDomText, null) || '');
+                const rawText = String(await page.evaluate(extractCleanDomText, null) || '');
+                const guard = sanitizeWebContent(rawText, { url: page.url() });
 
                 return {
                     success: true,
                     url: page.url(),
                     title,
                     status: res?.status(),
-                    content: text.slice(0, maxChars),
+                    content: guard.text.slice(0, maxChars),
                     method: 'playwright-fallback',
-                    length: text.length
+                    length: guard.text.length,
+                    security: {
+                        verdict: guard.verdict,
+                        riskScore: guard.riskScore,
+                        quarantined: guard.quarantined,
+                        findings: guard.findings
+                    }
                 };
-            });
+            }, { allowLocal });
         },
 
         eval: async ({ code }) => {

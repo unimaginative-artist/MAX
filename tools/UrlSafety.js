@@ -1,6 +1,22 @@
 // ═══════════════════════════════════════════════════════════════════════════
-// UrlSafety.js — SSRF URL guard, thin JS-shell detection & redirect unwrapper
+// UrlSafety.js — SSRF URL guard, DNS-rebinding & redirect/stream limits
 // ═══════════════════════════════════════════════════════════════════════════
+
+import dns from 'node:dns';
+
+export const DEFAULT_MAX_RESPONSE_BYTES = 2 * 1024 * 1024; // 2 MB
+export const DEFAULT_MAX_REDIRECTS = 5;
+
+let _dnsLookup = null;
+export function setDnsLookup(fn) {
+    _dnsLookup = typeof fn === 'function' ? fn : null;
+}
+export function hasCustomDnsLookup() {
+    return _dnsLookup !== null;
+}
+async function defaultLookupAll(hostname) {
+    return dns.promises.lookup(hostname, { all: true, verbatim: true });
+}
 
 const BLOCKED_HOSTNAMES = new Set([
     'localhost',
@@ -42,7 +58,7 @@ function isPrivateIPv4(ip) {
  * Check whether a normalized hostname or IP literal targets loopback,
  * RFC1918, link-local/metadata, ULA, or internal hostnames.
  */
-function isPrivateOrReservedHost(hostname) {
+export function isPrivateOrReservedHost(hostname) {
     const clean = String(hostname || '')
         .replace(/^\[|\]$/g, '')
         .split('%')[0]
@@ -124,6 +140,183 @@ export function validateExternalUrl(rawUrl, { allowLocal = false } = {}) {
 }
 
 /**
+ * Resolve DNS records for a hostname and reject any address pointing into
+ * private, loopback, link-local, metadata, CGNAT, or reserved IP ranges.
+ */
+export async function validateResolvedUrl(rawUrl, { allowLocal = false, lookupFn = null } = {}) {
+    const staticCheck = validateExternalUrl(rawUrl, { allowLocal });
+    if (!staticCheck.valid || allowLocal) return staticCheck;
+
+    const host = staticCheck.hostname;
+    if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) || host.includes(':')) {
+        return staticCheck;
+    }
+
+    const resolver = lookupFn || _dnsLookup || defaultLookupAll;
+    let records;
+    try {
+        records = await resolver(host);
+    } catch (err) {
+        return { valid: false, error: `DNS resolution failed for ${host}: ${err.message}`, dnsError: true };
+    }
+
+    const list = Array.isArray(records) ? records : (records ? [records] : []);
+    const resolvedAddresses = list
+        .map(entry => typeof entry === 'string' ? entry : entry?.address)
+        .filter(Boolean);
+
+    if (resolvedAddresses.length === 0) {
+        return { valid: false, error: `DNS resolution returned no addresses for ${host}`, dnsError: true };
+    }
+
+    for (const addr of resolvedAddresses) {
+        if (isPrivateOrReservedHost(addr)) {
+            return {
+                valid: false,
+                error: `Blocked URL (${host} -> ${addr}): DNS resolved to private/loopback address`,
+                blocked: true,
+                dnsRebinding: true
+            };
+        }
+    }
+
+    return { ...staticCheck, resolvedAddresses };
+}
+
+async function closeResponseBody(res) {
+    try { res?.body?.destroy?.(); } catch {}
+    try { await res?.body?.cancel?.(); } catch {}
+}
+
+/**
+ * Read a fetch Response body up to maxBytes, aborting and destroying the stream
+ * immediately if Content-Length or streamed bytes exceed the cap.
+ */
+export async function readBodyWithLimit(res, maxBytes = DEFAULT_MAX_RESPONSE_BYTES) {
+    const contentLength = Number(res?.headers?.get?.('content-length'));
+    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+        await closeResponseBody(res);
+        return { ok: false, oversized: true, error: `Response Content-Length exceeded ${maxBytes} byte limit` };
+    }
+
+    if (res?.body && typeof res.body[Symbol.asyncIterator] === 'function') {
+        const chunks = [];
+        let totalBytes = 0;
+        for await (const chunk of res.body) {
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            totalBytes += buf.length;
+            if (totalBytes > maxBytes) {
+                await closeResponseBody(res);
+                return { ok: false, oversized: true, error: `Response stream exceeded ${maxBytes} byte limit` };
+            }
+            chunks.push(buf);
+        }
+        return { ok: true, text: Buffer.concat(chunks).toString('utf8'), bytes: totalBytes };
+    }
+
+    const text = typeof res?.text === 'function' ? await res.text() : '';
+    const bytes = Buffer.byteLength(text, 'utf8');
+    if (bytes > maxBytes) {
+        return { ok: false, oversized: true, error: `Response body exceeded ${maxBytes} byte limit` };
+    }
+    return { ok: true, text, bytes };
+}
+
+/**
+ * Fetch an external HTTP(S) URL with per-hop SSRF + DNS-rebinding checks and
+ * bounded response streaming.
+ */
+export async function safeFetchWithRedirects(rawUrl, {
+    fetchImpl = globalThis.fetch,
+    signal = null,
+    headers = {},
+    timeoutMs = 15000,
+    maxRedirects = DEFAULT_MAX_REDIRECTS,
+    maxBytes = DEFAULT_MAX_RESPONSE_BYTES,
+    allowLocal = false,
+    checkDns = true,
+    lookupFn = null
+} = {}) {
+    let currentUrl = String(rawUrl || '').trim();
+
+    for (let hop = 0; hop <= maxRedirects; hop++) {
+        const check = (checkDns && !allowLocal)
+            ? await validateResolvedUrl(currentUrl, { allowLocal, lookupFn })
+            : validateExternalUrl(currentUrl, { allowLocal });
+
+        if (!check.valid) {
+            return {
+                ok: false,
+                blocked: true,
+                url: currentUrl,
+                error: check.error,
+                dnsRebinding: !!check.dnsRebinding
+            };
+        }
+
+        const res = await fetchImpl(check.url, {
+            method: 'GET',
+            redirect: 'manual',
+            signal: buildComposedSignal(timeoutMs, signal),
+            headers
+        });
+
+        if (res.status >= 300 && res.status < 400) {
+            const loc = res.headers?.get?.('location');
+            await closeResponseBody(res);
+            if (!loc) {
+                return { ok: false, status: res.status, url: check.url, error: `HTTP ${res.status} without Location` };
+            }
+            let nextUrl;
+            try {
+                nextUrl = new URL(loc, check.url).toString();
+            } catch {
+                return { ok: false, blocked: true, url: loc, error: 'Invalid redirect Location URL' };
+            }
+            if (hop === maxRedirects) {
+                return { ok: false, blocked: true, url: nextUrl, error: `Too many redirects (>${maxRedirects})` };
+            }
+            currentUrl = nextUrl;
+            continue;
+        }
+
+        if (!res.ok) {
+            await closeResponseBody(res);
+            return {
+                ok: false,
+                status: res.status,
+                url: res.url || check.url,
+                headers: res.headers,
+                error: `HTTP ${res.status}`
+            };
+        }
+
+        const body = await readBodyWithLimit(res, maxBytes);
+        if (!body.ok) {
+            return {
+                ok: false,
+                blocked: true,
+                oversized: true,
+                status: res.status,
+                url: res.url || check.url,
+                error: body.error
+            };
+        }
+
+        return {
+            ok: true,
+            status: res.status,
+            url: res.url || check.url,
+            headers: res.headers,
+            text: body.text,
+            bytes: body.bytes
+        };
+    }
+
+    return { ok: false, blocked: true, url: currentUrl, error: `Too many redirects (>${maxRedirects})` };
+}
+
+/**
  * Detect when HTTP HTML extraction yielded a thin client-rendered SPA shell
  * or JS-required interstitial that should be escalated to Playwright.
  */
@@ -188,28 +381,52 @@ export async function resolveRedirectUrl(rawUrl, { fetchImpl = globalThis.fetch,
     }
 
     try {
-        const res = await fetchImpl(rawUrl, {
-            method: 'GET',
-            redirect: 'follow',
-            signal: buildComposedSignal(timeoutMs, signal),
-            headers: { 'User-Agent': BROWSER_USER_AGENT }
-        });
+        let currentUrl = String(rawUrl || '').trim();
+        for (let hop = 0; hop <= DEFAULT_MAX_REDIRECTS; hop++) {
+            const check = validateExternalUrl(currentUrl, { allowLocal: false });
+            if (!check.valid) break;
 
-        if (res?.url && isAcceptableResolvedArticle(res.url, { allowGoogleRoot: true })) {
-            return { resolved: true, url: res.url };
-        }
+            const res = await fetchImpl(check.url, {
+                method: 'GET',
+                redirect: 'manual',
+                signal: buildComposedSignal(timeoutMs, signal),
+                headers: { 'User-Agent': BROWSER_USER_AGENT }
+            });
 
-        if (res?.ok && typeof res.text === 'function') {
-            const html = (await res.text()).slice(0, 65536);
-            const canonicalMatch =
-                /<link[^>]+rel=["']canonical["'][^>]+href=["'](https?:\/\/[^"']+)["']/i.exec(html) ||
-                /<link[^>]+href=["'](https?:\/\/[^"']+)["'][^>]+rel=["']canonical["']/i.exec(html) ||
-                /data-n-au=["'](https?:\/\/[^"']+)["']/i.exec(html);
-
-            const candidate = canonicalMatch?.[1];
-            if (candidate && isAcceptableResolvedArticle(candidate)) {
-                return { resolved: true, url: candidate };
+            if (res?.status >= 300 && res?.status < 400) {
+                const loc = res.headers?.get?.('location');
+                await closeResponseBody(res);
+                if (!loc) break;
+                currentUrl = new URL(loc, check.url).toString();
+                if (isAcceptableResolvedArticle(currentUrl, { allowGoogleRoot: true })) {
+                    return { resolved: true, url: currentUrl };
+                }
+                continue;
             }
+
+            if (res?.url && isAcceptableResolvedArticle(res.url, { allowGoogleRoot: true })) {
+                await closeResponseBody(res);
+                return { resolved: true, url: res.url };
+            }
+
+            if (res?.ok) {
+                const body = await readBodyWithLimit(res, 65536);
+                if (body.ok) {
+                    const html = body.text;
+                    const canonicalMatch =
+                        /<link[^>]+rel=["']canonical["'][^>]+href=["'](https?:\/\/[^"']+)["']/i.exec(html) ||
+                        /<link[^>]+href=["'](https?:\/\/[^"']+)["'][^>]+rel=["']canonical["']/i.exec(html) ||
+                        /data-n-au=["'](https?:\/\/[^"']+)["']/i.exec(html);
+
+                    const candidate = canonicalMatch?.[1];
+                    if (candidate && isAcceptableResolvedArticle(candidate)) {
+                        return { resolved: true, url: candidate };
+                    }
+                }
+            } else {
+                await closeResponseBody(res);
+            }
+            break;
         }
     } catch {
         // Non-fatal: caller retains original URL

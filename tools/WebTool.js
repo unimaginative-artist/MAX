@@ -8,10 +8,29 @@
 import fetch from 'node-fetch';
 import {
     validateExternalUrl,
+    validateResolvedUrl,
     isThinJsShell,
     isGoogleNewsRedirectUrl,
-    resolveRedirectUrl
+    resolveRedirectUrl,
+    safeFetchWithRedirects,
+    readBodyWithLimit,
+    hasCustomDnsLookup,
+    DEFAULT_MAX_RESPONSE_BYTES
 } from './UrlSafety.js';
+import { sanitizeWebContent } from './WebContentGuard.js';
+
+function _shouldCheckDns() {
+    return hasCustomDnsLookup() || _fetchImpl === fetch;
+}
+
+function _formatGuardPayload(guard) {
+    return {
+        verdict: guard.verdict,
+        riskScore: guard.riskScore,
+        quarantined: guard.quarantined,
+        findings: guard.findings
+    };
+}
 
 // 10-minute LRU cache (capped at MAX_CACHE_ENTRIES) + 15m Brave 429 cooldown
 export const MAX_CACHE_ENTRIES = 200;
@@ -280,24 +299,32 @@ export function _extractTablesFromHtml(html = '', { maxTables = 5, maxRows = 50 
 }
 
 async function _fetchRawHtml(url, { signal = null, allowLocal = false } = {}) {
-    const check = validateExternalUrl(url, { allowLocal });
-    if (!check.valid) {
-        return { success: false, url, error: check.error, blocked: true };
-    }
     try {
-        const res = await _fetchImpl(check.url, {
-            signal: _withTimeoutSignal(15000, signal),
+        const res = await safeFetchWithRedirects(url, {
+            fetchImpl: _fetchImpl,
+            signal,
+            timeoutMs: 15000,
+            maxBytes: DEFAULT_MAX_RESPONSE_BYTES,
+            allowLocal,
+            checkDns: _shouldCheckDns(),
             headers: {
                 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
                 'Accept': 'text/html,application/xhtml+xml,*/*;q=0.8'
             }
         });
         if (!res.ok) {
-            return { success: false, url: check.url, error: `HTTP ${res.status}` };
+            return {
+                success: false,
+                url: res.url || url,
+                error: res.error || `HTTP ${res.status}`,
+                blocked: !!res.blocked,
+                oversized: !!res.oversized,
+                dnsRebinding: !!res.dnsRebinding
+            };
         }
-        return { success: true, url: res.url || check.url, html: await res.text() };
+        return { success: true, url: res.url || url, html: res.text };
     } catch (err) {
-        return { success: false, url: check.url, error: err.message };
+        return { success: false, url, error: err.message };
     }
 }
 
@@ -435,9 +462,36 @@ export const WebTool = {
             const cacheKey = `fetch:${check.normalizedUrl || check.url}:${maxChars}:${allowLocal ? 'local' : 'ext'}:${noBrowserFallback ? 'nob' : 'bf'}`;
             return _cached(cacheKey, async () => {
                 let targetUrl = check.url;
+                if (!allowLocal && _shouldCheckDns()) {
+                    const dnsCheck = await validateResolvedUrl(targetUrl, { allowLocal });
+                    if (!dnsCheck.valid) {
+                        return {
+                            success: false,
+                            url: targetUrl,
+                            error: dnsCheck.error,
+                            blocked: !!dnsCheck.blocked,
+                            dnsRebinding: !!dnsCheck.dnsRebinding
+                        };
+                    }
+                }
+
                 if (isGoogleNewsRedirectUrl(targetUrl)) {
                     const unwrapped = await resolveRedirectUrl(targetUrl, { fetchImpl: _fetchImpl, signal });
-                    if (unwrapped.resolved) targetUrl = unwrapped.url;
+                    if (unwrapped.resolved) {
+                        targetUrl = unwrapped.url;
+                        if (!allowLocal && _shouldCheckDns()) {
+                            const postUnwrapDns = await validateResolvedUrl(targetUrl, { allowLocal });
+                            if (!postUnwrapDns.valid) {
+                                return {
+                                    success: false,
+                                    url: targetUrl,
+                                    error: postUnwrapDns.error,
+                                    blocked: !!postUnwrapDns.blocked,
+                                    dnsRebinding: !!postUnwrapDns.dnsRebinding
+                                };
+                            }
+                        }
+                    }
                 }
 
                 // ── Tier 1: Jina Reader Protocol (Clean Markdown, skipped for allowLocal) ──
@@ -455,17 +509,24 @@ export const WebTool = {
                         });
 
                         if (res.ok) {
-                            const markdown = await res.text();
-                            if (markdown.trim().length > 0 && !isThinJsShell(markdown)) {
-                                return {
-                                    success: true,
-                                    url: targetUrl,
-                                    content: markdown.slice(0, maxChars),
-                                    method: 'jina-odyssey',
-                                    length: markdown.length
-                                };
+                            const body = await readBodyWithLimit(res, DEFAULT_MAX_RESPONSE_BYTES);
+                            if (!body.ok) {
+                                jinaError = body.error;
+                            } else {
+                                const markdown = body.text;
+                                if (markdown.trim().length > 0 && !isThinJsShell(markdown)) {
+                                    const guard = sanitizeWebContent(markdown, { url: targetUrl });
+                                    return {
+                                        success: true,
+                                        url: targetUrl,
+                                        content: guard.text.slice(0, maxChars),
+                                        method: 'jina-odyssey',
+                                        length: guard.text.length,
+                                        security: _formatGuardPayload(guard)
+                                    };
+                                }
+                                jinaError = 'Jina returned empty or thin JS shell';
                             }
-                            jinaError = 'Jina returned empty or thin JS shell';
                         } else {
                             let body = '';
                             try { body = (await res.text()).slice(0, 200); } catch (_) { /* body unreadable */ }
@@ -477,47 +538,68 @@ export const WebTool = {
                     }
                 }
 
-                // ── Tier 2: Direct HTTP Fetch (JSON passthrough or _htmlToText) ───────────
+                // ── Tier 2: Direct HTTP Fetch (per-hop SSRF + DNS + 2MB stream cap) ─────
                 let httpError = null;
                 let thinShellFallbackText = '';
+                let thinShellSecurity = null;
                 if (!signal?.aborted) {
                     try {
-                        const res = await _fetchImpl(targetUrl, {
-                            signal: _withTimeoutSignal(15000, signal),
+                        const res = await safeFetchWithRedirects(targetUrl, {
+                            fetchImpl: _fetchImpl,
+                            signal,
+                            timeoutMs: 15000,
+                            maxBytes: DEFAULT_MAX_RESPONSE_BYTES,
+                            allowLocal,
+                            checkDns: _shouldCheckDns(),
                             headers: {
                                 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
                                 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.9,*/*;q=0.8'
                             }
                         });
 
+                        if (res.blocked) {
+                            return {
+                                success: false,
+                                url: res.url || targetUrl,
+                                error: res.error,
+                                blocked: true,
+                                oversized: !!res.oversized,
+                                dnsRebinding: !!res.dnsRebinding
+                            };
+                        }
+
                         if (res.ok) {
+                            targetUrl = res.url || targetUrl;
                             const contentType = res.headers?.get?.('content-type') || '';
                             if (/application\/(?:[\w.+-]+\+)?json/i.test(contentType)) {
-                                const rawJson = await res.text();
+                                const guard = sanitizeWebContent(res.text, { url: targetUrl, contentType });
                                 return {
                                     success: true,
                                     url: targetUrl,
-                                    content: rawJson.slice(0, maxChars),
+                                    content: guard.text.slice(0, maxChars),
                                     method: 'http-json',
                                     contentType,
-                                    length: rawJson.length
+                                    length: guard.text.length,
+                                    security: _formatGuardPayload(guard)
                                 };
                             }
 
-                            const raw = await res.text();
-                            const text = _htmlToText(raw, maxChars);
-                            if (!isThinJsShell(text, raw) || noBrowserFallback) {
+                            const text = _htmlToText(res.text, maxChars);
+                            const guard = sanitizeWebContent(text, { url: targetUrl });
+                            if (!isThinJsShell(text, res.text) || noBrowserFallback) {
                                 return {
                                     success: true,
                                     url: targetUrl,
-                                    content: text,
+                                    content: guard.text.slice(0, maxChars),
                                     method: 'browser-mimic',
-                                    length: text.length
+                                    length: guard.text.length,
+                                    security: _formatGuardPayload(guard)
                                 };
                             }
-                            thinShellFallbackText = text;
+                            thinShellFallbackText = guard.text;
+                            thinShellSecurity = _formatGuardPayload(guard);
                         } else {
-                            httpError = `HTTP ${res.status}`;
+                            httpError = res.error || `HTTP ${res.status}`;
                         }
                     } catch (err) {
                         httpError = err.message;
@@ -531,13 +613,15 @@ export const WebTool = {
                         const renderer = await _getBrowserRenderer();
                         const rendered = await renderer({ url: targetUrl, maxChars, allowLocal });
                         if (rendered?.success && String(rendered.content || '').trim().length > 0) {
+                            const guard = sanitizeWebContent(rendered.content, { url: rendered.url || targetUrl });
                             return {
                                 success: true,
                                 url: rendered.url || targetUrl,
                                 title: rendered.title,
-                                content: String(rendered.content).slice(0, maxChars),
+                                content: guard.text.slice(0, maxChars),
                                 method: 'playwright-fallback',
-                                length: String(rendered.content).length
+                                length: guard.text.length,
+                                security: _formatGuardPayload(guard)
                             };
                         }
                         browserError = rendered?.error || 'empty render';
@@ -553,7 +637,8 @@ export const WebTool = {
                         content: thinShellFallbackText,
                         method: 'browser-mimic',
                         warning: 'thin-js-shell',
-                        browserError
+                        browserError,
+                        security: thinShellSecurity
                     };
                 }
 
@@ -613,15 +698,57 @@ export const WebTool = {
         async extractLinks({ url, sameOrigin = false, limit = 50, allowLocal = false, signal = null } = {}) {
             const raw = await _fetchRawHtml(url, { signal, allowLocal });
             if (!raw.success) return raw;
-            const links = _extractLinksFromHtml(raw.html, raw.url, { sameOrigin, limit });
-            return { success: true, url: raw.url, count: links.length, links };
+            const safeRawLinks = _extractLinksFromHtml(raw.html, raw.url, { sameOrigin, limit })
+                .filter(l => validateExternalUrl(l.url, { allowLocal }).valid);
+
+            let maxRisk = 0;
+            const allFindings = [];
+            const links = safeRawLinks.map(l => {
+                const g = sanitizeWebContent(l.text, { url: l.url });
+                if (g.riskScore > maxRisk) maxRisk = g.riskScore;
+                if (g.findings.length > 0) allFindings.push(...g.findings);
+                return { text: g.text, url: l.url };
+            });
+            const hasCritical = allFindings.some(f => f.severity === 'critical');
+            const verdict = (maxRisk >= 50 || hasCritical) ? 'hostile' : (maxRisk >= 20 ? 'suspicious' : 'clean');
+            return {
+                success: true,
+                url: raw.url,
+                count: links.length,
+                links,
+                security: { verdict, riskScore: maxRisk, quarantined: allFindings.length > 0, findings: allFindings }
+            };
         },
 
         async extractTables({ url, maxTables = 5, maxRows = 50, allowLocal = false, signal = null } = {}) {
             const raw = await _fetchRawHtml(url, { signal, allowLocal });
             if (!raw.success) return raw;
-            const tables = _extractTablesFromHtml(raw.html, { maxTables, maxRows });
-            return { success: true, url: raw.url, count: tables.length, tables };
+            const parsedTables = _extractTablesFromHtml(raw.html, { maxTables, maxRows });
+
+            let maxRisk = 0;
+            const allFindings = [];
+            const sanitizeCell = (v) => {
+                const g = sanitizeWebContent(v, { url: raw.url });
+                if (g.riskScore > maxRisk) maxRisk = g.riskScore;
+                if (g.findings.length > 0) allFindings.push(...g.findings);
+                return g.text;
+            };
+
+            const tables = parsedTables.map(t => ({
+                headers: t.headers.map(sanitizeCell),
+                rows: t.rows.map(r => r.map(sanitizeCell)),
+                rowCount: t.rowCount,
+                markdown: sanitizeWebContent(t.markdown, { url: raw.url }).text
+            }));
+            const hasCritical = allFindings.some(f => f.severity === 'critical');
+            const verdict = (maxRisk >= 50 || hasCritical) ? 'hostile' : (maxRisk >= 20 ? 'suspicious' : 'clean');
+            return {
+                success: true,
+                url: raw.url,
+                count: tables.length,
+                tables,
+                security: { verdict, riskScore: maxRisk, quarantined: allFindings.length > 0, findings: allFindings }
+            };
         },
 
         async crawl({ url, maxPages = 5, maxCharsPerPage = 4000, delayMs = 250, allowLocal = false, noBrowserFallback = false, signal = null } = {}) {
