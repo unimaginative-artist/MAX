@@ -43,7 +43,8 @@ export function codingVerification(receipts) {
             return { passed: false, reason: 'readback_mismatch', nextStep: `The read-back for ${write.name} does not match the write. Inspect and correct it.`, changedFiles, checks: [] };
         }
     }
-    const checks = receipts.slice(lastWrite + 1).filter(r => r.tool === 'shell' && r.action === 'run'
+    const checks = receipts.slice(lastWrite + 1).filter(r =>
+        ((r.tool === 'shell' && r.action === 'run') || (r.tool === 'sandbox' && ['run', 'verify_repo'].includes(r.action)))
         && r.success === true && commandSucceeded(r.result) && isValidationCommand(r.params?.command || r.result?.command));
     if (changedFiles.some(name => codeFile.test(name)) && !checks.length) {
         return { passed: false, reason: 'missing_post_edit_check', nextStep: 'Run relevant tests, a typecheck/build, or a syntax check after the last code edit. Report exactly which check ran and its limitations.', changedFiles, checks: [] };

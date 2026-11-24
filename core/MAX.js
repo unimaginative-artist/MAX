@@ -56,6 +56,7 @@ import { WebTool }            from '../tools/WebTool.js';
 import { GitTool }            from '../tools/GitTool.js';
 import { ApiTool }            from '../tools/ApiTool.js';
 import { CodeRunnerTool }     from '../tools/CodeRunnerTool.js';
+import { createSandboxTool }  from '../tools/SandboxTool.js';
 import { createVisionTool }   from '../tools/VisionTool.js';
 import { createSelfEvolutionTool } from '../tools/SelfEvolutionTool.js';
 import { createSystemTool }    from '../tools/SystemTool.js';
@@ -485,6 +486,7 @@ export class MAX extends EventEmitter {
         this.tools.register(GitTool);
         this.tools.register(ApiTool);
         this.tools.register(CodeRunnerTool);
+        this.tools.register(createSandboxTool(this));
         this.tools.register(createVisionTool(this.edge));
         this.tools.register(createSelfEvolutionTool(this));
         this.tools.register(createSystemTool(this));
@@ -2420,7 +2422,7 @@ Actions:
         if (mode === 'inspect') {
             // Inspection mode requires at least one successful host-observed inspection tool (observation.record alone is never sufficient)
             const hasInspectionEvidence = toolResults.some(r =>
-                r.success && r.tool !== 'observation' && ['grep', 'read', 'list', 'exists', 'search', 'fetch', 'quick', 'run', 'system_health', 'status', 'diff', 'log'].includes(r.action)
+                r.success && r.tool !== 'observation' && ['grep', 'read', 'list', 'exists', 'search', 'fetch', 'quick', 'run', 'system_health', 'status', 'diff', 'log', 'verify_repo', 'preview_web'].includes(r.action)
             );
             if (!hasInspectionEvidence && passedVerification) {
                 passedVerification = false;
