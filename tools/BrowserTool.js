@@ -1,6 +1,7 @@
 import path from 'path';
 import fs   from 'fs';
 import { EventEmitter } from 'events';
+import { validateExternalUrl } from './UrlSafety.js';
 
 const screenshotDir = path.join(process.cwd(), '.max', 'screenshots');
 const browserEvents = new EventEmitter();
@@ -9,9 +10,37 @@ let _browser = null;
 let _context = null;
 let _page    = null;
 let _pw      = null;
+let _idleTimer = null;
+let _idleTimeoutMs = 180_000;
+let _activeEphemeralPages = 0;
 
 export function setPlaywrightModule(customPw) {
     _pw = customPw;
+}
+
+export function setBrowserIdleTimeout(ms) {
+    _idleTimeoutMs = Math.max(0, Number(ms) || 0);
+}
+
+function clearIdleTimer() {
+    if (_idleTimer) {
+        clearTimeout(_idleTimer);
+        _idleTimer = null;
+    }
+}
+
+function touchIdleTimer() {
+    clearIdleTimer();
+    if (_idleTimeoutMs <= 0) return;
+    _idleTimer = setTimeout(() => {
+        _idleTimer = null;
+        if (_activeEphemeralPages === 0) {
+            BrowserTool.actions.close().catch(() => {});
+        } else {
+            touchIdleTimer();
+        }
+    }, _idleTimeoutMs);
+    _idleTimer.unref?.();
 }
 
 async function pw() {
@@ -25,7 +54,7 @@ async function pw() {
     return _pw;
 }
 
-async function getPage() {
+async function ensureContext() {
     const { chromium } = await pw();
     if (!_browser || !_browser.isConnected()) {
         _browser = await chromium.launch({ headless: true, args: ['--no-sandbox'] });
@@ -33,11 +62,62 @@ async function getPage() {
             userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36',
             viewport:  { width: 1280, height: 800 }
         });
+    } else if (!_context) {
+        _context = await _browser.newContext({
+            userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36',
+            viewport:  { width: 1280, height: 800 }
+        });
     }
+    touchIdleTimer();
+    return _context;
+}
+
+async function getPage() {
+    const ctx = await ensureContext();
     if (!_page || _page.isClosed()) {
-        _page = await _context.newPage();
+        _page = await ctx.newPage();
     }
+    touchIdleTimer();
     return _page;
+}
+
+async function withEphemeralPage(fn) {
+    const ctx = await ensureContext();
+    _activeEphemeralPages++;
+    const page = await ctx.newPage();
+    try {
+        return await fn(page);
+    } finally {
+        try {
+            if (!page.isClosed?.()) await page.close();
+        } catch {}
+        _activeEphemeralPages = Math.max(0, _activeEphemeralPages - 1);
+        touchIdleTimer();
+    }
+}
+
+function extractCleanDomText(selector = null) {
+    if (selector) {
+        const el = document.querySelector(selector);
+        return el ? (el.innerText || el.textContent || '').trim() : '';
+    }
+    const contentSelectors = ['article', 'main', '[role="main"]', '.documentation', '.docs-content', '.content', '#content'];
+    let target = null;
+    for (const sel of contentSelectors) {
+        const el = document.querySelector(sel);
+        if (el && (el.innerText || el.textContent || '').trim().length > 100) {
+            target = el;
+            break;
+        }
+    }
+    target = target || document.body;
+    if (!target) return '';
+
+    const clone = target.cloneNode(true);
+    ['script', 'style', 'nav', 'footer', 'header', 'aside', 'iframe', 'noscript', '.ad', '.ads', '.cookie-banner'].forEach(sel => {
+        clone.querySelectorAll(sel).forEach(el => el.remove());
+    });
+    return (clone.innerText || clone.textContent || '').trim();
 }
 
 export const BrowserTool = {
@@ -140,17 +220,22 @@ Actions:
   screenshot → save a screenshot: TOOL:browser:screenshot:{"name":"result"}
   chartScreenshot → capture TradingView chart: TOOL:browser:chartScreenshot:{"symbol":"BTCUSD","interval":"1H"}
   scrapeDocs → clean documentation extraction: TOOL:browser:scrapeDocs:{"url":"https://docs..."}
+  renderPage → render a JS/SPA page cleanly in an isolated tab: TOOL:browser:renderPage:{"url":"https://..."}
   eval       → run JavaScript on the page: TOOL:browser:eval:{"code":"document.title"}
   wait       → wait for selector to appear: TOOL:browser:wait:{"selector":".loaded"}
   close      → close the browser: TOOL:browser:close:{}
 
-Use browser:goto + browser:extract as a high-fidelity alternative to web:search for pages that block scrapers.`,
+Use browser:goto + browser:extract (or browser:renderPage) as a high-fidelity alternative to web:search for pages that block scrapers.`,
 
     actions: {
-        goto: async ({ url, waitUntil = 'domcontentloaded' }) => {
+        goto: async ({ url, waitUntil = 'domcontentloaded', allowLocal = false }) => {
+            const check = validateExternalUrl(url, { allowLocal });
+            if (!check.valid) return { success: false, url, error: check.error, blocked: true };
+
             const page = await getPage();
-            const res  = await page.goto(url, { waitUntil, timeout: 30_000 });
+            const res  = await page.goto(check.url, { waitUntil, timeout: 30_000 });
             const title = await page.title();
+            touchIdleTimer();
             const result = { success: true, url: page.url(), title, status: res?.status() };
             BrowserTool.emitAction('navigate', { url: page.url(), title, status: res?.status() });
             return result;
@@ -161,6 +246,7 @@ Use browser:goto + browser:extract as a high-fidelity alternative to web:search 
             if (text) await page.getByText(text, { exact: false }).first().click({ timeout: 10_000 });
             else await page.click(selector, { timeout: 10_000 });
             await page.waitForTimeout(400);
+            touchIdleTimer();
             BrowserTool.emitAction('click', { selector, text, x: 50, y: 50 });
             return { success: true };
         },
@@ -170,6 +256,7 @@ Use browser:goto + browser:extract as a high-fidelity alternative to web:search 
             await page.waitForSelector(selector, { timeout: 8_000 });
             if (clear) await page.fill(selector, '');
             await page.type(selector, String(text), { delay: 25 });
+            touchIdleTimer();
             BrowserTool.emitAction('type', { selector, text });
             return { success: true };
         },
@@ -177,21 +264,9 @@ Use browser:goto + browser:extract as a high-fidelity alternative to web:search 
         extract: async ({ selector } = {}) => {
             const page = await getPage();
             const url  = page.url();
-
-            const content = await page.evaluate((sel) => {
-                if (sel) {
-                    const el = document.querySelector(sel);
-                    return el ? el.innerText.trim() : '';
-                }
-                // Strip noise, return main content
-                ['script','style','nav','footer','header','aside','iframe','noscript'].forEach(tag =>
-                    document.querySelectorAll(tag).forEach(el => el.remove())
-                );
-                const main = document.querySelector('main, article, [role="main"], .content, #content, body');
-                return (main || document.body)?.innerText?.trim() || '';
-            }, selector || null);
-
-            return { success: true, url, content: content.slice(0, 10_000) };
+            const content = await page.evaluate(extractCleanDomText, selector || null);
+            touchIdleTimer();
+            return { success: true, url, content: String(content || '').slice(0, 10_000) };
         },
 
         screenshot: async ({ name = 'shot', fullPage = false } = {}) => {
@@ -200,6 +275,7 @@ Use browser:goto + browser:extract as a high-fidelity alternative to web:search 
             const filename = `${name}_${Date.now()}.png`;
             const filepath = path.join(screenshotDir, filename);
             await page.screenshot({ path: filepath, fullPage });
+            touchIdleTimer();
             const result = { success: true, path: filepath, filename };
             BrowserTool.emitAction('screenshot', { path: filepath, filename });
             return result;
@@ -209,75 +285,92 @@ Use browser:goto + browser:extract as a high-fidelity alternative to web:search 
             const cleanSymbol = String(symbol).replace(/[^a-zA-Z0-9]/g, '').toUpperCase() || 'BTCUSD';
             const cleanInterval = String(interval).toUpperCase();
             const targetUrl = `https://www.tradingview.com/chart/?symbol=${cleanSymbol}&interval=${cleanInterval}&theme=${theme}`;
-            
-            const page = await getPage();
-            await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
-            await page.waitForTimeout(2000); // Allow TradingView canvas to render candles
 
-            if (!fs.existsSync(screenshotDir)) fs.mkdirSync(screenshotDir, { recursive: true });
-            const shotName = name || `chart_${cleanSymbol}_${cleanInterval}`;
-            const filename = `${shotName}_${Date.now()}.png`;
-            const filepath = path.join(screenshotDir, filename);
-            await page.screenshot({ path: filepath, fullPage: false });
+            return withEphemeralPage(async (page) => {
+                await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+                await page.waitForTimeout(2000); // Allow TradingView canvas to render candles
 
-            const result = {
-                success: true,
-                symbol: cleanSymbol,
-                interval: cleanInterval,
-                url: targetUrl,
-                path: filepath,
-                filename,
-                timestamp: Date.now()
-            };
-            BrowserTool.emitAction('chartScreenshot', { symbol: cleanSymbol, interval: cleanInterval, path: filepath, filename });
-            return result;
+                if (!fs.existsSync(screenshotDir)) fs.mkdirSync(screenshotDir, { recursive: true });
+                const shotName = name || `chart_${cleanSymbol}_${cleanInterval}`;
+                const filename = `${shotName}_${Date.now()}.png`;
+                const filepath = path.join(screenshotDir, filename);
+                await page.screenshot({ path: filepath, fullPage: false });
+
+                const result = {
+                    success: true,
+                    symbol: cleanSymbol,
+                    interval: cleanInterval,
+                    url: targetUrl,
+                    path: filepath,
+                    filename,
+                    timestamp: Date.now()
+                };
+                BrowserTool.emitAction('chartScreenshot', { symbol: cleanSymbol, interval: cleanInterval, path: filepath, filename });
+                return result;
+            });
         },
 
-        scrapeDocs: async ({ url, maxChars = 15_000 } = {}) => {
+        scrapeDocs: async ({ url, maxChars = 15_000, allowLocal = false } = {}) => {
             if (!url) return { success: false, error: 'url parameter is required' };
-            const page = await getPage();
-            const res = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 });
-            const title = await page.title();
+            const check = validateExternalUrl(url, { allowLocal });
+            if (!check.valid) return { success: false, url, error: check.error, blocked: true };
 
-            const text = await page.evaluate(() => {
-                const toRemove = ['script', 'style', 'nav', 'footer', 'header', 'aside', 'iframe', 'noscript', '.ad', '.ads', '.cookie-banner'];
-                toRemove.forEach(sel => {
-                    document.querySelectorAll(sel).forEach(el => el.remove());
-                });
+            return withEphemeralPage(async (page) => {
+                const res = await page.goto(check.url, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+                const title = await page.title();
+                const text = String(await page.evaluate(extractCleanDomText, null) || '');
+                const cap = Math.max(1000, maxChars);
 
-                const contentSelectors = ['article', 'main', '.documentation', '.docs-content', '#content', '.content', 'body'];
-                for (const sel of contentSelectors) {
-                    const el = document.querySelector(sel);
-                    if (el && el.innerText.trim().length > 100) {
-                        return el.innerText.trim();
-                    }
-                }
-                return document.body?.innerText?.trim() || '';
+                return {
+                    success: true,
+                    url: page.url(),
+                    title,
+                    status: res?.status(),
+                    content: text.slice(0, cap),
+                    length: Math.min(text.length, cap)
+                };
             });
+        },
 
-            return {
-                success: true,
-                url: page.url(),
-                title,
-                status: res?.status(),
-                content: text.slice(0, Math.max(1000, maxChars)),
-                length: Math.min(text.length, maxChars)
-            };
+        renderPage: async ({ url, maxChars = 15_000, waitUntil = 'domcontentloaded', allowLocal = false } = {}) => {
+            if (!url) return { success: false, error: 'url parameter is required' };
+            const check = validateExternalUrl(url, { allowLocal });
+            if (!check.valid) return { success: false, url, error: check.error, blocked: true };
+
+            return withEphemeralPage(async (page) => {
+                const res = await page.goto(check.url, { waitUntil, timeout: 25_000 });
+                await Promise.resolve(page.waitForLoadState?.('networkidle', { timeout: 2500 })).catch(() => {});
+                const title = await page.title();
+                const text = String(await page.evaluate(extractCleanDomText, null) || '');
+
+                return {
+                    success: true,
+                    url: page.url(),
+                    title,
+                    status: res?.status(),
+                    content: text.slice(0, maxChars),
+                    method: 'playwright-fallback',
+                    length: text.length
+                };
+            });
         },
 
         eval: async ({ code }) => {
             const page   = await getPage();
             const result = await page.evaluate(code);
+            touchIdleTimer();
             return { success: true, result: String(result ?? '').slice(0, 3_000) };
         },
 
         wait: async ({ selector, timeout = 10_000 }) => {
             const page = await getPage();
             await page.waitForSelector(selector, { timeout });
+            touchIdleTimer();
             return { success: true, selector };
         },
 
         close: async () => {
+            clearIdleTimer();
             if (_page)    { try { await _page.close();    } catch {} _page    = null; }
             if (_context) { try { await _context.close(); } catch {} _context = null; }
             if (_browser) { try { await _browser.close(); } catch {} _browser = null; }

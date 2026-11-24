@@ -6,17 +6,66 @@
 // ═══════════════════════════════════════════════════════════════════════════
 
 import fetch from 'node-fetch';
+import {
+    validateExternalUrl,
+    isThinJsShell,
+    isGoogleNewsRedirectUrl,
+    resolveRedirectUrl
+} from './UrlSafety.js';
 
-// 10-minute cache for successful search/fetch results + 15m Brave 429 cooldown
+// 10-minute LRU cache (capped at MAX_CACHE_ENTRIES) + 15m Brave 429 cooldown
+export const MAX_CACHE_ENTRIES = 200;
 const _cache   = new Map();
 const CACHE_MS = 10 * 60 * 1000;
 let _braveCooldownUntil = 0;
 
-function _cached(key, fn) {
+let _fetchImpl = fetch;
+export function setFetchImpl(fn) {
+    _fetchImpl = typeof fn === 'function' ? fn : fetch;
+}
+
+let _browserRenderer = null;
+export function setBrowserRenderer(fn) {
+    _browserRenderer = typeof fn === 'function' ? fn : null;
+}
+
+export function _clearWebCache() {
+    _cache.clear();
+}
+
+async function _getBrowserRenderer() {
+    if (_browserRenderer) return _browserRenderer;
+    const { BrowserTool } = await import('./BrowserTool.js');
+    return BrowserTool.actions.renderPage;
+}
+
+function _withTimeoutSignal(timeoutMs, callerSignal = null) {
+    const timer = AbortSignal.timeout(timeoutMs);
+    if (callerSignal && typeof AbortSignal.any === 'function') {
+        return AbortSignal.any([timer, callerSignal]);
+    }
+    return timer;
+}
+
+function _cached(key, fn, { signal = null } = {}) {
     const hit = _cache.get(key);
-    if (hit && Date.now() - hit.ts < CACHE_MS) return Promise.resolve(hit.value);
+    if (hit) {
+        if (Date.now() - hit.ts < CACHE_MS) {
+            // Refresh recency for LRU eviction
+            _cache.delete(key);
+            _cache.set(key, hit);
+            return Promise.resolve(hit.value);
+        }
+        _cache.delete(key);
+    }
     return fn().then(val => {
-        if (val?.success !== false) {
+        if (val?.success !== false && !signal?.aborted) {
+            _cache.delete(key);
+            while (_cache.size >= MAX_CACHE_ENTRIES) {
+                const oldestKey = _cache.keys().next().value;
+                if (oldestKey === undefined) break;
+                _cache.delete(oldestKey);
+            }
             _cache.set(key, { value: val, ts: Date.now() });
         }
         return val;
@@ -46,11 +95,14 @@ export function _parseRssResults(xml, maxResults = 6) {
         const titleM = item.match(/<title>([\s\S]*?)<\/title>/i);
         const linkM  = item.match(/<link>([\s\S]*?)<\/link>/i);
         const descM  = item.match(/<description>([\s\S]*?)<\/description>/i);
+        const srcM   = item.match(/<source\b[^>]*\burl=["'](https?:\/\/[^"']+)["'][^>]*>/i);
         const title  = _decodeEntities(titleM?.[1] || '');
         const url    = _decodeEntities(linkM?.[1] || '');
         const snippet = _decodeEntities(descM?.[1] || '');
         if (!title || !/^https?:\/\//i.test(url)) continue;
-        results.push({ title, snippet, url });
+        const entry = { title, snippet, url };
+        if (srcM?.[1]) entry.sourceUrl = _decodeEntities(srcM[1]);
+        results.push(entry);
     }
     return results;
 }
@@ -124,7 +176,7 @@ export const WebTool = {
     description: 'The Odyssey Gateway — High-fidelity web search and deep Markdown scraping.',
 
     actions: {
-        async search({ query, limit, maxResults = 6 }) {
+        async search({ query, limit, maxResults = 6, signal = null }) {
             const count = Number(limit || maxResults) || 6;
             const encoded = encodeURIComponent(String(query || '').trim());
             if (!encoded) return { success: false, query, error: 'query required' };
@@ -133,9 +185,9 @@ export const WebTool = {
                 // ── Layer 1: Priority Search (Brave — respects 429 cooldown) ──
                 if (process.env.BRAVE_SEARCH_API_KEY && Date.now() >= _braveCooldownUntil) {
                     try {
-                        const res = await fetch(`https://api.search.brave.com/res/v1/web/search?q=${encoded}&count=${count}`, {
+                        const res = await _fetchImpl(`https://api.search.brave.com/res/v1/web/search?q=${encoded}&count=${count}`, {
                             headers: { 'X-Subscription-Token': process.env.BRAVE_SEARCH_API_KEY },
-                            signal: AbortSignal.timeout(10000)
+                            signal: _withTimeoutSignal(10000, signal)
                         });
                         if (res.status === 429) {
                             _braveCooldownUntil = Date.now() + 15 * 60 * 1000;
@@ -154,8 +206,8 @@ export const WebTool = {
 
                 const tryGoogleNewsRss = async () => {
                     try {
-                        const res = await fetch(`https://news.google.com/rss/search?q=${encoded}&hl=en-US&gl=US&ceid=US:en`, {
-                            signal: AbortSignal.timeout(10000),
+                        const res = await _fetchImpl(`https://news.google.com/rss/search?q=${encoded}&hl=en-US&gl=US&ceid=US:en`, {
+                            signal: _withTimeoutSignal(10000, signal),
                             headers: { 'User-Agent': 'MAX-Agent/1.0' }
                         });
                         if (!res.ok) return null;
@@ -166,8 +218,8 @@ export const WebTool = {
 
                 const tryBingRss = async () => {
                     try {
-                        const res = await fetch(`https://www.bing.com/search?format=rss&q=${encoded}`, {
-                            signal: AbortSignal.timeout(10000),
+                        const res = await _fetchImpl(`https://www.bing.com/search?format=rss&q=${encoded}`, {
+                            signal: _withTimeoutSignal(10000, signal),
                             headers: {
                                 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
                                 'Accept': 'application/rss+xml, application/xml, text/xml'
@@ -181,8 +233,8 @@ export const WebTool = {
 
                 const tryDdgHtml = async () => {
                     try {
-                        const res = await fetch(`https://html.duckduckgo.com/html/?q=${encoded}`, {
-                            signal: AbortSignal.timeout(10000),
+                        const res = await _fetchImpl(`https://html.duckduckgo.com/html/?q=${encoded}`, {
+                            signal: _withTimeoutSignal(10000, signal),
                             headers: {
                                 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
                                 'Accept': 'text/html'
@@ -199,11 +251,11 @@ export const WebTool = {
                     const combined = [];
                     try {
                         const [hnRes, wikiRes] = await Promise.all([
-                            fetch(`https://hn.algolia.com/api/v1/search?query=${encoded}&hitsPerPage=${count}`, {
-                                signal: AbortSignal.timeout(8000)
+                            _fetchImpl(`https://hn.algolia.com/api/v1/search?query=${encoded}&hitsPerPage=${count}`, {
+                                signal: _withTimeoutSignal(8000, signal)
                             }).catch(() => null),
-                            fetch(`https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encoded}&srlimit=${count}&format=json`, {
-                                signal: AbortSignal.timeout(8000),
+                            _fetchImpl(`https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encoded}&srlimit=${count}&format=json`, {
+                                signal: _withTimeoutSignal(8000, signal),
                                 headers: { 'User-Agent': 'MAX-Agent/1.0' }
                             }).catch(() => null)
                         ]);
@@ -235,94 +287,194 @@ export const WebTool = {
                     : [tryBingRss, tryGoogleNewsRss, tryDdgHtml, tryPublicApis];
 
                 for (const layer of waterfall) {
+                    if (signal?.aborted) break;
                     const out = await layer();
                     if (out?.success && out.results?.length > 0) return out;
                 }
 
                 return { success: false, query, error: 'All search layers failed' };
-            });
+            }, { signal });
         },
 
-        async fetch({ url, maxChars = 15000 }) {
-            return _cached(`fetch:${url}`, async () => {
-                // ── THE ODYSSEY GATEWAY: Jina Reader Protocol (Clean Markdown) ──
+        async fetch({ url, maxChars = 15000, signal = null, allowLocal = false, noBrowserFallback = false } = {}) {
+            const check = validateExternalUrl(url, { allowLocal });
+            if (!check.valid) {
+                return { success: false, url, error: check.error, blocked: true };
+            }
+
+            const cacheKey = `fetch:${check.normalizedUrl || check.url}:${maxChars}:${allowLocal ? 'local' : 'ext'}:${noBrowserFallback ? 'nob' : 'bf'}`;
+            return _cached(cacheKey, async () => {
+                let targetUrl = check.url;
+                if (isGoogleNewsRedirectUrl(targetUrl)) {
+                    const unwrapped = await resolveRedirectUrl(targetUrl, { fetchImpl: _fetchImpl, signal });
+                    if (unwrapped.resolved) targetUrl = unwrapped.url;
+                }
+
+                // ── Tier 1: Jina Reader Protocol (Clean Markdown, skipped for allowLocal) ──
                 let jinaError = null;
-                try {
-                    console.log(`  [Odyssey] 🌀 Deep Scrape: ${url}`);
-                    const readerUrl = `https://r.jina.ai/${url}`;
-                    const res = await fetch(readerUrl, {
-                        signal:  AbortSignal.timeout(20000),
-                        headers: {
-                            'Accept': 'text/plain',
-                            'X-No-Cache': 'true'
-                        }
-                    });
+                if (!allowLocal) {
+                    try {
+                        console.log(`  [Odyssey] 🌀 Deep Scrape: ${targetUrl}`);
+                        const readerUrl = `https://r.jina.ai/${targetUrl}`;
+                        const res = await _fetchImpl(readerUrl, {
+                            signal: _withTimeoutSignal(20000, signal),
+                            headers: {
+                                'Accept': 'text/plain',
+                                'X-No-Cache': 'true'
+                            }
+                        });
 
-                    if (res.ok) {
-                        const markdown = await res.text();
-                        return {
-                            success: true,
-                            url,
-                            content: markdown.slice(0, maxChars),
-                            method: 'jina-odyssey',
-                            length: markdown.length
-                        };
-                    } else {
-                        let body = '';
-                        try { body = (await res.text()).slice(0, 200); } catch (_) { /* body unreadable */ }
-                        jinaError = `HTTP ${res.status}: ${body}`;
+                        if (res.ok) {
+                            const markdown = await res.text();
+                            if (markdown.trim().length > 0 && !isThinJsShell(markdown)) {
+                                return {
+                                    success: true,
+                                    url: targetUrl,
+                                    content: markdown.slice(0, maxChars),
+                                    method: 'jina-odyssey',
+                                    length: markdown.length
+                                };
+                            }
+                            jinaError = 'Jina returned empty or thin JS shell';
+                        } else {
+                            let body = '';
+                            try { body = (await res.text()).slice(0, 200); } catch (_) { /* body unreadable */ }
+                            jinaError = `HTTP ${res.status}: ${body}`;
+                        }
+                    } catch (err) {
+                        jinaError = err.message;
+                        console.warn(`[Odyssey] Jina scrape failed: ${err.message}. Falling back...`);
                     }
-                } catch (err) {
-                    jinaError = err.message;
-                    console.warn(`[Odyssey] Jina scrape failed: ${err.message}. Falling back...`);
                 }
 
-                // ── STANDALONE FALLBACK: Mimic Browser ───────────────────────
-                try {
-                    const res = await fetch(url, {
-                        signal:  AbortSignal.timeout(15000),
-                        headers: {
-                            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-                            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,webp,*/*;q=0.8'
+                // ── Tier 2: Direct HTTP Fetch (JSON passthrough or _htmlToText) ───────────
+                let httpError = null;
+                let thinShellFallbackText = '';
+                if (!signal?.aborted) {
+                    try {
+                        const res = await _fetchImpl(targetUrl, {
+                            signal: _withTimeoutSignal(15000, signal),
+                            headers: {
+                                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+                                'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.9,*/*;q=0.8'
+                            }
+                        });
+
+                        if (res.ok) {
+                            const contentType = res.headers?.get?.('content-type') || '';
+                            if (/application\/(?:[\w.+-]+\+)?json/i.test(contentType)) {
+                                const rawJson = await res.text();
+                                return {
+                                    success: true,
+                                    url: targetUrl,
+                                    content: rawJson.slice(0, maxChars),
+                                    method: 'http-json',
+                                    contentType,
+                                    length: rawJson.length
+                                };
+                            }
+
+                            const raw = await res.text();
+                            const text = _htmlToText(raw, maxChars);
+                            if (!isThinJsShell(text, raw) || noBrowserFallback) {
+                                return {
+                                    success: true,
+                                    url: targetUrl,
+                                    content: text,
+                                    method: 'browser-mimic',
+                                    length: text.length
+                                };
+                            }
+                            thinShellFallbackText = text;
+                        } else {
+                            httpError = `HTTP ${res.status}`;
                         }
-                    });
-
-                    if (!res.ok) return { success: false, url, error: `HTTP ${res.status}`, jinaError: jinaError };
-                    const raw = await res.text();
-                    const text = _htmlToText(raw, maxChars);
-
-                    return { success: true, url, content: text, method: 'browser-mimic' };
-                } catch (err) {
-                    return { success: false, url, error: err.message, jinaError: jinaError };
+                    } catch (err) {
+                        httpError = err.message;
+                    }
                 }
-            });
+
+                // ── Tier 3: Headless Playwright Fallback (JS SPAs / 403s) ──────────────────
+                let browserError = null;
+                if (!noBrowserFallback && !signal?.aborted) {
+                    try {
+                        const renderer = await _getBrowserRenderer();
+                        const rendered = await renderer({ url: targetUrl, maxChars, allowLocal });
+                        if (rendered?.success && String(rendered.content || '').trim().length > 0) {
+                            return {
+                                success: true,
+                                url: rendered.url || targetUrl,
+                                title: rendered.title,
+                                content: String(rendered.content).slice(0, maxChars),
+                                method: 'playwright-fallback',
+                                length: String(rendered.content).length
+                            };
+                        }
+                        browserError = rendered?.error || 'empty render';
+                    } catch (err) {
+                        browserError = err.message;
+                    }
+                }
+
+                if (thinShellFallbackText) {
+                    return {
+                        success: true,
+                        url: targetUrl,
+                        content: thinShellFallbackText,
+                        method: 'browser-mimic',
+                        warning: 'thin-js-shell',
+                        browserError
+                    };
+                }
+
+                return {
+                    success: false,
+                    url: targetUrl,
+                    error: httpError || jinaError || browserError || 'Fetch failed',
+                    jinaError,
+                    browserError
+                };
+            }, { signal });
         },
 
-        async scrape({ url, query, maxChars = 8000 } = {}) {
+        async scrape({ url, query, maxChars = 8000, signal = null, allowLocal = false } = {}) {
             if (url) {
-                return await WebTool.actions.fetch({ url, maxChars });
+                return await WebTool.actions.fetch({ url, maxChars, signal, allowLocal });
             }
             if (query) {
-                return await WebTool.actions.research({ query, maxChars });
+                return await WebTool.actions.research({ query, maxChars, signal });
             }
             return { success: false, error: 'url or query required for web:scrape' };
         },
 
         // Convenience: search then fetch the top result's content
-        async research({ query, maxChars = 6000 }) {
-            const searched = await WebTool.actions.search({ query, maxResults: 3 });
+        async research({ query, maxChars = 6000, signal = null }) {
+            const searched = await WebTool.actions.search({ query, maxResults: 3, signal });
             if (!searched.success || searched.results.length === 0) {
                 return { success: false, query, error: 'No results found' };
             }
 
-            const top    = searched.results[0];
-            const page   = await WebTool.actions.fetch({ url: top.url, maxChars });
+            let primary = searched.results[0];
+            let page = await WebTool.actions.fetch({ url: primary.url, maxChars, signal });
+
+            // If a Google News wrapper still fails to resolve/scrape, try next search result cleanly
+            if (!page?.success && isGoogleNewsRedirectUrl(primary.url)) {
+                const alt = searched.results.slice(1).find(r => !isGoogleNewsRedirectUrl(r.url));
+                if (alt) {
+                    const altPage = await WebTool.actions.fetch({ url: alt.url, maxChars, signal });
+                    if (altPage?.success) {
+                        primary = alt;
+                        page = altPage;
+                    }
+                }
+            }
+
             const others = searched.results.slice(1).map(r => `• ${r.title}: ${r.snippet}`).join('\n');
 
             return {
                 success:  true,
                 query,
-                primary:  { ...top, content: page.content || top.snippet },
+                primary:  { ...primary, url: page?.url || primary.url, content: page?.content || primary.snippet },
                 related:  others,
                 allUrls:  searched.results.map(r => r.url)
             };

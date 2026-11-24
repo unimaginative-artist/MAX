@@ -2,7 +2,7 @@ import os from 'os';
 import path from 'path';
 import fs from 'fs';
 import { jest } from '@jest/globals';
-import { BrowserTool, setPlaywrightModule } from '../../../tools/BrowserTool.js';
+import { BrowserTool, setPlaywrightModule, setBrowserIdleTimeout } from '../../../tools/BrowserTool.js';
 
 describe('BrowserTool Suite', () => {
     let mockPage;
@@ -66,6 +66,7 @@ describe('BrowserTool Suite', () => {
 
     afterEach(async () => {
         try {
+            setBrowserIdleTimeout(180_000);
             await BrowserTool.actions.close();
             fs.rmSync(tempScreenshotsDir, { recursive: true, force: true });
         } catch {}
@@ -145,5 +146,120 @@ describe('BrowserTool Suite', () => {
         expect(mockPage.close).toHaveBeenCalled();
         expect(mockContext.close).toHaveBeenCalled();
         expect(mockBrowser.close).toHaveBeenCalled();
+    });
+
+    test('blocks SSRF internal/file URLs before launching browser and supports allowLocal opt-in', async () => {
+        const unsafe = [
+            'file:///etc/passwd',
+            'http://127.0.0.1:3100/health',
+            'http://192.168.1.254:3001/api',
+            'http://169.254.169.254/latest/meta-data/'
+        ];
+
+        for (const u of unsafe) {
+            const g = await BrowserTool.actions.goto({ url: u });
+            expect(g.success).toBe(false);
+            expect(g.blocked).toBe(true);
+
+            const s = await BrowserTool.actions.scrapeDocs({ url: u });
+            expect(s.success).toBe(false);
+            expect(s.blocked).toBe(true);
+
+            const r = await BrowserTool.actions.renderPage({ url: u });
+            expect(r.success).toBe(false);
+            expect(r.blocked).toBe(true);
+        }
+
+        expect(mockPlaywright.chromium.launch).not.toHaveBeenCalled();
+
+        const allowed = await BrowserTool.actions.goto({ url: 'http://127.0.0.1:3100/health', allowLocal: true });
+        expect(allowed.success).toBe(true);
+        expect(mockPlaywright.chromium.launch).toHaveBeenCalledTimes(1);
+    });
+
+    test('isolates scrapeDocs, chartScreenshot, and renderPage in ephemeral pages without touching interactive _page', async () => {
+        const makePage = (label) => ({
+            _closed: false,
+            _label: label,
+            isClosed: jest.fn(() => false),
+            goto: jest.fn(async () => ({ status: () => 200 })),
+            title: jest.fn(async () => `Title ${label}`),
+            url: jest.fn(() => `https://example.com/${label}`),
+            waitForTimeout: jest.fn(async () => {}),
+            waitForLoadState: jest.fn(async () => {}),
+            evaluate: jest.fn(async () => `Rendered text from ${label} page with sufficient detail.`),
+            screenshot: jest.fn(async (opts) => {
+                if (opts?.path) fs.writeFileSync(opts.path, Buffer.from('png'));
+            }),
+            close: jest.fn(async function () { this._closed = true; })
+        });
+
+        const pages = [makePage('interactive'), makePage('docs'), makePage('chart'), makePage('render')];
+        let idx = 0;
+        mockContext.newPage = jest.fn(async () => pages[idx++]);
+
+        const navRes = await BrowserTool.actions.goto({ url: 'https://example.com/app' });
+        expect(navRes.success).toBe(true);
+        expect(pages[0].goto).toHaveBeenCalledTimes(1);
+
+        const docsRes = await BrowserTool.actions.scrapeDocs({ url: 'https://docs.example.com/guide' });
+        expect(docsRes.success).toBe(true);
+        expect(pages[1].close).toHaveBeenCalledTimes(1);
+
+        const chartRes = await BrowserTool.actions.chartScreenshot({ symbol: 'BTCUSD' });
+        expect(chartRes.success).toBe(true);
+        expect(pages[2].close).toHaveBeenCalledTimes(1);
+
+        const renderRes = await BrowserTool.actions.renderPage({ url: 'https://spa.example.com' });
+        expect(renderRes.success).toBe(true);
+        expect(renderRes.method).toBe('playwright-fallback');
+        expect(renderRes.title).toBe('Title render');
+        expect(renderRes.content).toContain('Rendered text from render');
+        expect(pages[3].close).toHaveBeenCalledTimes(1);
+
+        // Interactive page stayed open and untouched by ephemeral scrapes
+        expect(pages[0].close).not.toHaveBeenCalled();
+        expect(pages[0].goto).toHaveBeenCalledTimes(1);
+    });
+
+    test('auto-closes idle browser after configured idle timeout', async () => {
+        setBrowserIdleTimeout(40);
+        await BrowserTool.actions.goto({ url: 'https://example.com/idle-check' });
+        expect(mockBrowser.close).not.toHaveBeenCalled();
+
+        await new Promise(resolve => setTimeout(resolve, 110));
+        expect(mockBrowser.close).toHaveBeenCalledTimes(1);
+        expect(mockContext.close).toHaveBeenCalledTimes(1);
+    });
+
+    test('extract performs non-destructive DOM cloning instead of removing nodes from live document', async () => {
+        const navRemove = jest.fn();
+        const clonedNavRemove = jest.fn();
+        const clonedMain = {
+            innerText: 'Clean cloned article content',
+            querySelectorAll: jest.fn((sel) => sel === 'nav' ? [{ remove: clonedNavRemove }] : [])
+        };
+        const liveMain = {
+            innerText: 'Original main',
+            cloneNode: jest.fn(() => clonedMain),
+            querySelectorAll: jest.fn(() => [{ remove: navRemove }])
+        };
+
+        globalThis.document = {
+            body: liveMain,
+            querySelector: jest.fn((sel) => (sel === 'main' || sel === 'article' ? liveMain : null))
+        };
+
+        try {
+            mockPage.evaluate.mockImplementationOnce(async (fn, arg) => fn(arg));
+            const res = await BrowserTool.actions.extract({});
+            expect(res.success).toBe(true);
+            expect(res.content).toBe('Clean cloned article content');
+            expect(liveMain.cloneNode).toHaveBeenCalledWith(true);
+            expect(clonedNavRemove).toHaveBeenCalled();
+            expect(navRemove).not.toHaveBeenCalled();
+        } finally {
+            delete globalThis.document;
+        }
     });
 });
