@@ -9,8 +9,125 @@
 import {
     classifyDiscordIntent,
     classifyDiscordIntentWithBrain,
-    executionModeFor
+    executionModeFor,
+    isDiscordWebLookupRequest
 } from './DiscordIntent.js';
+
+export const DISCORD_WEB_EVIDENCE_MAX_CHARS = 6500;
+export const DISCORD_WEB_REPLY_MAX_TOKENS = 550;
+
+/**
+ * Gather live web grounding (explicit URL scraping + topic search fallback +
+ * explicit scrape-failure notices) for Discord operator messages.
+ */
+export async function gatherDiscordWebEvidence({ content = '', history = [], tools = null, allowTools = false, signal = null } = {}) {
+    const text = String(content || '');
+    const explicitUrls = [...new Set(text.match(/https?:\/\/[^\s<>()]+/gi) || [])].slice(0, 2);
+    const wantsScrape = explicitUrls.length > 0 || /\b(?:scrape|crawl|fetch|read|article|deep|everything|summarize|details|compile|news|current|surprise|latest)\b/i.test(text);
+
+    if (!allowTools || !tools || (explicitUrls.length === 0 && !isDiscordWebLookupRequest(text))) {
+        return { liveWebEvidence: '', explicitUrls, scrapedCount: 0, failures: [] };
+    }
+
+    const evidenceSections = [];
+    const failures = [];
+    let scrapedCount = 0;
+
+    // Path A: Direct URL scraping for any URL(s) provided in the message
+    for (const targetUrl of explicitUrls) {
+        const fetchRes = await tools.execute('web', 'fetch', { url: targetUrl, maxChars: 3500, signal })
+            .catch(err => ({ success: false, error: err?.message || 'fetch failed' }));
+        signal?.throwIfAborted?.();
+        const pageText = fetchRes?.content || fetchRes?.text || '';
+        if (fetchRes?.success && pageText) {
+            scrapedCount++;
+            evidenceSections.push(`## Scraped Page (${targetUrl}, method=${fetchRes.method || 'fetch'}):\n${String(pageText).slice(0, 3500)}`);
+        } else {
+            failures.push({ url: targetUrl, error: fetchRes?.error || 'no readable content returned' });
+        }
+    }
+
+    // Path B: Search + auto-scrape top 2 result pages when web lookup/scrape requested
+    if (isDiscordWebLookupRequest(text) && (explicitUrls.length === 0 || scrapedCount === 0)) {
+        let searchQuery = text
+            .replace(/https?:\/\/[^\s<>()]+/gi, ' ')
+            .replace(/^(?:can|could|would|will)\s+you\s+(?:please\s+)?/i, '')
+            .replace(/^(?:i\s+want\s+you\s+to|i\s+need\s+you\s+to|please)\s+/i, '')
+            .replace(/\b(?:scrape\s+(?:the\s+)?(?:internet|web)(?:\s+(?:for|about|and))?|search\s+(?:the\s+)?(?:internet|web)(?:\s+(?:for|about|and))?|crawl\s+(?:the\s+)?(?:internet|web)?|browse\s+(?:the\s+)?(?:internet|web)?|look\s+(?:it\s+|that\s+)?up\s*(?:on\s+the\s+(?:internet|web)|online)?|look\s+into|tell\s+me\s+about|find\s+(?:everything\s+about|online|on\s+the\s+(?:internet|web))?)\b/gi, ' ')
+            .replace(/^\s*(?:scrape|crawl|fetch|summarize|inspect|read|check|grab|pull)(?:\s+(?:this|that|the\s+link|the\s+page|it|for))?\b/i, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+
+        const isVagueQuery = searchQuery.length < 4
+            || /^(?:it|that|this|them|anything|something|the most current.*|idk.*|surprise me.*)[.?!]*$/i.test(searchQuery)
+            || /\bsurprise me\b/i.test(searchQuery);
+
+        if (isVagueQuery && explicitUrls.length === 0) {
+            const prevUser = [...(Array.isArray(history) ? history : [])].reverse().find(m =>
+                m.role === 'user' && m.content && m.content.length > 12 && !isDiscordWebLookupRequest(m.content)
+            );
+            searchQuery = prevUser
+                ? prevUser.content.slice(0, 120).replace(/\s+/g, ' ').trim()
+                : 'latest breaking technology AI news today';
+        } else if (isVagueQuery && explicitUrls.length > 0) {
+            // Direct URL scrape already ran (and failed without extra topic text); do not run unrelated fallback news search
+            searchQuery = '';
+        }
+
+        if (searchQuery.length >= 3) {
+            console.log(`[Discord] 🌐 Executing live web search for: "${searchQuery}"`);
+            const searchRes = await tools.execute('web', 'search', { query: searchQuery, limit: 5, signal });
+            signal?.throwIfAborted?.();
+            if (searchRes?.success && Array.isArray(searchRes.results) && searchRes.results.length > 0) {
+                const formatted = searchRes.results.slice(0, 5).map((r, i) =>
+                    `${i + 1}. **${r.title}** (${r.url})\n   ${r.snippet || r.description || ''}`
+                ).join('\n');
+                evidenceSections.push(`## Live Web Search Results (Source: ${searchRes.source || 'web'}, Query: "${searchQuery}")\n${formatted}`);
+
+                if (wantsScrape) {
+                    const topUrls = searchRes.results.map(r => r.url).filter(Boolean).slice(0, 2);
+                    for (const topUrl of topUrls) {
+                        const fetchRes = await tools.execute('web', 'fetch', { url: topUrl, maxChars: 2200, signal }).catch(() => null);
+                        signal?.throwIfAborted?.();
+                        const pageText = fetchRes?.content || fetchRes?.text || '';
+                        if (fetchRes?.success && pageText) {
+                            scrapedCount++;
+                            evidenceSections.push(`### Scraped Excerpt (${topUrl}):\n${String(pageText).slice(0, 2200)}`);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (failures.length > 0) {
+        evidenceSections.push(
+            `## Failed Scrapes (DO NOT invent or guess content for these URLs — explain clearly that scraping failed):\n` +
+            failures.map(f => `- ${f.url}: ${f.error}`).join('\n')
+        );
+    }
+
+    return {
+        liveWebEvidence: evidenceSections.length > 0 ? `\n\n${evidenceSections.join('\n\n')}` : '',
+        explicitUrls,
+        scrapedCount,
+        failures
+    };
+}
+
+/**
+ * Format user turn content and token budget for Discord web-grounded or casual chat turns.
+ */
+export function formatDiscordWebTurn(content = '', liveWebEvidence = '') {
+    const text = String(content || '');
+    const evidence = String(liveWebEvidence || '');
+    return {
+        userTurnContent: evidence
+            ? `${text}\n\nUse and cite the following scraped web evidence:${evidence.slice(0, DISCORD_WEB_EVIDENCE_MAX_CHARS)}`
+            : text,
+        maxTokens: evidence ? DISCORD_WEB_REPLY_MAX_TOKENS : (text.length > 160 ? 240 : 120)
+    };
+}
 
 export class DiscordRouter {
     constructor(max = null) {
