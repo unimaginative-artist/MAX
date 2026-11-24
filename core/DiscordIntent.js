@@ -16,10 +16,50 @@ export function isDiscordSignOff(content) {
     return /^(?:(?:no problem|all good)[, ]+)?(?:(?:good\s*night|night)(?:[, ]+(?:max|buddy))?|(?:i['’]?m\s+)?(?:headed|heading|going|off)\s+to\s+bed(?:\s+(?:anyway|anyhow|now))?)[.!]*$/i.test(content.trim());
 }
 
+export function isDiscordScheduleRequest(content) {
+    const text = String(content || '').trim();
+    if (!text) return false;
+
+    // 1. Listing / checking existing schedules, watchers, or reminders
+    if (/^(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?(?:list|show|view|get|check|what\s+are|what'?s)\s+(?:all\s+|the\s+|my\s+|active\s+)?(?:schedules?|cron(?:\s*jobs?)?|watchers?|reminders?|scheduled\s+(?:tasks?|jobs?))\s*[?.!]*$/i.test(text)
+        || /^(?:list|show)\s+(?:schedules?|watchers?|reminders?)\b/i.test(text)) {
+        return true;
+    }
+
+    // 2. Controlling an existing schedule/watcher/reminder
+    if (/^(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?(?:pause|stop|disable|resume|enable|unpause|cancel|delete|remove|unwatch|run)\s+(?:the\s+|my\s+)?(?:schedule|cron\s*job|watcher|reminder)\b/i.test(text)) {
+        return true;
+    }
+    if (/^(?:pause|resume|cancel|delete|unwatch)\s+(?:sched|watch|rem)_[a-z0-9_.:/-]+\b/i.test(text)) {
+        return true;
+    }
+
+    // 3. One-shot reminders ("remind me in 2 hours...", "remind me at 8:30am...")
+    if (/^(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?remind\s+me\s+(?:in\s+\d+\s*(?:s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?)|at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\b/i.test(text)) {
+        return true;
+    }
+
+    // 4. URL change watchers ("watch https://...", "monitor https://...", "track https://...")
+    if (/^(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?(?:watch|monitor|track)\s+https?:\/\/[^\s<>()]+/i.test(text)) {
+        return true;
+    }
+
+    // 5. Recurring scheduled actions ("every morning at 8am ...", "daily at 09:00 ...", "every 30m ...")
+    if (/^(?:please\s+)?(?:every\s+(?:day|morning|afternoon|evening|night)\s+at|daily\s+at)\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?\b/i.test(text)) {
+        return true;
+    }
+    if (/^(?:please\s+)?every\s+\d+\s*(?:s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?)\b[\s,:-]+\S+/i.test(text)) {
+        return true;
+    }
+
+    return false;
+}
+
 export function isDiscordWebLookupRequest(content) {
     const text = String(content || '').trim();
     const WEB_TRIGGER = /\b(?:online|on\s+the\s+(?:internet|web)|(?:search|scrape|crawl|browse)\s+(?:the\s+)?(?:internet|web))\b/i;
     if (!text) return false;
+    if (isDiscordScheduleRequest(text)) return false;
     // Do not classify local codebase/SOMA file tasks as generic web lookups
     if (hasLocalTarget(text)) {
         if (!WEB_TRIGGER.test(text)) return false;
@@ -55,6 +95,7 @@ export function isDiscordWebLookupRequest(content) {
 export function isDiscordExecutionRequest(content) {
     const text = String(content || '').trim();
     if (!text) return false;
+    if (isDiscordScheduleRequest(text)) return false;
     if (/^(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?(?:show|tell|explain|teach|describe)\b[\s\S]{0,30}\b(?:how|why)\b/i.test(text)) return false;
     if (isDiscordWebLookupRequest(text)) return false;
     const action = '(?:fix|repair|improve|upgrade|optimize|patch|debug|implement|build|refactor|run|execute|test|inspect|investigate|analyze|analyse|audit|trace|research|scan|search|find|read|check|list|show|deploy|create|write|edit|update|review|continue|finish|complete)';
@@ -87,7 +128,7 @@ export function executionModeFor(content) {
     return 'general';
 }
 
-const VALID_CATEGORIES = new Set(['greeting', 'signoff', 'web_lookup', 'execution', 'status', 'chat']);
+const VALID_CATEGORIES = new Set(['greeting', 'signoff', 'schedule', 'web_lookup', 'execution', 'status', 'chat']);
 const VALID_MODES = new Set(['general', 'inspect', 'modify']);
 
 /**
@@ -99,6 +140,7 @@ export function classifyDiscordIntent(content) {
     if (!text) return { category: 'chat', mode: 'general', confidence: 0.9, source: 'heuristic' };
     if (isDiscordGreeting(text)) return { category: 'greeting', mode: 'general', confidence: 0.96, source: 'heuristic' };
     if (isDiscordSignOff(text)) return { category: 'signoff', mode: 'general', confidence: 0.96, source: 'heuristic' };
+    if (isDiscordScheduleRequest(text)) return { category: 'schedule', mode: 'general', confidence: 0.94, source: 'heuristic' };
     if (isDiscordWebLookupRequest(text)) return { category: 'web_lookup', mode: 'general', confidence: 0.92, source: 'heuristic' };
     if (isDiscordExecutionRequest(text)) {
         return { category: 'execution', mode: executionModeFor(text), confidence: 0.9, source: 'heuristic' };

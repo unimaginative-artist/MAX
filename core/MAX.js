@@ -42,7 +42,8 @@ import { ActiveStateBuffer }    from './ActiveStateBuffer.js';
 import { DirectiveRegistry }    from './DirectiveRegistry.js';
 import { StatusResolver }       from './StatusResolver.js';
 import { ModelRouter }          from './ModelRouter.js';
-import { isDiscordExecutionRequest, isDiscordGreeting, isDiscordSignOff, executionModeFor } from './DiscordIntent.js';
+import { isDiscordExecutionRequest, isDiscordGreeting, isDiscordSignOff, isDiscordScheduleRequest, executionModeFor } from './DiscordIntent.js';
+import { ScheduleManager, createScheduleTool } from './ScheduleManager.js';
 import { AttentionEngine }     from './AttentionEngine.js';
 import { SwarmCoordinator }    from '../swarm/SwarmCoordinator.js';
 import { PersonaEngine }      from '../personas/PersonaEngine.js';
@@ -676,6 +677,10 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
                 return this.getArchitectureSummary();
             }
 
+            if (isDiscordScheduleRequest(content) && isAuthorizedDiscordOperator(payload?.authorId) && this.scheduleManager) {
+                return await this.scheduleManager.handleDiscordCommand(content, payload);
+            }
+
             if (isDiscordExecutionRequest(content) && isAuthorizedDiscordOperator(payload?.authorId)) {
                 const recentHistory = this._discordHistory?.get(payload.channelId || payload.authorId || 'default') || [];
                 const taskContext = recentHistory.slice(-6).map(turn => `${turn.role}: ${turn.content}`).join('\n');
@@ -942,6 +947,7 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
         this.swarm     = new SwarmCoordinator(this.brain, this.tools);
         this.heartbeat = new Heartbeat(this);
         this.scheduler = new Scheduler(this);
+        this.scheduleManager = new ScheduleManager(this);
 
         // Register late-initialized organs in formal SubsystemRegistry
         if (this.subsystems) {
@@ -1031,6 +1037,8 @@ USE THIS when the user asks you to investigate, figure out, or diagnose somethin
                 }
             }
         });
+
+        this.tools.register(createScheduleTool(this));
 
         // ── MCP management tool — connect/disconnect external MCP servers ──
         this.tools.register({
