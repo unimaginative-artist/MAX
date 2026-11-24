@@ -24,7 +24,7 @@ import { EvolutionArbiter }   from './EvolutionArbiter.js';
 import { SelfCodeInspector }  from './SelfCodeInspector.js';
 import { ReflectionEngine }   from './ReflectionEngine.js';
 import { PoseidonResearch }    from './PoseidonResearch.js';
-import { ExecutionJobStore }  from './ExecutionJobStore.js';
+import { ExecutionJobStore, isOutwardToolAction } from './ExecutionJobStore.js';
 import { ExecutionReporter }  from './ExecutionReporter.js';
 import { MaxMemory }           from '../memory/MaxMemory.js';
 import { KnowledgeBase }       from '../memory/KnowledgeBase.js';
@@ -1725,8 +1725,14 @@ Actions:
 
         let formatErrors = 0;
         const maxFormatErrors = 3;
+        let consecutiveNoProgressTurns = 0;
+        const maxNoProgressTurns = Math.max(2, Number(options.maxNoProgressTurns) || 3);
+        const recentNormalizedErrors = [];
+        const normalizeErrorSig = (toolName, actionName, errMsg) =>
+            `${toolName}.${actionName}:${String(errMsg || 'failed').toLowerCase().replace(/\d+/g, '#').replace(/\s+/g, ' ').trim().slice(0, 140)}`;
         const toolExecutionReceipts = [];
         const observedEvidence = [];
+        const hasHostToolReceipt = () => toolExecutionReceipts.some(r => r.success === true && r.tool !== 'observation');
 
         while (iteration < maxIterations) {
             if (options.signal?.aborted) return { success: false, state: 'cancelled', summary: 'Task cancelled.', toolCallsMade: allToolCalls, toolResults: toolExecutionReceipts, evidence: observedEvidence };
@@ -1815,7 +1821,8 @@ Actions:
 
                 // If tools have already run in prior iterations, check if model declared completion
                 if (allToolCalls.length > 0) {
-                    const hasSuccessfulTool = toolExecutionReceipts.some(r => r.success === true);
+                    const hasSuccessfulTool = hasHostToolReceipt();
+                    const onlyObservation = !hasSuccessfulTool && toolExecutionReceipts.some(r => r.tool === 'observation' && r.success === true);
                     const failedTools = toolExecutionReceipts.filter(unresolvedFailure);
                     const hasFailedTool = failedTools.length > 0;
 
@@ -1830,6 +1837,23 @@ Actions:
                             success: false,
                             state: 'failed',
                             error: `Execution contained failed tool step(s): ${failedSummary}. Unresolved tool failures prevent task completion.`,
+                            iterations: iteration,
+                            toolCallsMade: allToolCalls,
+                            toolResults: toolExecutionReceipts,
+                            evidence: observedEvidence
+                        };
+                    }
+
+                    // ObservationTool.record() alone is model-authored prose, never standalone host evidence
+                    if (onlyObservation) {
+                        return {
+                            response,
+                            text: response,
+                            success: false,
+                            state: 'failed',
+                            reason: 'observation_without_host_evidence',
+                            summary: 'ObservationTool.record() cannot satisfy execution without a host-observed tool receipt.',
+                            error: 'Observation recorded without any host-observed tool execution receipt.',
                             iterations: iteration,
                             toolCallsMade: allToolCalls,
                             toolResults: toolExecutionReceipts,
@@ -1876,7 +1900,7 @@ Actions:
                 // Narrative-only on execution task without ANY tools executed: NOT success!
                 formatErrors++;
                 if (formatErrors <= maxFormatErrors) {
-                    const correctionPrompt = `Your previous response described an action or plan but did not execute it. In execution mode, narrative prose is not accepted as evidence.\n\nEmit exactly one valid TOOL: call now (e.g. TOOL:file:grep:{"pattern":"..."} or TOOL:observation:record:{"summary":"...","evidence":[...]}), or return BLOCKED with the exact reason.`;
+                    const correctionPrompt = `Your previous response described an action or plan but did not execute it. In execution mode, narrative prose is not accepted as evidence.\n\nEmit at least one real host TOOL: call now (e.g. TOOL:file:grep:{"pattern":"..."} or TOOL:file:read:{"filePath":"..."}), or return BLOCKED: <exact reason>.`;
                     fullHistory.push({ role: 'user', content: correctionPrompt });
                     continue;
                 }
@@ -1916,6 +1940,7 @@ Actions:
 
             // Execute tool calls and gather results
             let toolResults = [];
+            const batchStartIdx = toolExecutionReceipts.length;
             for (const call of validatedCalls) {
                 if (options.signal?.aborted) return { success: false, state: 'cancelled', summary: 'Task cancelled.', toolCallsMade: allToolCalls, toolResults: toolExecutionReceipts, evidence: observedEvidence };
                 const { params } = call;
@@ -2070,6 +2095,18 @@ Actions:
 
                 console.log(`  [MAX] 🛠️  Executing: ${tool}.${action}`);
                 this.heartbeat?.emit('toolStart', { tool, action, params });
+                const outwardAction = isOutwardToolAction(tool, action);
+                if (outwardAction && this.jobStore && options.jobId) {
+                    try {
+                        this.jobStore.updateJob(options.jobId, {
+                            toolResults: [
+                                ...toolExecutionReceipts,
+                                { tool, action, ...receiptInput(tool, action, params), outwardAction: true, inFlight: true, success: false }
+                            ],
+                            heartbeatAt: Date.now()
+                        });
+                    } catch {}
+                }
                 let toolTimeoutId;
                 const toolAbort = new AbortController();
                 try {
@@ -2087,10 +2124,13 @@ Actions:
                     ]);
 
                     const isSuccess = toolResult?.success === true && (tool !== 'shell' || action !== 'run' || commandSucceeded(toolResult));
+                    const backedByHost = tool !== 'observation' || hasHostToolReceipt();
                     const receipt = {
                         tool,
                         action,
                         ...receiptInput(tool, action, params),
+                        ...(outwardAction ? { outwardAction: true } : {}),
+                        ...(tool === 'observation' && !backedByHost ? { unbackedObservation: true } : {}),
                         success: isSuccess,
                         result: toolResult,
                         ...(isSuccess ? {} : { error: toolResult?.error || toolResult?.stderr || 'Execution failed; see returned output' })
@@ -2098,8 +2138,8 @@ Actions:
                     toolExecutionReceipts.push(receipt);
                     recordRecovery(toolExecutionReceipts, receipt);
 
-                    // Track observations as formal evidence
-                    if (tool === 'observation' && action === 'record' && isSuccess) {
+                    // Track observations as formal evidence ONLY when backed by a real host tool receipt
+                    if (tool === 'observation' && action === 'record' && isSuccess && backedByHost) {
                         if (Array.isArray(toolResult.evidence)) {
                             observedEvidence.push(...toolResult.evidence);
                         } else if (toolResult.evidence) {
@@ -2108,9 +2148,19 @@ Actions:
                     }
 
                     const resultStr = toolFeedback(receipt);
-                    toolResults.push(`TOOL_RESULT:\n${resultStr}`);
+                    const unbackedNote = (tool === 'observation' && action === 'record' && !backedByHost)
+                        ? '\nWARNING: observation.record is not standalone proof. Execute at least one real host tool (e.g. file.read, file.grep, shell.run, web.fetch, diagnostics) before declaring DONE.'
+                        : '';
+                    toolResults.push(`TOOL_RESULT:\n${resultStr}${unbackedNote}`);
                 } catch (err) {
-                    const errReceipt = { tool, action, ...receiptInput(tool, action, params), success: false, error: err.message };
+                    const errReceipt = {
+                        tool,
+                        action,
+                        ...receiptInput(tool, action, params),
+                        ...(outwardAction ? { outwardAction: true } : {}),
+                        success: false,
+                        error: err.message
+                    };
                     toolExecutionReceipts.push(errReceipt);
                     toolResults.push(`TOOL_RESULT:\n${JSON.stringify(errReceipt)}`);
 
@@ -2139,6 +2189,60 @@ Actions:
                         evidence: observedEvidence,
                         heartbeatAt: Date.now()
                     });
+                }
+            }
+
+            // ─── Stall & Wheel-Spinning Guard (OpenMausBot pattern) ──────────
+            const batchReceipts = toolExecutionReceipts.slice(batchStartIdx);
+            const batchHostSuccess = batchReceipts.some(r => r.success === true && r.tool !== 'observation');
+            const batchBackedObservation = batchReceipts.some(r => r.success === true && r.tool === 'observation' && !r.unbackedObservation);
+            if (batchHostSuccess) {
+                consecutiveNoProgressTurns = 0;
+                recentNormalizedErrors.length = 0;
+            } else if (!batchBackedObservation) {
+                consecutiveNoProgressTurns++;
+                for (const r of batchReceipts) {
+                    if (!r.success) {
+                        recentNormalizedErrors.push(normalizeErrorSig(r.tool, r.action, r.error));
+                    }
+                }
+                if (recentNormalizedErrors.length >= 3) {
+                    const lastThree = recentNormalizedErrors.slice(-3);
+                    if (lastThree.every(sig => sig === lastThree[0])) {
+                        const repeatedErr = batchReceipts[batchReceipts.length - 1]?.error || lastThree[0];
+                        return {
+                            response: `STALLED: Repeated identical tool error (${lastThree[0]})`,
+                            text: `STALLED: Repeated identical tool error (${lastThree[0]})`,
+                            success: false,
+                            state: 'incomplete',
+                            stalled: true,
+                            reason: 'stalled_repeated_error',
+                            summary: `Execution halted after 3 identical tool errors: ${repeatedErr}`,
+                            error: `Stalled after 3 identical tool errors: ${repeatedErr}`,
+                            nextStep: 'Inspect the failing tool parameters or environment before retrying.',
+                            iterations: iteration,
+                            toolCallsMade: allToolCalls,
+                            toolResults: toolExecutionReceipts,
+                            evidence: observedEvidence
+                        };
+                    }
+                }
+                if (consecutiveNoProgressTurns >= maxNoProgressTurns) {
+                    return {
+                        response: `STALLED: ${consecutiveNoProgressTurns} consecutive turns without verified host tool progress.`,
+                        text: `STALLED: ${consecutiveNoProgressTurns} consecutive turns without verified host tool progress.`,
+                        success: false,
+                        state: 'incomplete',
+                        stalled: true,
+                        reason: 'stalled_no_progress',
+                        summary: `Execution halted after ${consecutiveNoProgressTurns} consecutive turns without verified tool progress.`,
+                        error: `Stalled after ${consecutiveNoProgressTurns} consecutive turns without verified host tool progress.`,
+                        nextStep: 'Change approach or inspect prerequisites before continuing.',
+                        iterations: iteration,
+                        toolCallsMade: allToolCalls,
+                        toolResults: toolExecutionReceipts,
+                        evidence: observedEvidence
+                    };
                 }
             }
 
@@ -2281,8 +2385,9 @@ Actions:
         let passedVerification = agenticRes.success === true;
         let verificationReason = null;
 
-        // Invariant: At least one successful tool call is required if tools were attempted
-        const hasSuccessfulTool = toolResults.some(r => r.success === true);
+        // Invariant: At least one successful non-observation host tool call is required
+        const hasSuccessfulTool = toolResults.some(r => r.success === true && r.tool !== 'observation');
+        const onlyObservationSucceeded = !hasSuccessfulTool && toolResults.some(r => r.success === true && r.tool === 'observation');
         const hasFailedTool = toolResults.some(unresolvedFailure);
         const hasPolicyFailure = toolResults.some(r => r.policyDenied === true) || agenticRes.policyDenied === true;
         const hasPendingApproval = Boolean(jobId && this.agentLoop?.getPendingApproval?.(jobId));
@@ -2293,12 +2398,18 @@ Actions:
         } else if (hasPolicyFailure) {
             passedVerification = false;
             verificationReason = agenticRes.reason || 'unresolved_policy_failure';
+        } else if (agenticRes.stalled && agenticRes.reason) {
+            passedVerification = false;
+            verificationReason = agenticRes.reason;
+        } else if (onlyObservationSucceeded) {
+            passedVerification = false;
+            verificationReason = 'observation_without_host_evidence';
         } else if (hasFailedTool) {
             passedVerification = false;
             verificationReason = 'unresolved_tool_failure';
         } else if (!hasSuccessfulTool) {
             passedVerification = false;
-            verificationReason = 'all_attempted_tools_failed';
+            verificationReason = agenticRes.reason || 'all_attempted_tools_failed';
         }
         const codingChecks = codingVerification(toolResults);
         if (!codingChecks.passed && passedVerification) {
@@ -2307,8 +2418,10 @@ Actions:
         }
 
         if (mode === 'inspect') {
-            // Inspection mode requires real evidence or at least one successful observation/read/grep/search/fetch
-            const hasInspectionEvidence = evidence.length > 0 || toolResults.some(r => r.success && ['grep', 'read', 'search', 'fetch', 'quick', 'run', 'system_health', 'record'].includes(r.action));
+            // Inspection mode requires at least one successful host-observed inspection tool (observation.record alone is never sufficient)
+            const hasInspectionEvidence = toolResults.some(r =>
+                r.success && r.tool !== 'observation' && ['grep', 'read', 'list', 'exists', 'search', 'fetch', 'quick', 'run', 'system_health', 'status', 'diff', 'log'].includes(r.action)
+            );
             if (!hasInspectionEvidence && passedVerification) {
                 passedVerification = false;
                 verificationReason = 'no_inspection_evidence_found';
@@ -2412,6 +2525,8 @@ Actions:
             jobId,
             success: passedVerification && finalState === 'completed',
             state: finalState,
+            ...(agenticRes.stalled ? { stalled: true } : {}),
+            ...(agenticRes.reason || verificationReason ? { reason: agenticRes.reason || verificationReason } : {}),
             summary,
             evidence,
             toolsUsed,

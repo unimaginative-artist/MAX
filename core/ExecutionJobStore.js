@@ -25,6 +25,23 @@ export const VALID_STATUSES = new Set([
     'cancelled'
 ]);
 
+export const TERMINAL_STATUSES = new Set([
+    'completed',
+    'failed',
+    'blocked',
+    'incomplete',
+    'cancelled'
+]);
+
+export function isOutwardToolAction(tool = '', action = '') {
+    const t = String(tool || '').toLowerCase();
+    const a = String(action || '').toLowerCase();
+    return (t === 'git' && a === 'push')
+        || (t === 'email' && ['send', 'reply', 'broadcast'].includes(a))
+        || (t === 'discord' && ['send', 'reply', 'senddm', 'broadcast'].includes(a))
+        || (t === 'soma' && a === 'swarm_deploy');
+}
+
 export class ExecutionJobStore {
     /**
      * @param {Object} [options]
@@ -320,6 +337,12 @@ export class ExecutionJobStore {
         if (!VALID_STATUSES.has(nextStatus)) {
             throw new Error(`Invalid job status: ${nextStatus}`);
         }
+        if (TERMINAL_STATUSES.has(existing.status)
+            && updates.status !== undefined
+            && updates.status !== existing.status
+            && updates.allowTerminalOverride !== true) {
+            throw new Error(`Illegal transition from terminal status "${existing.status}" to "${updates.status}" for job ${jobId}`);
+        }
 
         let startedAt = updates.startedAt !== undefined ? updates.startedAt : existing.startedAt;
         if (nextStatus === 'running' && !startedAt) {
@@ -434,11 +457,33 @@ export class ExecutionJobStore {
             const lastActive = job.heartbeatAt || job.startedAt || job.updatedAt || job.createdAt;
             if (now - lastActive > thresholdMs) {
                 console.warn(`[ExecutionJobStore] Recovering stale job ${job.jobId} (status: ${job.status} -> incomplete)`);
+                const outwardReceipts = (job.toolResults || []).filter(r =>
+                    r?.outwardAction === true || isOutwardToolAction(r?.tool, r?.action)
+                );
+                const outwardActionOccurred = outwardReceipts.length > 0;
+                const localModified = (job.toolResults || []).some(r =>
+                    r?.success === true && r?.tool === 'file' && ['write', 'patch', 'replace', 'delete'].includes(r?.action)
+                );
+                const restartReconciliation = {
+                    recoveredAt: now,
+                    previousStatus: job.status,
+                    outwardActionOccurred,
+                    outwardTools: outwardReceipts.map(r => `${r.tool}.${r.action}`),
+                    localModified,
+                    safeToRetry: !outwardActionOccurred,
+                    decision: outwardActionOccurred
+                        ? 'needs_review_outward_action'
+                        : (localModified ? 'inspect_before_retry' : 'safe_to_retry')
+                };
                 const updated = this.updateJob(job.jobId, {
                     status: 'incomplete',
                     error: 'Process restarted or job heartbeat went stale before task finished',
                     completedAt: now,
                     approval: null,
+                    verification: {
+                        ...(job.verification || {}),
+                        restartReconciliation
+                    },
                     summary: job.summary || 'Task was interrupted by process restart or crash.'
                 });
                 recovered.push(updated);

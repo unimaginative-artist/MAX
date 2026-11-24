@@ -61,6 +61,19 @@ export class ExecutionReporter {
             return { success: false, error: `Job not found: ${jobId}` };
         }
 
+        const isTerminal = ['execution_complete', 'execution_failed', 'execution_blocked', 'execution_incomplete', 'execution_cancelled'].includes(event);
+        if (isTerminal && job.reporting?.terminalEventReported) {
+            return {
+                jobId,
+                event,
+                websocket: job.reporting.websocket || 'skipped',
+                sse: job.reporting.sse || 'skipped',
+                notifier: job.reporting.notifier || 'skipped',
+                discord: job.reporting.discord || 'skipped',
+                duplicate: true
+            };
+        }
+
         const deliveryResult = {
             jobId,
             event,
@@ -99,7 +112,6 @@ export class ExecutionReporter {
         }
 
         // ── 2. External Channels (Only on terminal events) ──────────────────
-        const isTerminal = ['execution_complete', 'execution_failed', 'execution_blocked', 'execution_incomplete', 'execution_cancelled'].includes(event);
         if (!isTerminal) {
             this.jobStore.updateJob(jobId, {
                 reporting: {
@@ -110,13 +122,20 @@ export class ExecutionReporter {
             return deliveryResult;
         }
 
-        // Internal verification runs should remain observable through the
-        // job store and UI without posting test traffic into Discord.
+        // Internal verification runs and sources that already dispatch dedicated
+        // replies (Discord, Scheduler, chat) remain observable in the job store
+        // without duplicate Discord/Notifier broadcasts here.
         if (job.environment === 'test' || job.visibility === 'internal'
-            || ['api_chat', 'repl_chat', 'discord'].includes(job.source)) {
+            || ['api_chat', 'repl_chat', 'discord', 'scheduler'].includes(job.source)) {
             this.jobStore.updateJob(jobId, {
-                reporting: { websocket: deliveryResult.websocket, sse: deliveryResult.sse,
-                    notifier: 'skipped', discord: 'skipped' }
+                reporting: {
+                    websocket: deliveryResult.websocket,
+                    sse: deliveryResult.sse,
+                    notifier: 'skipped',
+                    discord: 'skipped',
+                    terminalEventReported: event,
+                    terminalReportedAt: Date.now()
+                }
             });
             return deliveryResult;
         }
@@ -176,12 +195,14 @@ export class ExecutionReporter {
                 websocket: deliveryResult.websocket,
                 sse: deliveryResult.sse,
                 notifier: deliveryResult.notifier,
-                discord: deliveryResult.discord
+                discord: deliveryResult.discord,
+                terminalEventReported: event,
+                terminalReportedAt: Date.now()
             }
         });
 
         // ── 4. Continuous Ground-Truth Trajectory Ingestion ───────────────
-        if (isSuccess && job.verification?.passed === true) {
+        if (isSuccess && job.verification?.passed === true && job.environment !== 'test') {
             this._scheduleTrajectoryCuration();
         }
 
@@ -191,6 +212,7 @@ export class ExecutionReporter {
     _scheduleTrajectoryCuration(debounceMs = 5000) {
         if (this._curationTimer) clearTimeout(this._curationTimer);
         this._curationTimer = setTimeout(async () => {
+            this._curationTimer = null;
             try {
                 const curator = this.max?.datasetCurator;
                 if (curator?.curateFromExecutionJobs) {
@@ -203,6 +225,7 @@ export class ExecutionReporter {
                 console.warn('[ExecutionReporter] Trajectory curation failed:', err.message);
             }
         }, debounceMs);
+        if (this._curationTimer.unref) this._curationTimer.unref();
     }
 
     _formatReportMessage(job, isSuccess, summaryText) {
