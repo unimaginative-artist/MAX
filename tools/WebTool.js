@@ -171,9 +171,139 @@ export function _parseDDGResults(html, maxResults) {
     return results;
 }
 
+const BINARY_EXT_RE = /\.(?:png|jpe?g|gif|webp|svg|ico|pdf|zip|tar|gz|mp4|mp3|wav|woff2?|ttf|eot|exe|dmg|bin)(?:\?.*)?$/i;
+
+/**
+ * Extract, resolve, deduplicate, and filter hyperlinks from raw HTML.
+ */
+export function _extractLinksFromHtml(html = '', baseUrl = 'https://example.com', { sameOrigin = false, limit = 50 } = {}) {
+    let base;
+    try {
+        base = new URL(baseUrl);
+    } catch {
+        return [];
+    }
+
+    const max = Math.max(1, Math.min(Number(limit) || 50, 200));
+    const links = [];
+    const seen = new Set();
+    const anchorRe = /<a\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>`]+))[^>]*>([\s\S]*?)<\/a>/gi;
+
+    let match;
+    while ((match = anchorRe.exec(String(html || ''))) !== null) {
+        if (links.length >= max) break;
+        const rawHref = (match[1] ?? match[2] ?? match[3] ?? '').trim();
+        if (!rawHref || rawHref.startsWith('#') || /^(?:javascript|mailto|tel|data):/i.test(rawHref)) continue;
+
+        let resolved;
+        try {
+            resolved = new URL(rawHref, base);
+        } catch {
+            continue;
+        }
+        if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') continue;
+        resolved.hash = '';
+
+        if (sameOrigin && resolved.origin !== base.origin) continue;
+        const href = resolved.toString();
+        if (seen.has(href)) continue;
+        seen.add(href);
+
+        const text = _decodeEntities(match[4] || '') || resolved.pathname || href;
+        links.push({ text, url: href });
+    }
+
+    return links;
+}
+
+/**
+ * Extract structured HTML tables with headers, rows, and a compact Markdown preview.
+ */
+export function _extractTablesFromHtml(html = '', { maxTables = 5, maxRows = 50 } = {}) {
+    const tableCap = Math.max(1, Math.min(Number(maxTables) || 5, 20));
+    const rowCap = Math.max(1, Math.min(Number(maxRows) || 50, 200));
+    const tables = [];
+    const tableRe = /<table\b[^>]*>([\s\S]*?)<\/table>/gi;
+    const escapeCell = (val) => String(val ?? '').replace(/\|/g, '\\|');
+
+    let tableMatch;
+    while ((tableMatch = tableRe.exec(String(html || ''))) !== null) {
+        if (tables.length >= tableCap) break;
+        const tableHtml = tableMatch[1];
+        let headers = [];
+        const rows = [];
+        const trRe = /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi;
+
+        let trMatch;
+        while ((trMatch = trRe.exec(tableHtml)) !== null) {
+            const cells = [];
+            const cellRe = /<(th|td)\b[^>]*>([\s\S]*?)<\/\1>/gi;
+            let cellMatch;
+            while ((cellMatch = cellRe.exec(trMatch[1])) !== null) {
+                cells.push({
+                    tag: cellMatch[1].toLowerCase(),
+                    val: _decodeEntities(cellMatch[2])
+                });
+            }
+            if (cells.length === 0 || cells.every(c => !c.val)) continue;
+
+            if (headers.length === 0 && cells.every(c => c.tag === 'th')) {
+                headers = cells.map(c => c.val);
+            } else if (rows.length < rowCap) {
+                rows.push(cells.map(c => c.val));
+            }
+        }
+
+        if (headers.length === 0 && rows.length === 0) continue;
+
+        const cols = Math.max(headers.length, ...rows.map(r => r.length), 1);
+        const mdHeader = headers.length > 0
+            ? Array.from({ length: cols }, (_, i) => escapeCell(headers[i] ?? ''))
+            : Array.from({ length: cols }, (_, i) => `Col ${i + 1}`);
+        const mdLines = [
+            `| ${mdHeader.join(' | ')} |`,
+            `| ${Array(cols).fill('---').join(' | ')} |`
+        ];
+        for (const r of rows.slice(0, 25)) {
+            mdLines.push(`| ${Array.from({ length: cols }, (_, i) => escapeCell(r[i] ?? '')).join(' | ')} |`);
+        }
+
+        tables.push({
+            headers,
+            rows,
+            rowCount: rows.length,
+            markdown: mdLines.join('\n')
+        });
+    }
+
+    return tables;
+}
+
+async function _fetchRawHtml(url, { signal = null, allowLocal = false } = {}) {
+    const check = validateExternalUrl(url, { allowLocal });
+    if (!check.valid) {
+        return { success: false, url, error: check.error, blocked: true };
+    }
+    try {
+        const res = await _fetchImpl(check.url, {
+            signal: _withTimeoutSignal(15000, signal),
+            headers: {
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+                'Accept': 'text/html,application/xhtml+xml,*/*;q=0.8'
+            }
+        });
+        if (!res.ok) {
+            return { success: false, url: check.url, error: `HTTP ${res.status}` };
+        }
+        return { success: true, url: res.url || check.url, html: await res.text() };
+    } catch (err) {
+        return { success: false, url: check.url, error: err.message };
+    }
+}
+
 export const WebTool = {
     name: 'web',
-    description: 'The Odyssey Gateway — High-fidelity web search and deep Markdown scraping.',
+    description: 'The Odyssey Gateway — Web search, 3-tier scraping, structured link/table extraction & bounded crawling.',
 
     actions: {
         async search({ query, limit, maxResults = 6, signal = null }) {
@@ -477,6 +607,75 @@ export const WebTool = {
                 primary:  { ...primary, url: page?.url || primary.url, content: page?.content || primary.snippet },
                 related:  others,
                 allUrls:  searched.results.map(r => r.url)
+            };
+        },
+
+        async extractLinks({ url, sameOrigin = false, limit = 50, allowLocal = false, signal = null } = {}) {
+            const raw = await _fetchRawHtml(url, { signal, allowLocal });
+            if (!raw.success) return raw;
+            const links = _extractLinksFromHtml(raw.html, raw.url, { sameOrigin, limit });
+            return { success: true, url: raw.url, count: links.length, links };
+        },
+
+        async extractTables({ url, maxTables = 5, maxRows = 50, allowLocal = false, signal = null } = {}) {
+            const raw = await _fetchRawHtml(url, { signal, allowLocal });
+            if (!raw.success) return raw;
+            const tables = _extractTablesFromHtml(raw.html, { maxTables, maxRows });
+            return { success: true, url: raw.url, count: tables.length, tables };
+        },
+
+        async crawl({ url, maxPages = 5, maxCharsPerPage = 4000, delayMs = 250, allowLocal = false, noBrowserFallback = false, signal = null } = {}) {
+            const check = validateExternalUrl(url, { allowLocal });
+            if (!check.valid) return { success: false, url, error: check.error, blocked: true };
+
+            const pageLimit = Math.min(Math.max(1, Number(maxPages) || 5), 10);
+            const politeDelay = Math.max(0, Math.min(Number(delayMs ?? 250), 2000));
+
+            const rootPage = await WebTool.actions.fetch({ url: check.url, maxChars: maxCharsPerPage, signal, allowLocal, noBrowserFallback });
+            if (!rootPage?.success) {
+                return {
+                    success: false,
+                    rootUrl: check.url,
+                    pagesScraped: 0,
+                    maxPages: pageLimit,
+                    pages: [],
+                    errors: [{ url: check.url, error: rootPage?.error || 'Root fetch failed' }]
+                };
+            }
+
+            const pages = [{ url: rootPage.url || check.url, method: rootPage.method, content: rootPage.content }];
+            const errors = [];
+            const visited = new Set([check.normalizedUrl || check.url, rootPage.url || check.url]);
+
+            if (pageLimit > 1 && !signal?.aborted) {
+                const linksRes = await WebTool.actions.extractLinks({ url: check.url, sameOrigin: true, limit: 50, allowLocal, signal });
+                for (const link of (linksRes?.links || [])) {
+                    if (pages.length >= pageLimit || signal?.aborted) break;
+                    if (visited.has(link.url) || BINARY_EXT_RE.test(link.url)) continue;
+                    visited.add(link.url);
+
+                    if (politeDelay > 0) {
+                        await new Promise(resolve => setTimeout(resolve, politeDelay));
+                    }
+                    if (signal?.aborted) break;
+
+                    const sub = await WebTool.actions.fetch({ url: link.url, maxChars: maxCharsPerPage, signal, allowLocal, noBrowserFallback });
+                    if (sub?.success) {
+                        if (sub.url) visited.add(sub.url);
+                        pages.push({ url: sub.url || link.url, method: sub.method, content: sub.content });
+                    } else {
+                        errors.push({ url: link.url, error: sub?.error || 'Fetch failed' });
+                    }
+                }
+            }
+
+            return {
+                success: true,
+                rootUrl: check.url,
+                pagesScraped: pages.length,
+                maxPages: pageLimit,
+                pages,
+                errors
             };
         }
     }

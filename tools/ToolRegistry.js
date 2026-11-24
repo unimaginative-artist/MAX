@@ -105,6 +105,9 @@ export class ToolRegistry {
             } else if (canonicalTool.toLowerCase() === 'web') {
                 if (['search_web', 'google', 'query', 'find'].includes(reqLower)) alias = 'search';
                 else if (['get', 'url', 'download', 'read'].includes(reqLower)) alias = 'fetch';
+                else if (['links', 'extract_links', 'get_links'].includes(reqLower)) alias = 'extractLinks';
+                else if (['tables', 'extract_tables', 'get_tables'].includes(reqLower)) alias = 'extractTables';
+                else if (['spider', 'site_crawl', 'crawl_site'].includes(reqLower)) alias = 'crawl';
             } else if (canonicalTool.toLowerCase() === 'diagnostics') {
                 if (['check', 'inspect', 'health', 'info', 'quick', 'state'].includes(reqLower)) alias = 'status';
                 else if (['scan', 'audit', 'test', 'all'].includes(reqLower)) alias = 'run';
