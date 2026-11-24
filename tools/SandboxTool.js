@@ -287,10 +287,12 @@ export class SandboxManager {
         this.max = max;
         this.repoRoot = path.resolve(options.repoRoot || process.cwd());
         this.containerMode = String(options.containerMode ?? process.env.MAX_SANDBOX_CONTAINER ?? 'auto').toLowerCase();
-        this.defaultImage = options.defaultImage || process.env.MAX_SANDBOX_IMAGE || 'node:22-alpine';
+        this.remoteContainerMode = String(options.remoteContainerMode ?? process.env.MAX_SANDBOX_REMOTE_CONTAINER ?? 'auto').toLowerCase();
+        this.defaultImage = options.defaultImage || process.env.MAX_SANDBOX_IMAGE || 'node:22-bookworm-slim';
         this.preferRemote = options.preferRemote ?? process.env.MAX_SANDBOX_PREFER_REMOTE === 'true';
         this.primeUrl = (options.primeUrl || readDotEnvKey('MAX_PRIME_URL') || 'http://192.168.1.254:3100').replace(/\/$/, '');
         this.primeApiKey = options.primeApiKey ?? readDotEnvKey('MAX_PRIME_API_KEY');
+        this.somaRemoteRoot = options.somaRemoteRoot || null;
         this.fetchImpl = options.fetchImpl || fetch;
         this.execRunner = options.execRunner || ((cmd, args, opts) =>
             execFileAsync(cmd, args, { windowsHide: true, maxBuffer: 16 * 1024 * 1024, ...opts }));
@@ -302,6 +304,7 @@ export class SandboxManager {
         this.browserRenderFn = options.browserRenderFn || ((params) => BrowserTool.actions.renderPage(params));
 
         this._containerCache = { checkedAt: 0, runtime: null, version: null };
+        this._remoteContainerCache = { checkedAt: 0, available: false, version: null };
     }
 
     async detectContainerRuntime(forceRefresh = false) {
@@ -363,13 +366,67 @@ export class SandboxManager {
         }
     }
 
-    async getStatus({ refresh = false } = {}) {
+    async probeRemoteContainer(forceRefresh = false) {
+        if (['false', 'off', 'disabled'].includes(this.remoteContainerMode)) {
+            return { enabled: false, available: false, runtime: null, version: null, url: this.primeUrl || null };
+        }
+        if (!this.primeUrl || !this.primeApiKey) {
+            return { enabled: true, available: false, runtime: null, version: null, url: this.primeUrl || null, reason: 'unconfigured' };
+        }
+        const now = Date.now();
+        if (!forceRefresh && this._remoteContainerCache.checkedAt && (now - this._remoteContainerCache.checkedAt < 60_000)) {
+            return {
+                enabled: true,
+                available: this._remoteContainerCache.available,
+                runtime: this._remoteContainerCache.available ? 'docker' : null,
+                version: this._remoteContainerCache.version,
+                defaultImage: this.defaultImage,
+                url: this.primeUrl
+            };
+        }
+
+        const marker = `__MAX_REMOTE_SBX_${crypto.randomBytes(6).toString('hex')}__`;
+        const code = [
+            `import { execFileSync } from 'node:child_process';`,
+            `let ver = null;`,
+            `try { ver = execFileSync('docker', ['info', '--format', '{{.ServerVersion}}'], { encoding: 'utf8', windowsHide: true, timeout: 4000 }).trim(); } catch {}`,
+            `console.log(${JSON.stringify(marker)} + JSON.stringify({ available: Boolean(ver), version: ver || null }));`
+        ].join('\n');
+
+        const dispatched = await this._dispatchRemoteCode(code, marker, 10_000);
+        const available = Boolean(dispatched.ok && dispatched.data?.available);
+        const version = dispatched.data?.version || null;
+        this._remoteContainerCache = { checkedAt: now, available, version };
+        return {
+            enabled: true,
+            available,
+            runtime: available ? 'docker' : null,
+            version,
+            defaultImage: this.defaultImage,
+            url: this.primeUrl
+        };
+    }
+
+    async getStatus({ refresh = false, probeRemoteDocker = false } = {}) {
         const [container, machineA] = await Promise.all([
             this.detectContainerRuntime(refresh),
             this.probeMachineA()
         ]);
+        let remoteContainer = {
+            enabled: !['false', 'off', 'disabled'].includes(this.remoteContainerMode),
+            available: this._remoteContainerCache.available,
+            runtime: this._remoteContainerCache.available ? 'docker' : null,
+            version: this._remoteContainerCache.version,
+            defaultImage: this.defaultImage,
+            url: this.primeUrl || null
+        };
+        if ((refresh || probeRemoteDocker) && machineA.available && machineA.configured && remoteContainer.enabled) {
+            remoteContainer = await this.probeRemoteContainer(true);
+        }
+
         let recommendedBackend = 'worktree';
         if (container.available) recommendedBackend = 'container';
+        else if (remoteContainer.available && this.preferRemote) recommendedBackend = 'remote_container';
         else if (this.preferRemote && machineA.available && machineA.configured) recommendedBackend = 'remote_machine_a';
 
         return {
@@ -382,6 +439,7 @@ export class SandboxManager {
                     repoRoot: this.repoRoot
                 },
                 remote_machine_a: machineA,
+                remote_container: remoteContainer,
                 container: {
                     ...container,
                     defaultImage: this.defaultImage
@@ -394,6 +452,7 @@ export class SandboxManager {
         const normalized = String(requested || 'auto').toLowerCase().trim();
         if (['worktree', 'local'].includes(normalized)) return 'worktree';
         if (['remote_machine_a', 'machine_a', 'remote'].includes(normalized)) return 'remote_machine_a';
+        if (['remote_container', 'remote_docker', 'machine_a_container', 'machine_a_docker'].includes(normalized)) return 'remote_container';
         if (['container', 'docker', 'podman'].includes(normalized)) return 'container';
 
         // 'auto' selection
@@ -402,7 +461,10 @@ export class SandboxManager {
         if (useRepoWorktree) return 'worktree';
         if (this.preferRemote) {
             const machineA = await this.probeMachineA();
-            if (machineA.available && machineA.configured) return 'remote_machine_a';
+            if (machineA.available && machineA.configured) {
+                if (this.remoteContainerMode === 'true') return 'remote_container';
+                return 'remote_machine_a';
+            }
         }
         return 'worktree';
     }
@@ -487,6 +549,7 @@ export class SandboxManager {
                 written.push(rel);
             }
 
+            const mountPath = hostDir.replace(/\\/g, '/');
             const args = [
                 'run',
                 '--rm',
@@ -496,7 +559,7 @@ export class SandboxManager {
                 '--pids-limit', '256',
                 '--security-opt', 'no-new-privileges',
                 '--network', allowNetwork ? 'bridge' : 'none',
-                '-v', `${hostDir}:/workspace:rw`,
+                '-v', `${mountPath}:/workspace:rw`,
                 '-w', '/workspace',
                 chosenImage,
                 'sh', '-lc', command
@@ -604,15 +667,60 @@ export class SandboxManager {
             `    child.on('close', code => { clearTimeout(timer); resolve({ exitCode: timedOut ? 124 : (code ?? -1), stdout, stderr, timedOut }); });`,
             `    child.on('error', err => { clearTimeout(timer); resolve({ exitCode: -1, stdout, stderr: stderr + '\\n' + err.message, timedOut }); });`,
             `  });`,
+            `  const clip = (s, n) => s.length <= n ? s : (s.slice(0, Math.floor(n / 2)) + '\\n...[truncated]...\\n' + s.slice(-Math.floor(n / 2)));`,
+            `  out.stdout = clip(out.stdout, 3200); out.stderr = clip(out.stderr, 2000);`,
             `  console.log(cfg.marker + JSON.stringify({ ...out, host: os.hostname(), cpuCores: os.cpus().length, totalMemoryGb: Math.round(os.totalmem() / 1073741824), durationMs: Date.now() - startedAt, cleanedUp: true }));`,
             `} finally {`,
             `  try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}`,
             `}`
         ].join('\n');
 
+        const dispatched = await this._dispatchRemoteCode(remoteHarnessCode, marker, timeoutMs);
+        if (!dispatched.ok) {
+            return {
+                success: false,
+                exitCode: dispatched.exitCode ?? -1,
+                code: dispatched.exitCode ?? -1,
+                backend: 'remote_machine_a',
+                command,
+                ...(dispatched.stdout ? { stdout: dispatched.stdout } : {}),
+                ...(dispatched.stderr ? { stderr: dispatched.stderr } : {}),
+                error: dispatched.error
+            };
+        }
+
+        const parsed = dispatched.data;
+        const ok = !parsed.timedOut && parsed.exitCode === 0;
+        return {
+            success: ok,
+            exitCode: parsed.exitCode,
+            code: parsed.exitCode,
+            backend: 'remote_machine_a',
+            host: parsed.host,
+            cpuCores: parsed.cpuCores,
+            totalMemoryGb: parsed.totalMemoryGb,
+            filesWritten: Object.keys(files),
+            stdout: String(parsed.stdout || '').slice(0, MAX_OUTPUT_CHARS),
+            stderr: String(parsed.stderr || '').slice(0, MAX_OUTPUT_CHARS),
+            ...(ok ? {} : { error: String(parsed.stderr || `Exited with code ${parsed.exitCode}`).trim().slice(0, 2000) }),
+            timedOut: Boolean(parsed.timedOut),
+            durationMs: parsed.durationMs,
+            command,
+            cleanedUp: Boolean(parsed.cleanedUp)
+        };
+    }
+
+    async _dispatchRemoteCode(remoteCode, marker, timeoutMs = 60_000) {
+        if (!this.primeUrl || !this.primeApiKey) {
+            return {
+                ok: false,
+                exitCode: -1,
+                error: 'Machine A credentials missing (MAX_PRIME_URL / MAX_PRIME_API_KEY not configured)'
+            };
+        }
         try {
             const ctrl = new AbortController();
-            const httpTimeout = setTimeout(() => ctrl.abort(), Math.max(10_000, Number(timeoutMs || 60_000) + 10_000));
+            const httpTimeout = setTimeout(() => ctrl.abort(), Math.max(10_000, Number(timeoutMs || 60_000) + 12_000));
             httpTimeout.unref?.();
             const res = await this.fetchImpl(`${this.primeUrl}/api/command`, {
                 method: 'POST',
@@ -626,8 +734,8 @@ export class SandboxManager {
                     action_name: 'run',
                     params: {
                         language: 'js',
-                        code: remoteHarnessCode,
-                        timeoutMs: Math.max(5000, Number(timeoutMs || 60_000) + 5000)
+                        code: remoteCode,
+                        timeoutMs: Math.max(5000, Number(timeoutMs || 60_000) + 8000)
                     }
                 }),
                 signal: ctrl.signal
@@ -635,14 +743,7 @@ export class SandboxManager {
             clearTimeout(httpTimeout);
 
             if (!res.ok) {
-                return {
-                    success: false,
-                    exitCode: -1,
-                    code: -1,
-                    backend: 'remote_machine_a',
-                    command,
-                    error: `Machine A HTTP ${res.status}`
-                };
+                return { ok: false, exitCode: -1, error: `Machine A HTTP ${res.status}` };
             }
 
             const body = await res.json();
@@ -650,46 +751,151 @@ export class SandboxManager {
             const markerIdx = rawStdout.lastIndexOf(marker);
             if (markerIdx === -1) {
                 return {
-                    success: false,
+                    ok: false,
                     exitCode: body.code ?? -1,
-                    code: body.code ?? -1,
-                    backend: 'remote_machine_a',
-                    command,
                     stdout: rawStdout.slice(0, MAX_OUTPUT_CHARS),
                     stderr: String(body.stderr || body.error || '').slice(0, MAX_OUTPUT_CHARS),
                     error: body.error || body.stderr || 'Machine A sandbox did not return structured receipt'
                 };
             }
 
-            const parsed = JSON.parse(rawStdout.slice(markerIdx + marker.length).trim());
-            const ok = !parsed.timedOut && parsed.exitCode === 0;
-            return {
-                success: ok,
-                exitCode: parsed.exitCode,
-                code: parsed.exitCode,
-                backend: 'remote_machine_a',
-                host: parsed.host,
-                cpuCores: parsed.cpuCores,
-                totalMemoryGb: parsed.totalMemoryGb,
-                filesWritten: Object.keys(files),
-                stdout: String(parsed.stdout || '').slice(0, MAX_OUTPUT_CHARS),
-                stderr: String(parsed.stderr || '').slice(0, MAX_OUTPUT_CHARS),
-                ...(ok ? {} : { error: String(parsed.stderr || `Exited with code ${parsed.exitCode}`).trim().slice(0, 2000) }),
-                timedOut: Boolean(parsed.timedOut),
-                durationMs: parsed.durationMs,
-                command,
-                cleanedUp: Boolean(parsed.cleanedUp)
-            };
+            const data = JSON.parse(rawStdout.slice(markerIdx + marker.length).trim());
+            return { ok: true, data };
         } catch (err) {
+            return { ok: false, exitCode: -1, error: `Machine A dispatch failed: ${err.message}` };
+        }
+    }
+
+    async _runRemoteContainer({ command, files, image, allowNetwork = false, memoryLimit = '4g', cpus = '4', timeoutMs = 90_000 }) {
+        if (['false', 'off', 'disabled'].includes(this.remoteContainerMode)) {
             return {
                 success: false,
                 exitCode: -1,
                 code: -1,
-                backend: 'remote_machine_a',
+                backend: 'remote_container',
+                available: false,
                 command,
-                error: `Machine A dispatch failed: ${err.message}`
+                error: 'Remote container backend is disabled (MAX_SANDBOX_REMOTE_CONTAINER=false).'
             };
         }
+
+        const marker = `__MAX_REMOTE_SBX_${crypto.randomBytes(6).toString('hex')}__`;
+        const chosenImage = String(image || this.defaultImage).trim();
+        const memFlag = /^\d+[mg]$/i.test(String(memoryLimit || '')) ? String(memoryLimit) : '4g';
+        const cpuFlag = /^\d+(?:\.\d+)?$/.test(String(cpus || '')) ? String(cpus) : '4';
+        const containerName = `max-rsbx-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+
+        const payloadJson = JSON.stringify({
+            command,
+            files,
+            chosenImage,
+            memFlag,
+            cpuFlag,
+            allowNetwork: Boolean(allowNetwork),
+            containerName,
+            timeoutMs: Math.max(3000, Math.min(300_000, Number(timeoutMs) || 90_000)),
+            marker
+        });
+
+        const remoteDockerCode = [
+            `import fs from 'node:fs';`,
+            `import path from 'node:path';`,
+            `import os from 'node:os';`,
+            `import { spawn, execFileSync } from 'node:child_process';`,
+            `const cfg = ${payloadJson};`,
+            `const checkDocker = () => { try { return execFileSync('docker', ['info', '--format', '{{.ServerVersion}}'], { encoding: 'utf8', windowsHide: true, timeout: 4000 }).trim(); } catch { return ''; } };`,
+            `let dockerVer = checkDocker();`,
+            `if (!dockerVer && fs.existsSync('C:/Program Files/Docker/Docker/Docker Desktop.exe')) {`,
+            `  try { const dd = spawn('C:/Program Files/Docker/Docker/Docker Desktop.exe', [], { detached: true, stdio: 'ignore', windowsHide: true }); dd.unref(); } catch {}`,
+            `  const deadline = Date.now() + 25000;`,
+            `  while (Date.now() < deadline && !dockerVer) { await new Promise(r => setTimeout(r, 1500)); dockerVer = checkDocker(); }`,
+            `}`,
+            `if (!dockerVer) {`,
+            `  console.log(cfg.marker + JSON.stringify({ available: false, exitCode: -1, stderr: 'Docker daemon unavailable on Machine A', host: os.hostname(), cleanedUp: true }));`,
+            `  process.exit(0);`,
+            `}`,
+            `const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'max-rcontainer-'));`,
+            `const startedAt = Date.now();`,
+            `try {`,
+            `  for (const [rel, content] of Object.entries(cfg.files || {})) {`,
+            `    const dest = path.resolve(dir, rel);`,
+            `    const checkRel = path.relative(dir, dest);`,
+            `    if (checkRel.startsWith('..') || path.isAbsolute(checkRel)) throw new Error('Path escape blocked');`,
+            `    fs.mkdirSync(path.dirname(dest), { recursive: true });`,
+            `    fs.writeFileSync(dest, String(content), 'utf8');`,
+            `  }`,
+            `  const mountArg = dir.replace(/\\\\/g, '/') + ':/workspace:rw';`,
+            `  const dockerArgs = ['run', '--rm', '--name', cfg.containerName, '--memory', cfg.memFlag, '--cpus', cfg.cpuFlag, '--pids-limit', '256', '--security-opt', 'no-new-privileges', '--network', cfg.allowNetwork ? 'bridge' : 'none', '-v', mountArg, '-w', '/workspace', cfg.chosenImage, 'sh', '-lc', cfg.command];`,
+            `  const out = await new Promise((resolve) => {`,
+            `    const child = spawn('docker', dockerArgs, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });`,
+            `    let stdout = ''; let stderr = ''; let timedOut = false;`,
+            `    const timer = setTimeout(() => { timedOut = true; try { execFileSync('docker', ['kill', cfg.containerName], { windowsHide: true, timeout: 4000 }); } catch {} try { child.kill('SIGKILL'); } catch {} }, cfg.timeoutMs);`,
+            `    child.stdout.on('data', d => { if (stdout.length < 32000) stdout += d.toString('utf8'); });`,
+            `    child.stderr.on('data', d => { if (stderr.length < 32000) stderr += d.toString('utf8'); });`,
+            `    child.on('close', code => { clearTimeout(timer); resolve({ exitCode: timedOut ? 124 : (code ?? -1), stdout, stderr, timedOut }); });`,
+            `    child.on('error', err => { clearTimeout(timer); resolve({ exitCode: -1, stdout, stderr: stderr + '\\n' + err.message, timedOut }); });`,
+            `  });`,
+            `  const clip = (s, n) => s.length <= n ? s : (s.slice(0, Math.floor(n / 2)) + '\\n...[truncated]...\\n' + s.slice(-Math.floor(n / 2)));`,
+            `  out.stdout = clip(out.stdout, 3200); out.stderr = clip(out.stderr, 2000);`,
+            `  console.log(cfg.marker + JSON.stringify({ available: true, dockerVersion: dockerVer, ...out, host: os.hostname(), cpuCores: os.cpus().length, durationMs: Date.now() - startedAt, cleanedUp: true }));`,
+            `} finally {`,
+            `  try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}`,
+            `}`
+        ].join('\n');
+
+        const dispatched = await this._dispatchRemoteCode(remoteDockerCode, marker, Number(timeoutMs || 90_000) + 25_000);
+        if (!dispatched.ok) {
+            return {
+                success: false,
+                exitCode: dispatched.exitCode ?? -1,
+                code: dispatched.exitCode ?? -1,
+                backend: 'remote_container',
+                command,
+                error: dispatched.error
+            };
+        }
+
+        const parsed = dispatched.data;
+        if (parsed.available === false) {
+            return {
+                success: false,
+                exitCode: -1,
+                code: -1,
+                backend: 'remote_container',
+                available: false,
+                host: parsed.host || null,
+                command,
+                error: parsed.stderr || 'Docker daemon is not available on Machine A'
+            };
+        }
+
+        this._remoteContainerCache = {
+            checkedAt: Date.now(),
+            available: true,
+            version: parsed.dockerVersion || null
+        };
+
+        const ok = !parsed.timedOut && parsed.exitCode === 0;
+        return {
+            success: ok,
+            exitCode: parsed.exitCode,
+            code: parsed.exitCode,
+            backend: 'remote_container',
+            runtime: 'docker',
+            dockerVersion: parsed.dockerVersion || null,
+            image: chosenImage,
+            network: allowNetwork ? 'bridge' : 'none',
+            host: parsed.host,
+            cpuCores: parsed.cpuCores,
+            filesWritten: Object.keys(files),
+            stdout: String(parsed.stdout || '').slice(0, MAX_OUTPUT_CHARS),
+            stderr: String(parsed.stderr || '').slice(0, MAX_OUTPUT_CHARS),
+            ...(ok ? {} : { error: String(parsed.stderr || `Container exited with code ${parsed.exitCode}`).trim().slice(0, 2000) }),
+            timedOut: Boolean(parsed.timedOut),
+            durationMs: parsed.durationMs,
+            command,
+            cleanedUp: Boolean(parsed.cleanedUp)
+        };
     }
 
     async run(params = {}) {
@@ -701,6 +907,17 @@ export class SandboxManager {
 
             if (backend === 'container') {
                 return await this._runContainer({
+                    command,
+                    files,
+                    image: params.image,
+                    allowNetwork: Boolean(params.allowNetwork),
+                    memoryLimit: params.memoryLimit,
+                    cpus: params.cpus,
+                    timeoutMs
+                });
+            }
+            if (backend === 'remote_container') {
+                return await this._runRemoteContainer({
                     command,
                     files,
                     image: params.image,
@@ -730,6 +947,258 @@ export class SandboxManager {
                 useRepoWorktree: true,
                 timeoutMs
             });
+        } catch (err) {
+            return { success: false, exitCode: -1, code: -1, error: err.message };
+        }
+    }
+
+    async inspectSoma(params = {}) {
+        try {
+            const relFile = params.filePath ? String(params.filePath).replace(/\\/g, '/').replace(/^\.\//, '') : null;
+            if (relFile) {
+                if (path.isAbsolute(relFile) || /^[a-zA-Z]:/.test(relFile) || relFile.split('/').some(s => !s || s === '..' || s === '.')) {
+                    return { success: false, error: `Invalid SOMA relative path: ${params.filePath}` };
+                }
+                const base = path.basename(relFile);
+                if (/^(?:\.env|.*(?:api[-_]?key|secret|credential|private[-_]?key|token).*)/i.test(base) && !/\.(?:js|mjs|cjs|ts|md)$/i.test(base)) {
+                    return { success: false, error: `Refusing to read sensitive SOMA config/secret file: ${relFile}` };
+                }
+            }
+
+            if (relFile) {
+                const reqStart = Math.max(1, Number(params.startLine) || 1);
+                const reqEnd = Math.max(reqStart, Math.min(reqStart + 799, Number(params.endLine) || (reqStart + 199)));
+                const pageLines = 70;
+                const chunks = [];
+                let totalLines = 0;
+                let curStart = reqStart;
+
+                while (curStart <= reqEnd) {
+                    const curEnd = Math.min(reqEnd, curStart + pageLines - 1);
+                    const marker = `__MAX_REMOTE_SBX_${crypto.randomBytes(6).toString('hex')}__`;
+                    const cfgJson = JSON.stringify({
+                        somaRootOverride: this.somaRemoteRoot,
+                        filePath: relFile,
+                        startLine: curStart,
+                        endLine: curEnd,
+                        marker
+                    });
+                    const readCode = [
+                        `import fs from 'node:fs';`,
+                        `import path from 'node:path';`,
+                        `const cfg = ${cfgJson};`,
+                        `const somaRoot = path.resolve(cfg.somaRootOverride || path.resolve(process.cwd(), '..', 'SOMA'));`,
+                        `if (!fs.existsSync(somaRoot)) { console.log(cfg.marker + JSON.stringify({ ok: false, error: 'SOMA root not found at ' + somaRoot })); process.exit(0); }`,
+                        `const full = path.resolve(somaRoot, cfg.filePath);`,
+                        `const r = path.relative(somaRoot, full);`,
+                        `if (r.startsWith('..') || path.isAbsolute(r)) { console.log(cfg.marker + JSON.stringify({ ok: false, error: 'Path escape blocked' })); process.exit(0); }`,
+                        `if (!fs.existsSync(full) || !fs.statSync(full).isFile()) { console.log(cfg.marker + JSON.stringify({ ok: false, error: 'File not found: ' + cfg.filePath })); process.exit(0); }`,
+                        `const lines = fs.readFileSync(full, 'utf8').split(/\\r?\\n/);`,
+                        `const slice = lines.slice(cfg.startLine - 1, cfg.endLine).join('\\n').slice(0, 5200);`,
+                        `console.log(cfg.marker + JSON.stringify({ ok: true, mode: 'read', filePath: cfg.filePath, totalLines: lines.length, startLine: cfg.startLine, endLine: Math.min(lines.length, cfg.endLine), content: slice }));`
+                    ].join('\n');
+
+                    const dispatched = await this._dispatchRemoteCode(readCode, marker, 15_000);
+                    if (!dispatched.ok) return { success: false, error: dispatched.error };
+                    if (!dispatched.data?.ok) return { success: false, error: dispatched.data?.error || 'inspect_soma read failed' };
+                    totalLines = dispatched.data.totalLines;
+                    chunks.push(dispatched.data.content || '');
+                    if (curEnd >= totalLines) break;
+                    curStart = curEnd + 1;
+                }
+
+                return {
+                    success: true,
+                    backend: 'remote_machine_a',
+                    ok: true,
+                    mode: 'read',
+                    filePath: relFile,
+                    totalLines,
+                    startLine: reqStart,
+                    endLine: Math.min(totalLines, reqEnd),
+                    content: chunks.join('\n')
+                };
+            }
+
+            const marker = `__MAX_REMOTE_SBX_${crypto.randomBytes(6).toString('hex')}__`;
+            const cfgJson = JSON.stringify({
+                somaRootOverride: this.somaRemoteRoot,
+                pattern: params.pattern ? String(params.pattern).slice(0, 200) : null,
+                dir: String(params.dir || 'arbiters').replace(/\\/g, '/').replace(/^\.\//, ''),
+                marker
+            });
+
+            const code = [
+                `import fs from 'node:fs';`,
+                `import path from 'node:path';`,
+                `const cfg = ${cfgJson};`,
+                `const somaRoot = path.resolve(cfg.somaRootOverride || path.resolve(process.cwd(), '..', 'SOMA'));`,
+                `if (!fs.existsSync(somaRoot)) { console.log(cfg.marker + JSON.stringify({ ok: false, error: 'SOMA root not found at ' + somaRoot })); process.exit(0); }`,
+                `const targetDir = path.resolve(somaRoot, cfg.dir);`,
+                `const r = path.relative(somaRoot, targetDir);`,
+                `if (r.startsWith('..') || path.isAbsolute(r)) { console.log(cfg.marker + JSON.stringify({ ok: false, error: 'Path escape blocked' })); process.exit(0); }`,
+                `if (!fs.existsSync(targetDir)) { console.log(cfg.marker + JSON.stringify({ ok: false, error: 'Directory not found: ' + cfg.dir })); process.exit(0); }`,
+                `const matches = []; const filesListed = [];`,
+                `const walk = (d) => {`,
+                `  for (const ent of fs.readdirSync(d, { withFileTypes: true })) {`,
+                `    if (['node_modules', '.git', 'graphify-out', 'dist', 'build', 'coverage'].includes(ent.name) || ent.name.startsWith('.env')) continue;`,
+                `    const fp = path.join(d, ent.name);`,
+                `    const rel = path.relative(somaRoot, fp).replace(/\\\\/g, '/');`,
+                `    if (ent.isDirectory()) { if (filesListed.length < 400) walk(fp); }`,
+                `    else if (/\\.(?:js|mjs|cjs|ts|json)$/i.test(ent.name)) {`,
+                `      filesListed.push(rel);`,
+                `      if (cfg.pattern && matches.length < 20) {`,
+                `        const txt = fs.readFileSync(fp, 'utf8');`,
+                `        const needle = cfg.pattern.toLowerCase();`,
+                `        txt.split(/\\r?\\n/).forEach((ln, idx) => { if (matches.length < 20 && ln.toLowerCase().includes(needle)) matches.push({ file: rel, line: idx + 1, text: ln.trim().slice(0, 100) }); });`,
+                `      }`,
+                `    }`,
+                `  }`,
+                `};`,
+                `walk(targetDir);`,
+                `const filteredFiles = cfg.pattern ? [...new Set(matches.map(m => m.file))] : filesListed.slice(0, 35);`,
+                `console.log(cfg.marker + JSON.stringify({ ok: true, mode: cfg.pattern ? 'grep' : 'list', dir: cfg.dir, totalFiles: filesListed.length, files: filteredFiles, matches }));`
+            ].join('\n');
+
+            const dispatched = await this._dispatchRemoteCode(code, marker, 20_000);
+            if (!dispatched.ok) {
+                return { success: false, error: dispatched.error };
+            }
+            if (!dispatched.data?.ok) {
+                return { success: false, error: dispatched.data?.error || 'inspect_soma failed' };
+            }
+            return { success: true, backend: 'remote_machine_a', ...dispatched.data };
+        } catch (err) {
+            return { success: false, error: err.message };
+        }
+    }
+
+    async verifySoma(params = {}) {
+        try {
+            const files = validateSandboxFiles(params.files || {});
+            if (Object.keys(files).length === 0) {
+                return { success: false, exitCode: -1, code: -1, error: 'verify_soma requires at least one candidate file in files' };
+            }
+            const extraCommand = params.command ? assertSafeSandboxCommand(params.command) : '';
+            const timeoutMs = Math.max(3000, Math.min(300_000, Number(params.timeoutMs) || 90_000));
+            const includeDirs = Array.isArray(params.includeDirs)
+                ? params.includeDirs.map(d => String(d).replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')).filter(Boolean).slice(0, 8)
+                : ['core'];
+
+            const marker = `__MAX_REMOTE_SBX_${crypto.randomBytes(6).toString('hex')}__`;
+            const cfgJson = JSON.stringify({
+                somaRootOverride: this.somaRemoteRoot,
+                files,
+                includeDirs,
+                extraCommand,
+                timeoutMs,
+                marker
+            });
+
+            const code = [
+                `import fs from 'node:fs';`,
+                `import path from 'node:path';`,
+                `import os from 'node:os';`,
+                `import { spawn, execFileSync } from 'node:child_process';`,
+                `const cfg = ${cfgJson};`,
+                `const somaRoot = path.resolve(cfg.somaRootOverride || path.resolve(process.cwd(), '..', 'SOMA'));`,
+                `if (!fs.existsSync(somaRoot)) { console.log(cfg.marker + JSON.stringify({ ok: false, error: 'SOMA root not found at ' + somaRoot })); process.exit(0); }`,
+                `const sbxDir = fs.mkdtempSync(path.join(os.tmpdir(), 'max-soma-sbx-'));`,
+                `const nmLink = path.join(sbxDir, 'node_modules');`,
+                `const startedAt = Date.now();`,
+                `const copyDirSafe = (srcDir, destDir) => {`,
+                `  if (!fs.existsSync(srcDir)) return;`,
+                `  fs.mkdirSync(destDir, { recursive: true });`,
+                `  for (const ent of fs.readdirSync(srcDir, { withFileTypes: true })) {`,
+                `    if (['node_modules', '.git', '.soma', 'logs', 'data', 'graphify-out', 'dist', 'build', 'coverage'].includes(ent.name) || ent.name.endsWith('.db')) continue;`,
+                `    const s = path.join(srcDir, ent.name); const d = path.join(destDir, ent.name);`,
+                `    if (ent.isDirectory()) copyDirSafe(s, d);`,
+                `    else if (ent.isFile() && fs.statSync(s).size < 2 * 1024 * 1024) fs.copyFileSync(s, d);`,
+                `  }`,
+                `};`,
+                `try {`,
+                `  if (fs.existsSync(path.join(somaRoot, 'package.json'))) fs.copyFileSync(path.join(somaRoot, 'package.json'), path.join(sbxDir, 'package.json'));`,
+                `  const realNm = path.join(somaRoot, 'node_modules');`,
+                `  if (fs.existsSync(realNm)) fs.symlinkSync(realNm, nmLink, process.platform === 'win32' ? 'junction' : 'dir');`,
+                `  const dirsToCopy = new Set(cfg.includeDirs || []);`,
+                `  for (const rel of Object.keys(cfg.files)) { const top = rel.split('/')[0]; if (top && top !== rel) dirsToCopy.add(top); }`,
+                `  for (const d of dirsToCopy) {`,
+                `    const clean = d.replace(/\\.\\./g, '');`,
+                `    if (clean && clean !== 'node_modules') copyDirSafe(path.join(somaRoot, clean), path.join(sbxDir, clean));`,
+                `  }`,
+                `  const lineDeltas = []; const syntaxChecks = [];`,
+                `  for (const [rel, content] of Object.entries(cfg.files)) {`,
+                `    const origPath = path.resolve(somaRoot, rel);`,
+                `    const origLines = fs.existsSync(origPath) ? fs.readFileSync(origPath, 'utf8').split(/\\r?\\n/).filter(l => l.trim()).length : 0;`,
+                `    const candLines = String(content).split(/\\r?\\n/).filter(l => l.trim()).length;`,
+                `    const dropPct = origLines > 0 ? Number((((origLines - candLines) / origLines) * 100).toFixed(2)) : 0;`,
+                `    lineDeltas.push({ file: rel, origNonEmptyLines: origLines, candNonEmptyLines: candLines, dropPct, truncationSuspected: origLines >= 20 && dropPct > 15 });`,
+                `    const dest = path.resolve(sbxDir, rel);`,
+                `    fs.mkdirSync(path.dirname(dest), { recursive: true });`,
+                `    fs.writeFileSync(dest, String(content), 'utf8');`,
+                `    if (/\\.(?:js|mjs|cjs)$/i.test(rel)) {`,
+                `      try { execFileSync(process.execPath, ['--check', dest], { encoding: 'utf8', windowsHide: true, timeout: 10000 }); syntaxChecks.push({ file: rel, passed: true }); }`,
+                `      catch (e) { syntaxChecks.push({ file: rel, passed: false, error: (e.stderr || e.message).toString().trim().slice(0, 600) }); }`,
+                `    }`,
+                `  }`,
+                `  const syntaxFailed = syntaxChecks.find(c => !c.passed);`,
+                `  const truncated = lineDeltas.find(d => d.truncationSuspected);`,
+                `  if (syntaxFailed || truncated) {`,
+                `    console.log(cfg.marker + JSON.stringify({ ok: true, passed: false, exitCode: 1, syntaxChecks, lineDeltas, stdout: '', stderr: syntaxFailed ? ('Syntax error in ' + syntaxFailed.file + ': ' + syntaxFailed.error) : ('Anti-truncation guard triggered on ' + truncated.file + ' (' + truncated.dropPct + '% drop)'), durationMs: Date.now() - startedAt, cleanedUp: true }));`,
+                `    process.exit(0);`,
+                `  }`,
+                `  let cmdOut = { exitCode: 0, stdout: 'Syntax & anti-truncation checks passed', stderr: '', timedOut: false };`,
+                `  if (cfg.extraCommand) {`,
+                `    const secretRe = /(?:_KEY|_TOKEN|_SECRET|_PASSWORD|_WEBHOOK|_CREDENTIAL|DATABASE_URL|PRIVATE_KEY|COOKIE|SESSION_SECRET)$/i;`,
+                `    const cleanEnv = {};`,
+                `    for (const [k, v] of Object.entries(process.env)) { if (v != null && !secretRe.test(k)) cleanEnv[k] = String(v); }`,
+                `    const nodeBin = path.dirname(process.execPath); const pk = Object.keys(cleanEnv).find(k => k.toUpperCase() === 'PATH') || 'PATH'; cleanEnv[pk] = cleanEnv[pk] ? (nodeBin + path.delimiter + cleanEnv[pk]) : nodeBin;`,
+                `    cleanEnv.CI = 'true'; cleanEnv.MAX_SANDBOX = '1';`,
+                `    cmdOut = await new Promise((resolve) => {`,
+                `      const child = spawn(cfg.extraCommand, [], { shell: true, cwd: sbxDir, env: cleanEnv, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });`,
+                `      let stdout = ''; let stderr = ''; let timedOut = false;`,
+                `      const timer = setTimeout(() => { timedOut = true; try { if (process.platform === 'win32') execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }); else child.kill('SIGKILL'); } catch {} }, cfg.timeoutMs);`,
+                `      child.stdout.on('data', d => { if (stdout.length < 32000) stdout += d.toString('utf8'); });`,
+                `      child.stderr.on('data', d => { if (stderr.length < 32000) stderr += d.toString('utf8'); });`,
+                `      child.on('close', c => { clearTimeout(timer); resolve({ exitCode: timedOut ? 124 : (c ?? -1), stdout, stderr, timedOut }); });`,
+                `      child.on('error', err => { clearTimeout(timer); resolve({ exitCode: -1, stdout, stderr: stderr + '\\n' + err.message, timedOut }); });`,
+                `    });`,
+                `  }`,
+                `  const clip = (s, n) => s.length <= n ? s : (s.slice(0, Math.floor(n / 2)) + '\\n...[truncated]...\\n' + s.slice(-Math.floor(n / 2)));`,
+                `  cmdOut.stdout = clip(cmdOut.stdout || '', 2800); cmdOut.stderr = clip(cmdOut.stderr || '', 1600);`,
+                `  console.log(cfg.marker + JSON.stringify({ ok: true, passed: !cmdOut.timedOut && cmdOut.exitCode === 0, ...cmdOut, syntaxChecks, lineDeltas, host: os.hostname(), durationMs: Date.now() - startedAt, cleanedUp: true }));`,
+                `} finally {`,
+                `  try { if (fs.existsSync(nmLink) && fs.lstatSync(nmLink).isSymbolicLink()) fs.unlinkSync(nmLink); } catch {}`,
+                `  try { fs.rmSync(sbxDir, { recursive: true, force: true }); } catch {}`,
+                `}`
+            ].join('\n');
+
+            const dispatched = await this._dispatchRemoteCode(code, marker, timeoutMs + 15_000);
+            if (!dispatched.ok) {
+                return { success: false, exitCode: -1, code: -1, error: dispatched.error };
+            }
+            const parsed = dispatched.data;
+            if (!parsed.ok) {
+                return { success: false, exitCode: -1, code: -1, error: parsed.error || 'verify_soma failed' };
+            }
+            const ok = Boolean(parsed.passed);
+            return {
+                success: ok,
+                exitCode: parsed.exitCode ?? (ok ? 0 : 1),
+                code: parsed.exitCode ?? (ok ? 0 : 1),
+                backend: 'remote_machine_a',
+                isolation: 'soma_staging_sandbox',
+                host: parsed.host || null,
+                filesWritten: Object.keys(files),
+                syntaxChecks: parsed.syntaxChecks || [],
+                lineDeltas: parsed.lineDeltas || [],
+                stdout: String(parsed.stdout || '').slice(0, MAX_OUTPUT_CHARS),
+                stderr: String(parsed.stderr || '').slice(0, MAX_OUTPUT_CHARS),
+                ...(ok ? {} : { error: String(parsed.stderr || 'SOMA verification failed').trim().slice(0, 2000) }),
+                command: extraCommand || `node --check ${Object.keys(files).join(' ')}`,
+                durationMs: parsed.durationMs,
+                cleanedUp: Boolean(parsed.cleanedUp)
+            };
         } catch (err) {
             return { success: false, exitCode: -1, code: -1, error: err.message };
         }
@@ -846,16 +1315,20 @@ export function createSandboxTool(max = null, options = {}) {
     return {
         name: 'sandbox',
         manager,
-        description: `Execute untrusted or candidate code, run isolated repository checks, offload heavy builds to Machine A (32 cores / 34GB RAM), or launch ephemeral web app previews without touching MAX's live workspace.
+        description: `Execute untrusted or candidate code, run Linux Docker containers remotely on Machine A (Docker 29.8.1 / 32 cores / 34GB RAM), verify MAX or SOMA RSI candidate patches safely, or launch ephemeral web app previews without touching live workspaces.
 Actions:
-  - status: {} -> inspect worktree, remote_machine_a, and container (Podman/Docker) availability
-  - run: { command, code, language, files, backend: "auto"|"worktree"|"remote_machine_a"|"container", useRepoWorktree, allowNetwork, timeoutMs }
-  - verify_repo: { files: {"path/to/file.js":"..."}, command: "node --check ...", timeoutMs } -> test candidate edits in an isolated git worktree
+  - status: { refresh } -> inspect worktree, remote_machine_a, remote_container (Machine A Docker), and local container availability
+  - run: { command, code, language, files, backend: "auto"|"worktree"|"remote_machine_a"|"remote_container"|"container", useRepoWorktree, allowNetwork, memoryLimit, cpus, timeoutMs }
+  - verify_repo: { files: {"path/to/file.js":"..."}, command: "node --check ...", timeoutMs } -> test MAX candidate edits in an isolated git worktree
+  - inspect_soma: { filePath, pattern, dir, startLine, endLine } -> read or grep SOMA source files on Machine A safely
+  - verify_soma: { files: {"arbiters/Foo.js":"..."}, command, includeDirs, timeoutMs } -> stage & test candidate SOMA RSI upgrades in an isolated Machine A sandbox with syntax + anti-truncation guards
   - preview_web: { files: {"index.html":"..."}, startCommand, urlPath, waitReadyMs } -> boot an ephemeral localhost server, render via Playwright/HTTP, and auto-clean`,
         actions: {
             status: (args = {}) => manager.getStatus(args),
             run: (args = {}) => manager.run(args),
             verify_repo: (args = {}) => manager.verifyRepo(args),
+            inspect_soma: (args = {}) => manager.inspectSoma(args),
+            verify_soma: (args = {}) => manager.verifySoma(args),
             preview_web: (args = {}) => manager.previewWeb(args)
         }
     };

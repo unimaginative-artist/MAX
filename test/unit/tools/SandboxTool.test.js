@@ -316,4 +316,133 @@ describe('SandboxTool — 3-Backend Zero-Theatre Execution & Preview', () => {
             expect(check.checks).toEqual(['node --check core/Feature.js']);
         });
     });
+
+    describe('6. Remote Linux Docker container (Machine A) & Cross-Machine SOMA RSI Sandbox', () => {
+        test('remote_container dispatches isolated Docker run on Machine A and caches Docker 29.8.1 telemetry', async () => {
+            const fetchMock = jest.fn(async (url, opts) => {
+                if (url.endsWith('/health')) {
+                    return { ok: true, status: 200, json: async () => ({ status: 'healthy', ready: true }) };
+                }
+                const body = JSON.parse(opts.body);
+                const code = body.params.code;
+                expect(code).toContain('no-new-privileges');
+                expect(code).toContain('node:22-bookworm-slim');
+                const markerMatch = code.match(/"marker":"(__MAX_REMOTE_SBX_[a-f0-9]+__)"/);
+                expect(markerMatch).toBeTruthy();
+                const receipt = {
+                    available: true,
+                    dockerVersion: '29.8.1',
+                    exitCode: 0,
+                    stdout: 'linux-wsl2-container-ok\n',
+                    stderr: '',
+                    timedOut: false,
+                    host: 'SOMA',
+                    cpuCores: 32,
+                    durationMs: 390,
+                    cleanedUp: true
+                };
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => ({
+                        success: true,
+                        code: 0,
+                        stdout: `${markerMatch[1]}${JSON.stringify(receipt)}\n`
+                    })
+                };
+            });
+
+            const tool = createSandboxTool({ nodeId: 'machine_b' }, {
+                containerMode: 'false',
+                remoteContainerMode: 'true',
+                preferRemote: true,
+                primeUrl: 'http://192.168.1.254:3100',
+                primeApiKey: 'test-prime-key',
+                fetchImpl: fetchMock
+            });
+
+            const res = await tool.actions.run({
+                backend: 'auto',
+                files: { 'verify.mjs': 'console.log("linux-wsl2-container-ok");' },
+                command: 'node verify.mjs'
+            });
+
+            expect(res.success).toBe(true);
+            expect(res.backend).toBe('remote_container');
+            expect(res.runtime).toBe('docker');
+            expect(res.dockerVersion).toBe('29.8.1');
+            expect(res.image).toBe('node:22-bookworm-slim');
+            expect(res.network).toBe('none');
+            expect(res.stdout).toContain('linux-wsl2-container-ok');
+
+            const st = await tool.actions.status();
+            expect(st.backends.remote_container.available).toBe(true);
+            expect(st.backends.remote_container.version).toBe('29.8.1');
+            expect(st.recommendedBackend).toBe('remote_container');
+        });
+
+        test('inspect_soma blocks secret/traversal paths and verify_soma enforces syntax & anti-truncation checks', async () => {
+            const fetchMock = jest.fn(async (_url, opts) => {
+                const body = JSON.parse(opts.body);
+                const code = body.params.code;
+                const markerMatch = code.match(/(__MAX_REMOTE_SBX_[a-f0-9]+__)/);
+                const marker = markerMatch[1];
+
+                if (code.includes('soma_staging_sandbox') || code.includes('max-soma-sbx-')) {
+                    const fakeVerify = {
+                        ok: true,
+                        passed: true,
+                        exitCode: 0,
+                        stdout: 'SOMA unit test green\n',
+                        stderr: '',
+                        timedOut: false,
+                        syntaxChecks: [{ file: 'arbiters/SampleArbiter.js', passed: true }],
+                        lineDeltas: [{ file: 'arbiters/SampleArbiter.js', origNonEmptyLines: 40, candNonEmptyLines: 44, dropPct: -10, truncationSuspected: false }],
+                        host: 'SOMA',
+                        durationMs: 112,
+                        cleanedUp: true
+                    };
+                    return { ok: true, status: 200, json: async () => ({ stdout: `${marker}${JSON.stringify(fakeVerify)}` }) };
+                }
+
+                const fakeRead = {
+                    ok: true,
+                    mode: 'read',
+                    filePath: 'arbiters/SampleArbiter.js',
+                    totalLines: 40,
+                    startLine: 1,
+                    endLine: 40,
+                    content: 'export class SampleArbiter {}'
+                };
+                return { ok: true, status: 200, json: async () => ({ stdout: `${marker}${JSON.stringify(fakeRead)}` }) };
+            });
+
+            const tool = createSandboxTool(null, {
+                containerMode: 'false',
+                primeUrl: 'http://192.168.1.254:3100',
+                primeApiKey: 'test-prime-key',
+                fetchImpl: fetchMock
+            });
+
+            const blockedEnv = await tool.actions.inspect_soma({ filePath: '.env' });
+            expect(blockedEnv.success).toBe(false);
+            expect(blockedEnv.error).toMatch(/sensitive/i);
+
+            const blockedTraverse = await tool.actions.inspect_soma({ filePath: '../MAX/.env' });
+            expect(blockedTraverse.success).toBe(false);
+
+            const readRes = await tool.actions.inspect_soma({ filePath: 'arbiters/SampleArbiter.js' });
+            expect(readRes.success).toBe(true);
+            expect(readRes.content).toContain('SampleArbiter');
+
+            const verifyRes = await tool.actions.verify_soma({
+                files: { 'arbiters/SampleArbiter.js': 'export class SampleArbiter { run() { return true; } }\n' },
+                command: 'node --check arbiters/SampleArbiter.js'
+            });
+            expect(verifyRes.success).toBe(true);
+            expect(verifyRes.isolation).toBe('soma_staging_sandbox');
+            expect(verifyRes.syntaxChecks[0].passed).toBe(true);
+            expect(verifyRes.lineDeltas[0].truncationSuspected).toBe(false);
+        });
+    });
 });

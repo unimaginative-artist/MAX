@@ -2422,7 +2422,7 @@ Actions:
         if (mode === 'inspect') {
             // Inspection mode requires at least one successful host-observed inspection tool (observation.record alone is never sufficient)
             const hasInspectionEvidence = toolResults.some(r =>
-                r.success && r.tool !== 'observation' && ['grep', 'read', 'list', 'exists', 'search', 'fetch', 'quick', 'run', 'system_health', 'status', 'diff', 'log', 'verify_repo', 'preview_web'].includes(r.action)
+                r.success && r.tool !== 'observation' && ['grep', 'read', 'list', 'exists', 'search', 'fetch', 'quick', 'run', 'system_health', 'status', 'diff', 'log', 'verify_repo', 'preview_web', 'inspect_soma', 'verify_soma'].includes(r.action)
             );
             if (!hasInspectionEvidence && passedVerification) {
                 passedVerification = false;
