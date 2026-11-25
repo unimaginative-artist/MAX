@@ -1104,27 +1104,34 @@ export class SandboxManager {
                 `const somaRoot = path.resolve(cfg.somaRootOverride || path.resolve(process.cwd(), '..', 'SOMA'));`,
                 `if (!fs.existsSync(somaRoot)) { console.log(cfg.marker + JSON.stringify({ ok: false, error: 'SOMA root not found at ' + somaRoot })); process.exit(0); }`,
                 `const sbxDir = fs.mkdtempSync(path.join(os.tmpdir(), 'max-soma-sbx-'));`,
-                `const nmLink = path.join(sbxDir, 'node_modules');`,
+                `const createdLinks = [];`,
                 `const startedAt = Date.now();`,
                 `const copyDirSafe = (srcDir, destDir) => {`,
                 `  if (!fs.existsSync(srcDir)) return;`,
                 `  fs.mkdirSync(destDir, { recursive: true });`,
                 `  for (const ent of fs.readdirSync(srcDir, { withFileTypes: true })) {`,
-                `    if (['node_modules', '.git', '.soma', 'logs', 'data', 'graphify-out', 'dist', 'build', 'coverage'].includes(ent.name) || ent.name.endsWith('.db')) continue;`,
+                `    if (['node_modules', '.git', '.soma', 'logs', 'data', 'graphify-out', 'dist', 'build', 'coverage', 'backup-unused'].includes(ent.name) || ent.name.endsWith('.db')) continue;`,
                 `    const s = path.join(srcDir, ent.name); const d = path.join(destDir, ent.name);`,
-                `    if (ent.isDirectory()) copyDirSafe(s, d);`,
-                `    else if (ent.isFile() && fs.statSync(s).size < 2 * 1024 * 1024) fs.copyFileSync(s, d);`,
+                `    try {`,
+                `      if (ent.isDirectory()) copyDirSafe(s, d);`,
+                `      else { const st = fs.statSync(s); if (st.isFile() && st.size < 2 * 1024 * 1024) fs.writeFileSync(d, fs.readFileSync(s)); }`,
+                `    } catch {}`,
                 `  }`,
                 `};`,
                 `try {`,
                 `  if (fs.existsSync(path.join(somaRoot, 'package.json'))) fs.copyFileSync(path.join(somaRoot, 'package.json'), path.join(sbxDir, 'package.json'));`,
-                `  const realNm = path.join(somaRoot, 'node_modules');`,
-                `  if (fs.existsSync(realNm)) fs.symlinkSync(realNm, nmLink, process.platform === 'win32' ? 'junction' : 'dir');`,
-                `  const dirsToCopy = new Set(cfg.includeDirs || []);`,
+                `  const dirsToCopy = new Set();`,
                 `  for (const rel of Object.keys(cfg.files)) { const top = rel.split('/')[0]; if (top && top !== rel) dirsToCopy.add(top); }`,
                 `  for (const d of dirsToCopy) {`,
                 `    const clean = d.replace(/\\.\\./g, '');`,
                 `    if (clean && clean !== 'node_modules') copyDirSafe(path.join(somaRoot, clean), path.join(sbxDir, clean));`,
+                `  }`,
+                `  for (const ent of fs.readdirSync(somaRoot, { withFileTypes: true })) {`,
+                `    if (!ent.isDirectory() && !ent.isSymbolicLink()) continue;`,
+                `    if (['.git', '.soma', 'logs', 'data'].includes(ent.name) || dirsToCopy.has(ent.name)) continue;`,
+                `    const srcSub = path.join(somaRoot, ent.name);`,
+                `    const linkTarget = path.join(sbxDir, ent.name);`,
+                `    try { if (fs.statSync(srcSub).isDirectory() && !fs.existsSync(linkTarget)) { fs.symlinkSync(srcSub, linkTarget, process.platform === 'win32' ? 'junction' : 'dir'); createdLinks.push(linkTarget); } } catch {}`,
                 `  }`,
                 `  const lineDeltas = []; const syntaxChecks = [];`,
                 `  for (const [rel, content] of Object.entries(cfg.files)) {`,
@@ -1168,7 +1175,7 @@ export class SandboxManager {
                 `  cmdOut.stdout = clip(cmdOut.stdout || '', 2800); cmdOut.stderr = clip(cmdOut.stderr || '', 1600);`,
                 `  console.log(cfg.marker + JSON.stringify({ ok: true, passed: !cmdOut.timedOut && cmdOut.exitCode === 0, ...cmdOut, syntaxChecks, lineDeltas, host: os.hostname(), durationMs: Date.now() - startedAt, cleanedUp: true }));`,
                 `} finally {`,
-                `  try { if (fs.existsSync(nmLink) && fs.lstatSync(nmLink).isSymbolicLink()) fs.unlinkSync(nmLink); } catch {}`,
+                `  for (const lnk of createdLinks) { try { if (fs.existsSync(lnk) && fs.lstatSync(lnk).isSymbolicLink()) fs.unlinkSync(lnk); } catch {} }`,
                 `  try { fs.rmSync(sbxDir, { recursive: true, force: true }); } catch {}`,
                 `}`
             ].join('\n');
@@ -1201,6 +1208,150 @@ export class SandboxManager {
             };
         } catch (err) {
             return { success: false, exitCode: -1, code: -1, error: err.message };
+        }
+    }
+
+    async applySomaVerified(params = {}) {
+        try {
+            const rawRel = String(params.filePath || '').replace(/\\/g, '/').replace(/^\.\//, '');
+            const validated = validateSandboxFiles({ [rawRel]: String(params.newCode ?? '') });
+            const relFile = Object.keys(validated)[0];
+            const newCode = validated[relFile];
+            const expectedSha256 = String(params.expectedSha256 || '').trim().toLowerCase();
+            const proposalId = String(params.proposalId || `soma_rsi_${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '_');
+
+            if (!expectedSha256 || !/^[a-f0-9]{64}$/.test(expectedSha256)) {
+                return { success: false, error: 'apply_soma_verified requires a valid 64-hex expectedSha256 concurrency lock' };
+            }
+
+            const immutableSomaRe = /(?:^|\/)(?:launcher|SomaBootstrap|ASIKernel|SomaAgenticExecutor|SelfModificationArbiter|SelfModificationPipeline|GoalPlannerArbiter|AutonomousHeartbeat|RiskGateway|PromotionLadder|soma-server|package(?:-lock)?\.json|\.env|FinanceAgentArbiter|TradeLearningEngine|MachineBSignalBridge|PaperExecutionSimulator|PositionGuardian|EconomicCalendar)/i;
+            if (immutableSomaRe.test(relFile)) {
+                return { success: false, blocked: true, error: `Protected SOMA constitutional/trading file cannot be modified: ${relFile}` };
+            }
+
+            const marker = `__MAX_REMOTE_SBX_${crypto.randomBytes(6).toString('hex')}__`;
+            const cfgJson = JSON.stringify({
+                somaRootOverride: this.somaRemoteRoot,
+                relFile,
+                newCode,
+                expectedSha256,
+                proposalId,
+                checkHealth: params.checkHealth !== false,
+                marker
+            });
+
+            const code = [
+                `import fs from 'node:fs';`,
+                `import path from 'node:path';`,
+                `import crypto from 'node:crypto';`,
+                `import { execFileSync } from 'node:child_process';`,
+                `const cfg = ${cfgJson};`,
+                `const somaRoot = path.resolve(cfg.somaRootOverride || path.resolve(process.cwd(), '..', 'SOMA'));`,
+                `const targetPath = path.resolve(somaRoot, cfg.relFile);`,
+                `const relCheck = path.relative(somaRoot, targetPath);`,
+                `if (relCheck.startsWith('..') || path.isAbsolute(relCheck) || !fs.existsSync(targetPath)) {`,
+                `  console.log(cfg.marker + JSON.stringify({ ok: false, error: 'Target SOMA file missing or outside root: ' + cfg.relFile }));`,
+                `  process.exit(0);`,
+                `}`,
+                `const rawOrig = fs.readFileSync(targetPath, 'utf8');`,
+                `const normSha = (s) => crypto.createHash('sha256').update(String(s).replace(/\\r\\n/g, '\\n')).digest('hex');`,
+                `const actualSha = normSha(rawOrig);`,
+                `if (actualSha !== cfg.expectedSha256) {`,
+                `  console.log(cfg.marker + JSON.stringify({ ok: false, reason: 'source_hash_drift', actualSha256: actualSha, expectedSha256: cfg.expectedSha256, error: 'SOMA file changed since audit (SHA-256 mismatch); aborting apply' }));`,
+                `  process.exit(0);`,
+                `}`,
+                `const usesCrlf = rawOrig.includes('\\r\\n');`,
+                `const normalizedNew = String(cfg.newCode).replace(/\\r\\n/g, '\\n');`,
+                `const finalContent = usesCrlf ? normalizedNew.replace(/\\n/g, '\\r\\n') : normalizedNew;`,
+                `const backupDir = path.join(somaRoot, '.soma', 'max-rsi-backups');`,
+                `fs.mkdirSync(backupDir, { recursive: true });`,
+                `const flatName = cfg.relFile.replace(/[\\\\/]/g, '__');`,
+                `const backupPath = path.join(backupDir, cfg.proposalId + '__' + flatName + '.bak');`,
+                `fs.writeFileSync(backupPath, rawOrig, 'utf8');`,
+                `const tmpPath = targetPath + '.maxtmp.' + process.pid;`,
+                `try {`,
+                `  fs.writeFileSync(tmpPath, finalContent, 'utf8');`,
+                `  fs.renameSync(tmpPath, targetPath);`,
+                `  if (/\\.(?:js|mjs|cjs)$/i.test(cfg.relFile)) {`,
+                `    execFileSync(process.execPath, ['--check', targetPath], { encoding: 'utf8', windowsHide: true, timeout: 10000 });`,
+                `  }`,
+                `  if (cfg.checkHealth) {`,
+                `    const hRes = await fetch('http://127.0.0.1:3001/health');`,
+                `    const hJson = await hRes.json();`,
+                `    if (!hRes.ok || (hJson.status !== 'healthy' && hJson.ok !== true)) throw new Error('SOMA postflight health degraded');`,
+                `  }`,
+                `  const appliedSha = normSha(fs.readFileSync(targetPath, 'utf8'));`,
+                `  console.log(cfg.marker + JSON.stringify({ ok: true, applied: true, filePath: cfg.relFile, backupPath: backupPath.replace(/\\\\/g, '/'), beforeSha256: actualSha, afterSha256: appliedSha }));`,
+                `} catch (err) {`,
+                `  try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch {}`,
+                `  try { fs.writeFileSync(targetPath, rawOrig, 'utf8'); } catch {}`,
+                `  console.log(cfg.marker + JSON.stringify({ ok: false, rolledBack: true, error: 'Postflight failed and backup restored: ' + err.message }));`,
+                `}`
+            ].join('\n');
+
+            const dispatched = await this._dispatchRemoteCode(code, marker, 25_000);
+            if (!dispatched.ok) {
+                return { success: false, error: dispatched.error };
+            }
+            if (!dispatched.data?.ok) {
+                return { success: false, ...dispatched.data };
+            }
+            return { success: true, backend: 'remote_machine_a', ...dispatched.data };
+        } catch (err) {
+            return { success: false, error: err.message };
+        }
+    }
+
+    async rollbackSoma(params = {}) {
+        try {
+            const rawRel = String(params.filePath || '').replace(/\\/g, '/').replace(/^\.\//, '');
+            const backupPath = String(params.backupPath || '').trim();
+            if (!rawRel || !backupPath) {
+                return { success: false, error: 'rollback_soma requires filePath and backupPath' };
+            }
+            validateSandboxFiles({ [rawRel]: 'x' });
+
+            const marker = `__MAX_REMOTE_SBX_${crypto.randomBytes(6).toString('hex')}__`;
+            const cfgJson = JSON.stringify({
+                somaRootOverride: this.somaRemoteRoot,
+                relFile: rawRel,
+                backupPath,
+                marker
+            });
+
+            const code = [
+                `import fs from 'node:fs';`,
+                `import path from 'node:path';`,
+                `import crypto from 'node:crypto';`,
+                `import { execFileSync } from 'node:child_process';`,
+                `const cfg = ${cfgJson};`,
+                `const somaRoot = path.resolve(cfg.somaRootOverride || path.resolve(process.cwd(), '..', 'SOMA'));`,
+                `const targetPath = path.resolve(somaRoot, cfg.relFile);`,
+                `const resolvedBackup = path.resolve(cfg.backupPath);`,
+                `const expectedBackupRoot = path.resolve(somaRoot, '.soma', 'max-rsi-backups');`,
+                `if (path.relative(somaRoot, targetPath).startsWith('..') || path.relative(expectedBackupRoot, resolvedBackup).startsWith('..')) {`,
+                `  console.log(cfg.marker + JSON.stringify({ ok: false, error: 'Rollback path containment violation' }));`,
+                `  process.exit(0);`,
+                `}`,
+                `if (!fs.existsSync(resolvedBackup)) {`,
+                `  console.log(cfg.marker + JSON.stringify({ ok: false, error: 'Backup file not found: ' + cfg.backupPath }));`,
+                `  process.exit(0);`,
+                `}`,
+                `const orig = fs.readFileSync(resolvedBackup, 'utf8');`,
+                `fs.writeFileSync(targetPath, orig, 'utf8');`,
+                `if (/\\.(?:js|mjs|cjs)$/i.test(cfg.relFile)) {`,
+                `  execFileSync(process.execPath, ['--check', targetPath], { encoding: 'utf8', windowsHide: true, timeout: 10000 });`,
+                `}`,
+                `const restoredSha = crypto.createHash('sha256').update(orig.replace(/\\r\\n/g, '\\n')).digest('hex');`,
+                `console.log(cfg.marker + JSON.stringify({ ok: true, restored: true, filePath: cfg.relFile, restoredSha256: restoredSha }));`
+            ].join('\n');
+
+            const dispatched = await this._dispatchRemoteCode(code, marker, 20_000);
+            if (!dispatched.ok) return { success: false, error: dispatched.error };
+            if (!dispatched.data?.ok) return { success: false, ...dispatched.data };
+            return { success: true, backend: 'remote_machine_a', ...dispatched.data };
+        } catch (err) {
+            return { success: false, error: err.message };
         }
     }
 
@@ -1329,6 +1480,8 @@ Actions:
             verify_repo: (args = {}) => manager.verifyRepo(args),
             inspect_soma: (args = {}) => manager.inspectSoma(args),
             verify_soma: (args = {}) => manager.verifySoma(args),
+            apply_soma_verified: (args = {}) => manager.applySomaVerified(args),
+            rollback_soma: (args = {}) => manager.rollbackSoma(args),
             preview_web: (args = {}) => manager.previewWeb(args)
         }
     };

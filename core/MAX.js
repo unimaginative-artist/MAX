@@ -71,6 +71,7 @@ import { DebugLoop }             from './DebugLoop.js';
 import { ResearchPipeline }      from './ResearchPipeline.js';
 import { MCPRegistry }           from './MCPRegistry.js';
 import { SelfImprovementEngine } from './SelfImprovementEngine.js';
+import { SomaRsiEngine, createSomaRsiTool } from './SomaRsiEngine.js';
 import { EvalGate }              from './EvalHarness.js';
 import { DeepThoughtEngine }   from './DeepThoughtEngine.js';
 import { ModelTrainer }        from './ModelTrainer.js';
@@ -303,6 +304,7 @@ export class MAX extends EventEmitter {
         this.modelTrainer    = this._safeInstantiate('modelTrainer', () => new ModelTrainer(this));
         this.datasetCurator  = this._safeInstantiate('datasetCurator', () => new DatasetCurator(this).load());
         this.selfImprovement = this._safeInstantiate('selfImprovement', () => new SelfImprovementEngine(this));
+        this.somaRsi         = this._safeInstantiate('somaRsi', () => new SomaRsiEngine(this));
         this.security        = this._safeInstantiate('security', () => new SecurityCouncil(this));
         this.securityPack    = this._safeInstantiate('securityPack', () => new SecurityExpertisePack());
         this.autonomy        = this._safeInstantiate('autonomy', () => new AutonomyPolicy(config.autonomy));
@@ -487,6 +489,7 @@ export class MAX extends EventEmitter {
         this.tools.register(ApiTool);
         this.tools.register(CodeRunnerTool);
         this.tools.register(createSandboxTool(this));
+        this.tools.register(createSomaRsiTool(this));
         this.tools.register(createVisionTool(this.edge));
         this.tools.register(createSelfEvolutionTool(this));
         this.tools.register(createSystemTool(this));
