@@ -384,9 +384,12 @@ export class ToolRegistry {
             '- **file:grep** — Search code/text: `TOOL:file:grep:{"pattern": "searchRegex", "path": "core"}`',
             '- **shell:run** — Run shell command: `TOOL:shell:run:{"command": "node --version"}`',
             '- **git** — Git ops: `TOOL:git:status:{}` | `TOOL:git:diff:{}` | `TOOL:git:log:{"count": 5}`',
+            '- **sandbox** — Isolated execution (local worktree, Machine A 32-core, or Machine A Docker 29.8.1 Linux container + web preview): `TOOL:sandbox:run:{"backend":"remote_container","files":{"app.mjs":"..."},"command":"node app.mjs"}` | `TOOL:sandbox:preview_web:{"files":{"index.html":"..."}}`',
+            '- **project** — Manus-style green-field app/project builder (ESLint + Linux Docker test + web preview + auto-repair): `TOOL:project:build:{"name":"my-app","spec":"...","includeWeb":true}`',
             '- **diagnostics** — Real hardware/system telemetry: `TOOL:diagnostics:system_health:{}`',
             '- **self_improve** — Verifiable RSI: `TOOL:self_improve:status:{}` | `TOOL:self_improve:propose:{"file": "core/...", "instruction": "..."}`',
-            '- **observation** — Record verified findings: `TOOL:observation:record:{"summary": "...", "evidence": ["..."]}`'
+            '- **soma_rsi** — Cross-machine verified SOMA RSI (audit -> Machine A staging sandbox -> SOMA Queen consent -> atomic apply): `TOOL:soma_rsi:audit:{"filePath":"arbiters/..."}` | `TOOL:soma_rsi:upgrade:{"filePath":"arbiters/...","instruction":"...","autoApply":true}`',
+            '- **observation** — Record verified findings (after at least one real host tool): `TOOL:observation:record:{"summary": "...", "evidence": ["..."]}`'
         ];
 
         const domainMatchers = [

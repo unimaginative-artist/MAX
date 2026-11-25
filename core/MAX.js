@@ -72,6 +72,7 @@ import { ResearchPipeline }      from './ResearchPipeline.js';
 import { MCPRegistry }           from './MCPRegistry.js';
 import { SelfImprovementEngine } from './SelfImprovementEngine.js';
 import { SomaRsiEngine, createSomaRsiTool } from './SomaRsiEngine.js';
+import { ProjectBuilder, createProjectTool } from './ProjectBuilder.js';
 import { EvalGate }              from './EvalHarness.js';
 import { DeepThoughtEngine }   from './DeepThoughtEngine.js';
 import { ModelTrainer }        from './ModelTrainer.js';
@@ -305,6 +306,7 @@ export class MAX extends EventEmitter {
         this.datasetCurator  = this._safeInstantiate('datasetCurator', () => new DatasetCurator(this).load());
         this.selfImprovement = this._safeInstantiate('selfImprovement', () => new SelfImprovementEngine(this));
         this.somaRsi         = this._safeInstantiate('somaRsi', () => new SomaRsiEngine(this));
+        this.projectBuilder  = this._safeInstantiate('projectBuilder', () => new ProjectBuilder(this));
         this.security        = this._safeInstantiate('security', () => new SecurityCouncil(this));
         this.securityPack    = this._safeInstantiate('securityPack', () => new SecurityExpertisePack());
         this.autonomy        = this._safeInstantiate('autonomy', () => new AutonomyPolicy(config.autonomy));
@@ -490,6 +492,7 @@ export class MAX extends EventEmitter {
         this.tools.register(CodeRunnerTool);
         this.tools.register(createSandboxTool(this));
         this.tools.register(createSomaRsiTool(this));
+        this.tools.register(createProjectTool(this));
         this.tools.register(createVisionTool(this.edge));
         this.tools.register(createSelfEvolutionTool(this));
         this.tools.register(createSystemTool(this));
@@ -2425,15 +2428,15 @@ Actions:
         if (mode === 'inspect') {
             // Inspection mode requires at least one successful host-observed inspection tool (observation.record alone is never sufficient)
             const hasInspectionEvidence = toolResults.some(r =>
-                r.success && r.tool !== 'observation' && ['grep', 'read', 'list', 'exists', 'search', 'fetch', 'quick', 'run', 'system_health', 'status', 'diff', 'log', 'verify_repo', 'preview_web', 'inspect_soma', 'verify_soma'].includes(r.action)
+                r.success && r.tool !== 'observation' && ['grep', 'read', 'list', 'exists', 'search', 'fetch', 'quick', 'run', 'system_health', 'status', 'diff', 'log', 'verify_repo', 'preview_web', 'inspect_soma', 'verify_soma', 'audit'].includes(r.action)
             );
             if (!hasInspectionEvidence && passedVerification) {
                 passedVerification = false;
                 verificationReason = 'no_inspection_evidence_found';
             }
         } else if (mode === 'modify') {
-            // Modification mode requires write/patch/replace action executed successfully
-            const hasModAction = toolResults.some(r => r.success && ['write', 'patch', 'replace'].includes(r.action));
+            // Modification mode requires write/patch/replace/build/upgrade action executed successfully
+            const hasModAction = toolResults.some(r => r.success && ['write', 'patch', 'replace', 'build', 'upgrade', 'apply'].includes(r.action));
             if (!hasModAction && passedVerification) {
                 passedVerification = false;
                 verificationReason = 'no_modification_executed';
