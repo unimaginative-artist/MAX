@@ -72,6 +72,7 @@ import { ResearchPipeline }      from './ResearchPipeline.js';
 import { MCPRegistry }           from './MCPRegistry.js';
 import { SelfImprovementEngine } from './SelfImprovementEngine.js';
 import { SomaRsiEngine, createSomaRsiTool } from './SomaRsiEngine.js';
+import { SomaConveyorSwarm, createSomaConveyorTool } from './SomaConveyorSwarm.js';
 import { ProjectBuilder, createProjectTool } from './ProjectBuilder.js';
 import { EvalGate }              from './EvalHarness.js';
 import { DeepThoughtEngine }   from './DeepThoughtEngine.js';
@@ -306,6 +307,7 @@ export class MAX extends EventEmitter {
         this.datasetCurator  = this._safeInstantiate('datasetCurator', () => new DatasetCurator(this).load());
         this.selfImprovement = this._safeInstantiate('selfImprovement', () => new SelfImprovementEngine(this));
         this.somaRsi         = this._safeInstantiate('somaRsi', () => new SomaRsiEngine(this));
+        this.somaConveyor    = this._safeInstantiate('somaConveyor', () => new SomaConveyorSwarm(this));
         this.projectBuilder  = this._safeInstantiate('projectBuilder', () => new ProjectBuilder(this));
         this.security        = this._safeInstantiate('security', () => new SecurityCouncil(this));
         this.securityPack    = this._safeInstantiate('securityPack', () => new SecurityExpertisePack());
@@ -492,6 +494,7 @@ export class MAX extends EventEmitter {
         this.tools.register(CodeRunnerTool);
         this.tools.register(createSandboxTool(this));
         this.tools.register(createSomaRsiTool(this));
+        this.tools.register(createSomaConveyorTool(this));
         this.tools.register(createProjectTool(this));
         this.tools.register(createVisionTool(this.edge));
         this.tools.register(createSelfEvolutionTool(this));
@@ -1452,12 +1455,14 @@ Actions:
         this.scheduler.addJob({ id: 'rsi_autonomous_scan', label: 'RSI: autonomous code inspection & proposal', every: '6h', type: 'custom', handler: () => this.selfImprovement?.runAutonomousCycle?.() });
         this.scheduler.addJob({
             id: 'soma_rsi_sweep',
-            label: 'SOMA RSI: cross-machine stub sweep & verified upgrade',
+            label: 'SOMA Conveyor Belt: 5-station X-Ray, Organ-Donor, 14B Build, Crash-Test & Ship',
             every: '8h',
             type: 'custom',
             handler: () => {
                 if (this._chatBusy || (this.selfImprovement?._inFlight?.size > 0)) return;
-                return this.somaRsi?.runAutonomousSweep?.({ maxTargets: 1, autoApply: true, notify: true });
+                return this.somaConveyor
+                    ? this.somaConveyor.runBelt({ maxUpgrades: 1, autoApply: true, notify: true })
+                    : this.somaRsi?.runAutonomousSweep?.({ maxTargets: 1, autoApply: true, notify: true });
             }
         });
         this.scheduler.addJob({ id: 'cognitive_pulse', label: 'CognitiveKernel: coordinated pulse (yields on chat)', every: '20m', type: 'custom', handler: () => this.cognitiveKernel?.runCognitivePulse({ phases: isLocalFirst ? ['curiosity', 'selfImprovement'] : ['curiosity', 'selfImprovement', 'sovereign'] }) });
@@ -2438,7 +2443,7 @@ Actions:
         if (mode === 'inspect') {
             // Inspection mode requires at least one successful host-observed inspection tool (observation.record alone is never sufficient)
             const hasInspectionEvidence = toolResults.some(r =>
-                r.success && r.tool !== 'observation' && ['grep', 'read', 'list', 'exists', 'search', 'fetch', 'quick', 'run', 'system_health', 'status', 'diff', 'log', 'verify_repo', 'preview_web', 'inspect_soma', 'verify_soma', 'audit', 'scan_stubs'].includes(r.action)
+                r.success && r.tool !== 'observation' && ['grep', 'read', 'list', 'exists', 'search', 'fetch', 'quick', 'run', 'system_health', 'status', 'diff', 'log', 'verify_repo', 'preview_web', 'inspect_soma', 'verify_soma', 'audit', 'scan_stubs', 'xray', 'history'].includes(r.action)
             );
             if (!hasInspectionEvidence && passedVerification) {
                 passedVerification = false;
@@ -2446,7 +2451,7 @@ Actions:
             }
         } else if (mode === 'modify') {
             // Modification mode requires write/patch/replace/build/upgrade action executed successfully
-            const hasModAction = toolResults.some(r => r.success && ['write', 'patch', 'replace', 'build', 'upgrade', 'apply', 'sweep'].includes(r.action));
+            const hasModAction = toolResults.some(r => r.success && ['write', 'patch', 'replace', 'build', 'upgrade', 'apply', 'sweep', 'run_item', 'run_belt'].includes(r.action));
             if (!hasModAction && passedVerification) {
                 passedVerification = false;
                 verificationReason = 'no_modification_executed';

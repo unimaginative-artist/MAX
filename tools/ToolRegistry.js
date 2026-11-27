@@ -389,6 +389,7 @@ export class ToolRegistry {
             '- **diagnostics** — Real hardware/system telemetry: `TOOL:diagnostics:system_health:{}`',
             '- **self_improve** — Verifiable RSI: `TOOL:self_improve:status:{}` | `TOOL:self_improve:propose:{"file": "core/...", "instruction": "..."}`',
             '- **soma_rsi** — Cross-machine verified SOMA RSI (audit -> Machine A staging sandbox -> SOMA Queen consent -> atomic apply): `TOOL:soma_rsi:audit:{"filePath":"arbiters/..."}` | `TOOL:soma_rsi:upgrade:{"filePath":"arbiters/...","instruction":"...","autoApply":true}`',
+            '- **soma_conveyor** — 5-Station MAX Assembly Line for repairing/upgrading SOMA (`xray` -> `organ_donor` -> `14B_builder` -> `crash_tester` -> `shipper`): `TOOL:soma_conveyor:run_belt:{"maxUpgrades":1}` | `TOOL:soma_conveyor:run_item:{"filePath":"arbiters/...","instruction":"..."}`',
             '- **observation** — Record verified findings (after at least one real host tool): `TOOL:observation:record:{"summary": "...", "evidence": ["..."]}`'
         ];
 
