@@ -22,8 +22,10 @@
 import fs          from 'fs/promises';
 import { existsSync } from 'fs';
 import path        from 'path';
+import zlib        from 'node:zlib';
 import { spawn }   from 'child_process';
 import { Linter }  from 'eslint';
+import { SandboxTool } from '../tools/SandboxTool.js';
 
 const PROJECT_ROOT = process.cwd();
 const STAGING_DIR  = path.join(PROJECT_ROOT, '.max', 'staging');
@@ -317,6 +319,66 @@ export class SelfEditor {
         return null;
     }
 
+    // ─── Burst heavy self-edits onto Machine A RTX 5070 14B (0MB local RAM) ─
+    async _thinkWithRtxCoderBurst(prompt, brain, { temperature = 0.1, maxTokens = 1600, sandboxActions = null } = {}) {
+        const remoteEnabled = String(process.env.MAX_SELF_EDIT_REMOTE ?? 'true').toLowerCase() !== 'false';
+        const isMockBrain = Boolean(brain && !sandboxActions && typeof brain.think === 'function' && brain.constructor?.name === 'Object');
+
+        if (remoteEnabled && !isMockBrain) {
+            const sbx = sandboxActions || SandboxTool.actions;
+            if (typeof sbx?.run === 'function') {
+                try {
+                    const inferScript = [
+                        "import fs from 'node:fs';",
+                        "import zlib from 'node:zlib';",
+                        "const prompt = fs.readFileSync('prompt.txt', 'utf8');",
+                        "const models = ['qwen2.5-coder:14b-instruct-q4_K_M', 'qwen2.5-coder:14b', 'qwen2.5-coder:7b'];",
+                        "for (const model of models) {",
+                        "  try {",
+                        "    const res = await fetch('http://127.0.0.1:11434/api/generate', {",
+                        "      method: 'POST',",
+                        "      headers: { 'Content-Type': 'application/json' },",
+                        `      body: JSON.stringify({ model, prompt, stream: false, keep_alive: 0, options: { temperature: ${Number(temperature) || 0.1}, num_ctx: 8192, num_predict: ${Math.max(600, Number(maxTokens) || 1600)} } })`,
+                        "    });",
+                        "    if (!res.ok) continue;",
+                        "    const data = await res.json();",
+                        "    const txt = String(data.response || '').trim();",
+                        "    if (txt.length > 0) {",
+                        "      const b64 = zlib.deflateRawSync(Buffer.from(txt, 'utf8')).toString('base64');",
+                        "      process.stdout.write('__GZ_TXT__:' + b64 + ':__END__');",
+                        "      process.exit(0);",
+                        "    }",
+                        "  } catch {}",
+                        "}",
+                        "process.exit(1);"
+                    ].join('\n');
+
+                    const runRes = await sbx.run({
+                        backend: 'remote_machine_a',
+                        files: { 'prompt.txt': prompt, 'infer.mjs': inferScript },
+                        command: 'node infer.mjs',
+                        timeoutMs: 75000
+                    });
+                    if (runRes?.success) {
+                        const rawOut = String(runRes.stdout || '');
+                        const gzMatch = rawOut.match(/__GZ_TXT__:([A-Za-z0-9+/=]+):__END__/);
+                        if (gzMatch) {
+                            const text = zlib.inflateRawSync(Buffer.from(gzMatch[1], 'base64')).toString('utf8');
+                            if (text.trim()) return { text, provider: 'machine_a_rtx_14b' };
+                        }
+                    }
+                } catch {
+                    // Fall back cleanly to local brain
+                }
+            }
+        }
+
+        if (!brain?.think) {
+            throw new Error('No brain available for SelfEditor');
+        }
+        return brain.think(prompt, { temperature, maxTokens, tier: 'code' });
+    }
+
     // ─── Propose an edit via brain — returns proposed new code ───────────
     async proposeEdit(relPath, instruction, brain, options = {}) {
         const { code } = await this.readSource(relPath);
@@ -325,7 +387,7 @@ export class SelfEditor {
 
         let lastError = options.compilerFeedback || '';
 
-        // Up to 2 surgical passes on the extracted 75-line window (fits inside 4K VRAM)
+        // Up to 2 surgical passes on the extracted 75-line window
         for (let attempt = 1; attempt <= 2; attempt++) {
             try {
                 const feedbackBlock = lastError
@@ -338,12 +400,12 @@ export class SelfEditor {
                 const surgicalPrompt = `You are a senior software engineer applying a surgical edit to your own source code.
 FILE: ${relPath} (Showing lines ${win.startLine}–${win.endLine} of ${win.totalLines})
 INSTRUCTION: ${instruction}
-${feedbackBlock}
+
 ${importsHeader}TARGET WINDOW (lines ${win.startLine}–${win.endLine}):
 \`\`\`javascript
 ${win.windowCode}
 \`\`\`
-
+${feedbackBlock}
 CRITICAL RULES:
 1. Apply the instruction to TARGET WINDOW above.
 2. Preserve all surrounding lines, methods, and exact first/last boundary lines of TARGET WINDOW.
@@ -357,7 +419,11 @@ updated lines
 4. Never put 'await' inside a synchronous function (use synchronous APIs like fs.readFileSync unless converting the function signature to async).
 5. Never return a whitespace-only or comment-only no-op; apply an actual semantic code change.`;
 
-                const surgicalRes = await brain.think(surgicalPrompt, { temperature: 0.1, maxTokens: 1200, tier: 'code' });
+                const surgicalRes = await this._thinkWithRtxCoderBurst(surgicalPrompt, brain, {
+                    temperature: 0.1,
+                    maxTokens: 1600,
+                    sandboxActions: options.sandboxActions
+                });
                 const spec = this._parseSurgicalResponse(surgicalRes?.text, win);
                 if (!spec) {
                     lastError = 'Model response did not match boundary lines of TARGET WINDOW or SEARCH/REPLACE format.';
@@ -414,7 +480,10 @@ updated lines
         }
 
         // Small-file fallback (<= 150 lines only)
-        const result = await brain.think(
+        const fallbackErrorNote = lastError
+            ? `\nPREVIOUS ATTEMPT FAILED VERIFICATION — FIX THIS EXACT ERROR (never use 'await' inside a non-async function):\n${lastError.slice(0, 600)}\n`
+            : '';
+        const result = await this._thinkWithRtxCoderBurst(
             `You are editing your own source code. Apply the instruction precisely.
 
 FILE: ${relPath}
@@ -424,9 +493,10 @@ CURRENT CODE:
 \`\`\`javascript
 ${code}
 \`\`\`
-
+${fallbackErrorNote}
 Return ONLY the complete modified file. No explanation. No markdown fences.`,
-            { temperature: 0.1, maxTokens: 3000, tier: 'code' }
+            brain,
+            { temperature: 0.1, maxTokens: 3000, sandboxActions: options.sandboxActions }
         );
 
         let newCode = (result?.text || '').trim();

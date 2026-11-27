@@ -27,6 +27,7 @@ import { VisionLoop }     from './loops/VisionLoop.js';
 import { commandSucceeded } from './CodingVerification.js';
 import { requiresOperatorApproval } from './CommandPolicyEngine.js';
 import { AutonomousJudge } from './AutonomousJudge.js';
+import { TERMINAL_STATUSES } from './ExecutionJobStore.js';
 
 // Actions that require human approval before running
 const REQUIRES_APPROVAL = ['shell', 'git.commit', 'git.push', 'file.delete', 'file.write', 'file.replace', 'file.patch', 'self_evolution.commit'];
@@ -163,6 +164,21 @@ export class AgentLoop extends EventEmitter {
         // ── 1.2 Ensure durable execution job exists for goal ──────────────
         if (this.max?.jobStore) {
             let existing = (goal.jobId ? this.max.jobStore.getJob(goal.jobId) : null) || (goal.id ? this.max.jobStore.getJobByGoalId(goal.id) : null);
+            if (existing && TERMINAL_STATUSES.has(existing.status)) {
+                if (existing.verification?.restartReconciliation?.safeToRetry === false) {
+                    const blockMsg = `Automatic retry blocked: prior job ${existing.jobId} crashed mid-flight with outward side effect`;
+                    console.warn(`[AgentLoop] 🛑 ${blockMsg} ("${goal.title}")`);
+                    if (goals?._active?.has?.(goal.id)) {
+                        goals._active.delete(goal.id);
+                    } else if (goal.id && goals?.fail) {
+                        for (let i = 0; i < 5; i++) goals.fail(goal.id, blockMsg);
+                    }
+                    await this.max._syncGoalsToFile?.().catch(() => {});
+                    return { goal: goal.title, success: false, summary: blockMsg, blockedRetry: true };
+                }
+                existing = null;
+                goal.jobId = null;
+            }
             if (!existing) {
                 existing = this.max.jobStore.createJob({
                     jobId: goal.jobId || `job_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
@@ -583,7 +599,9 @@ export class AgentLoop extends EventEmitter {
 
         // ── 6.5 Persist terminal execution record to durable store ───────
         if (this.max?.jobStore) {
-            const jobId = goal.jobId || (goal.id ? `job_${goal.id}` : null);
+            const rawJobId = goal.jobId || (goal.id ? `job_${goal.id}` : null);
+            const curJob = rawJobId ? this.max.jobStore.getJob(rawJobId) : null;
+            const jobId = (curJob && !TERMINAL_STATUSES.has(curJob.status)) ? rawJobId : null;
             if (jobId) {
                 const toolsUsed = [...new Set((stepResults || []).map(s => s.tool ? `${s.tool}.${s.action_name || s.action || 'run'}` : s.step).filter(Boolean))];
                 this.max.jobStore.updateJob(jobId, {
