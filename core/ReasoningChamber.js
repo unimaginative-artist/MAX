@@ -15,25 +15,112 @@ export class ReasoningChamber {
     }
 
     /**
+     * Normalize & repair planner-emitted tool/action pairs against registered tool contracts.
+     */
+    _sanitizeStepToolAction(rawStep, idx, fallbackTitle, specMap) {
+        let tool = String(rawStep?.tool || 'brain').trim();
+        let actionName = String(rawStep?.action_name || 'run').trim();
+
+        // Common planner cross-tool confusion: coderunner cannot search files
+        if (tool.toLowerCase() === 'coderunner' && /^(?:search|grep|find|read|list)$/i.test(actionName)) {
+            if (specMap.has('file')) {
+                tool = 'file';
+                actionName = /^list$/i.test(actionName) ? 'list' : (/^read$/i.test(actionName) ? 'read' : 'search');
+            }
+        }
+
+        const spec = specMap.get(tool.toLowerCase());
+        if (spec && Array.isArray(spec.actions) && spec.actions.length > 0) {
+            tool = spec.name;
+            const exact = spec.actions.find(a => a.toLowerCase() === actionName.toLowerCase());
+            if (exact) {
+                actionName = exact;
+            } else {
+                const req = actionName.toLowerCase();
+                if (tool === 'sandbox') {
+                    if (/soma/.test(req) && /verify|test|stage/.test(req)) actionName = 'verify_soma';
+                    else if (/soma/.test(req)) actionName = 'inspect_soma';
+                    else if (/preview|web|render|browser/.test(req)) actionName = 'preview_web';
+                    else if (/container|docker/.test(req)) actionName = 'run';
+                    else if (/repo|worktree/.test(req)) actionName = 'verify_repo';
+                    else if (/status|health|check/.test(req)) actionName = 'status';
+                    else actionName = 'run';
+                } else if (tool === 'soma_rsi') {
+                    if (/scan|stub/.test(req)) actionName = 'scan_stubs';
+                    else if (/sweep/.test(req)) actionName = 'sweep';
+                    else if (/audit|inspect|read/.test(req)) actionName = 'audit';
+                    else if (/list/.test(req)) actionName = 'list';
+                    else actionName = 'upgrade';
+                } else if (tool === 'project') {
+                    actionName = /list/.test(req) ? 'list' : 'build';
+                } else if (spec.actions.includes('run')) {
+                    actionName = 'run';
+                } else {
+                    actionName = spec.actions[0];
+                }
+            }
+        }
+
+        return {
+            step: rawStep?.step || idx + 1,
+            action: rawStep?.action || fallbackTitle,
+            tool,
+            action_name: actionName,
+            ...(rawStep?.params && typeof rawStep.params === 'object' ? { params: rawStep.params } : {}),
+            success: rawStep?.success || 'completed',
+            dependsOn: Array.isArray(rawStep?.dependsOn) ? rawStep.dependsOn : []
+        };
+    }
+
+    /**
      * Hierarchical goal decomposition into concrete execution steps
      */
-    async decompose(goal, { availableTools = [], skill = null, tier = 'smart' } = {}) {
+    async decompose(goal, { availableTools = [], toolSpecs = null, skill = null, tier = 'smart' } = {}) {
         const title = typeof goal === 'string' ? goal : (goal.title || goal.description || 'Unknown Goal');
         const desc  = typeof goal === 'object' ? (goal.description || '') : '';
-        const toolList = availableTools.length > 0 ? availableTools.join(', ') : 'file, shell, git, web, memory, kb, brain';
+        const resolvedSpecs = Array.isArray(toolSpecs)
+            ? toolSpecs
+            : (this.brain?.max?.tools?.list?.() || []);
+        const specMap = new Map();
+        for (const s of resolvedSpecs) {
+            if (s?.name) specMap.set(String(s.name).toLowerCase(), s);
+        }
+
+        let toolList;
+        if (resolvedSpecs.length > 0) {
+            const allowedSet = availableTools.length > 0
+                ? new Set(availableTools.map(t => String(t).toLowerCase()))
+                : null;
+            const filtered = allowedSet
+                ? resolvedSpecs.filter(s => allowedSet.has(s.name.toLowerCase()))
+                : resolvedSpecs;
+            toolList = filtered
+                .map(s => (Array.isArray(s.actions) && s.actions.length > 0)
+                    ? `${s.name}[${s.actions.join('|')}]`
+                    : s.name)
+                .join(', ');
+        } else {
+            toolList = availableTools.length > 0 ? availableTools.join(', ') : 'file[read|write|replace|patch|list|search|grep], shell[run], git[status|diff], web[search|fetch], brain[run]';
+        }
+
+        const isSomaTarget = typeof goal === 'object' && (goal.source === 'soma_curiosity' || /^\[SOMA\]/i.test(title));
+        const somaRoutingHint = isSomaTarget
+            ? '\nCRITICAL CROSS-MACHINE RULE: This goal targets SOMA on Machine A (NOT local Machine B files). Use tool "sandbox" with action_name "inspect_soma" to read/grep SOMA files and tool "soma_rsi" ("audit" or "upgrade") for verified SOMA fixes.'
+            : '';
 
         const prompt = `You are MAX's hierarchical planning architect. Decompose this goal into 2 to 5 concrete, actionable sequential steps.
 
 GOAL: "${title}"
 ${desc ? `DETAILS: "${desc}"` : ''}
 ${skill ? `RECALLED SKILL: "${skill.name}": ${skill.description}` : ''}
-AVAILABLE TOOLS: ${toolList}
+AVAILABLE TOOLS & EXACT VALID ACTIONS (format tool[valid_action_1|valid_action_2]):
+${toolList}${somaRoutingHint}
 
 Each step must specify:
 1. "step": Step number (1, 2, 3...)
 2. "action": Specific description of what to do
-3. "tool": Which tool to use (from available tools, or 'brain' for pure analysis)
-4. "action_name": (optional) sub-action like 'read', 'write', 'search', 'run'
+3. "tool": Exact tool name from AVAILABLE TOOLS (or 'brain' for pure analysis)
+4. "action_name": MUST be one of the exact valid actions listed inside [...] for that tool! Never invent unlisted action names.
 5. "success": What success looks like
 6. "dependsOn": Array of prior step numbers
 
@@ -56,14 +143,7 @@ Return ONLY a valid JSON array of step objects:
             if (match) {
                 const steps = JSON.parse(match[0]);
                 if (Array.isArray(steps) && steps.length > 0) {
-                    return steps.map((s, idx) => ({
-                        step: s.step || idx + 1,
-                        action: s.action || title,
-                        tool: s.tool || 'brain',
-                        action_name: s.action_name || 'run',
-                        success: s.success || 'completed',
-                        dependsOn: Array.isArray(s.dependsOn) ? s.dependsOn : []
-                    }));
+                    return steps.map((s, idx) => this._sanitizeStepToolAction(s, idx, title, specMap));
                 }
             }
         } catch (err) {

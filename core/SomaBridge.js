@@ -760,11 +760,28 @@ export class SomaBridge {
     // ── SOMA → MAX curiosity goal sync ───────────────────────────────────
 
     /**
-     * Pull pending curiosity goals from SOMA and inject them into MAX's GoalEngine.
-     * Called periodically so MAX stays aligned with what SOMA is curious about.
+     * Extract candidate relative file or directory paths referenced in a SOMA goal string.
+     */
+    _extractCandidateSomaPaths(text = '') {
+        const src = String(text || '');
+        const found = new Set();
+        // Match explicit file paths like core/daemon/memmanager.py or arbiters/Foo.js
+        for (const m of src.matchAll(/\b([A-Za-z0-9_-]+(?:\/[A-Za-z0-9_.-]+)+\.[A-Za-z0-9]{1,6})\b/g)) {
+            if (!/^https?:/i.test(m[1])) found.add(m[1]);
+        }
+        // Match directory targets like "in server/loaders" or "in core/memory"
+        for (const m of src.matchAll(/\bin\s+((?:arbiters|core|server|cognitive|microagents)(?:\/[A-Za-z0-9_.-]+)*)\b/gi)) {
+            found.add(m[1]);
+        }
+        return [...found];
+    }
+
+    /**
+     * Pull pending curiosity goals from SOMA, ground referenced paths against Machine A,
+     * drop hallucinated targets, and inject verified goals into MAX's GoalEngine.
      * Returns number of goals injected.
      */
-    async syncCuriosityGoals(maxGoals) {
+    async syncCuriosityGoals(maxGoals, options = {}) {
         if (!this._available || !maxGoals) return 0;
         try {
             const { default: fetch } = await import('node-fetch');
@@ -775,17 +792,55 @@ export class SomaBridge {
             if (!r.ok) return 0;
             const data  = await r.json();
             const goals = Array.isArray(data) ? data : (data.goals || data.items || []);
+
+            let sandboxActions = options.sandboxActions || null;
+            if (!sandboxActions) {
+                try {
+                    const mod = await import('../tools/SandboxTool.js');
+                    sandboxActions = mod.SandboxTool?.actions || null;
+                } catch {}
+            }
+
             let injected = 0;
-            for (const g of goals.slice(0, 3)) {
+            for (const g of goals.slice(0, 4)) {
                 if (!g?.title) continue;
+                const combinedText = `${g.title} ${g.description || ''}`;
+                const candidatePaths = this._extractCandidateSomaPaths(combinedText);
+                let ungroundedPath = null;
+                const verifiedPaths = [];
+
+                if (candidatePaths.length > 0 && typeof sandboxActions?.inspect_soma === 'function') {
+                    for (const p of candidatePaths) {
+                        const looksLikeFile = /\.[A-Za-z0-9]{1,6}$/.test(p);
+                        const check = looksLikeFile
+                            ? await sandboxActions.inspect_soma({ filePath: p, startLine: 1, endLine: 5 }).catch(() => ({ success: false }))
+                            : await sandboxActions.inspect_soma({ dir: p, pattern: '.' }).catch(() => ({ success: false }));
+                        if (!check?.success) {
+                            ungroundedPath = p;
+                            break;
+                        }
+                        verifiedPaths.push(p);
+                    }
+                }
+
+                if (ungroundedPath) {
+                    console.log(`[SomaBridge] 🧹 Dropped ungrounded SOMA curiosity goal ("${g.title.slice(0, 70)}") — nonexistent path on Machine A: ${ungroundedPath}`);
+                    continue;
+                }
+
+                const crossMachineNote = verifiedPaths.length > 0
+                    ? ` [Verified Machine A SOMA target: ${verifiedPaths.join(', ')} — inspect via sandbox:inspect_soma and repair via soma_rsi, NOT local Machine B disk.]`
+                    : ' [SOMA Machine A mission — use sandbox:inspect_soma for any SOMA code inspection.]';
+
                 maxGoals.addGoal({
                     title:       `[SOMA] ${g.title}`.slice(0, 120),
-                    description: (g.description || '').slice(0, 400),
+                    description: (`${g.description || ''}${crossMachineNote}`).trim().slice(0, 500),
                     type:        g.type || 'research',
                     source:      'soma_curiosity',
                     priority:    Math.min(0.7, g.priority || 0.4)
                 });
                 injected++;
+                if (injected >= 3) break;
             }
             if (injected > 0) {
                 console.log(`[SomaBridge] 🎯 Synced ${injected} curiosity goal(s) from SOMA`);

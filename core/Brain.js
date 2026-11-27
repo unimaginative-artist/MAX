@@ -20,10 +20,12 @@
 // ═══════════════════════════════════════════════════════════════════════════
 
 import fetch from 'node-fetch';
+import zlib from 'node:zlib';
 import { readFileSync, existsSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { EconomicsEngine } from './EconomicsEngine.js';
+import { SandboxTool } from '../tools/SandboxTool.js';
 
 // Load config/api-keys.env directly so Brain works regardless of how MAX is launched
 const _brainDir = dirname(fileURLToPath(import.meta.url));
@@ -93,10 +95,108 @@ export class Brain {
         this._fastDisabled = false;
         this._warmupPromise = null; // resolves when Ollama model is loaded into VRAM
         this._lastSmartOllamaProbeAt = 0;
+        this._machineARtxCooldownUntil = 0;
+        this.sandboxActions = config.sandboxActions || null;
+        this.rtxBurstEnabled = config.rtxBurst ?? (
+            process.env.NODE_ENV !== 'test'
+            && process.env.JEST_WORKER_ID === undefined
+            && String(process.env.MAX_RTX_BURST ?? 'true').toLowerCase() !== 'false'
+        );
 
         // Convenience: _ready is true if at least one tier works
         this._ready = false;
         this.localFirst = config.localFirst ?? (process.env.LOCAL_FIRST === 'true' || process.env.MAX_LOCAL_FIRST === 'true');
+    }
+
+    async _burstMachineARtx(prompt, systemPrompt, temperature, maxTokens, prebuiltMessages = null, signal = null, { tier = 'code' } = {}) {
+        if (!this.rtxBurstEnabled || Date.now() < this._machineARtxCooldownUntil) return null;
+        if (signal?.aborted) throw new Error('AbortError');
+
+        const sbx = this.sandboxActions || this.max?.tools?.get?.('sandbox')?.actions || SandboxTool.actions;
+        if (typeof sbx?.run !== 'function') return null;
+
+        let messages;
+        if (Array.isArray(prebuiltMessages) && prebuiltMessages.length > 0) {
+            messages = prebuiltMessages;
+        } else {
+            messages = [];
+            if (systemPrompt) messages.push({ role: 'system', content: systemPrompt });
+            messages.push({ role: 'user', content: prompt });
+        }
+
+        const models = tier === 'code'
+            ? ['qwen2.5-coder:14b-instruct-q4_K_M', 'qwen2.5-coder:14b', 'qwen2.5-coder:7b']
+            : ['qwen3.5:9b', 'qwen2.5-coder:14b-instruct-q4_K_M', 'qwen2.5:7b'];
+
+        const startedAt = Date.now();
+        const inferScript = [
+            "import fs from 'node:fs';",
+            "import zlib from 'node:zlib';",
+            "const payload = JSON.parse(fs.readFileSync('payload.json', 'utf8'));",
+            "let lastErr = 'no model succeeded';",
+            "for (const model of payload.models) {",
+            "  try {",
+            "    const res = await fetch('http://127.0.0.1:11434/api/chat', {",
+            "      method: 'POST',",
+            "      headers: { 'Content-Type': 'application/json' },",
+            "      body: JSON.stringify({ model, messages: payload.messages, stream: false, keep_alive: 0, options: { temperature: payload.temperature, num_ctx: 12288, num_predict: payload.maxTokens } })",
+            "    });",
+            "    if (!res.ok) { lastErr = `HTTP ${res.status}`; continue; }",
+            "    const data = await res.json();",
+            "    const text = String(data?.message?.content || '').trim();",
+            "    if (text.length > 0) {",
+            "      const out = JSON.stringify({ text, model, tokens: data?.eval_count || 0 });",
+            "      const b64 = zlib.deflateRawSync(Buffer.from(out, 'utf8')).toString('base64');",
+            "      process.stdout.write('__GZ_BRAIN__:' + b64 + ':__END__');",
+            "      process.exit(0);",
+            "    }",
+            "    lastErr = 'empty content';",
+            "  } catch (e) { lastErr = e.message; }",
+            "}",
+            "console.error(lastErr);",
+            "process.exit(1);"
+        ].join('\n');
+
+        try {
+            const runRes = await sbx.run({
+                backend: 'remote_machine_a',
+                files: {
+                    'payload.json': JSON.stringify({
+                        models,
+                        messages,
+                        temperature: Number.isFinite(temperature) ? temperature : 0.2,
+                        maxTokens: Math.max(256, Math.min(4096, Number(maxTokens) || 2048))
+                    }),
+                    'infer.mjs': inferScript
+                },
+                command: 'node infer.mjs',
+                timeoutMs: 90_000
+            });
+            if (!runRes?.success) {
+                this._machineARtxCooldownUntil = Date.now() + 30_000;
+                return null;
+            }
+            const gzMatch = String(runRes.stdout || '').match(/__GZ_BRAIN__:([A-Za-z0-9+/=]+):__END__/);
+            if (!gzMatch) {
+                this._machineARtxCooldownUntil = Date.now() + 30_000;
+                return null;
+            }
+            const parsed = JSON.parse(zlib.inflateRawSync(Buffer.from(gzMatch[1], 'base64')).toString('utf8'));
+            if (!parsed?.text) return null;
+            return {
+                text: parsed.text.trim(),
+                metadata: {
+                    model: parsed.model,
+                    tokens: parsed.tokens || 0,
+                    latency: Date.now() - startedAt,
+                    backend: 'machine_a_rtx_ollama'
+                }
+            };
+        } catch (err) {
+            if (signal?.aborted || isAbortError(err)) throw err;
+            this._machineARtxCooldownUntil = Date.now() + 30_000;
+            return null;
+        }
     }
 
     async _tryPromoteLocalOllama() {
@@ -407,9 +507,13 @@ export class Brain {
         return this._deepseek(prompt, systemPrompt, temperature, Math.min(maxTokens, 1024), this._smart.deepseekModel, onToken, messages, this.smartTimeout, signal);
     }
 
-    // ─── Code tier — deepseek-reasoner, SOMA QuadBrain, or local code model ──
+    // ─── Code tier — Machine A RTX 5070 14B burst, DeepSeek, SOMA, or local code model ──
     async _runCode(prompt, systemPrompt, temperature, maxTokens, onToken = null, messages = null, signal = null, { allowSomaFallback = true, origin = 'background' } = {}) {
         await this._tryPromoteLocalOllama();
+        if (!onToken && this.rtxBurstEnabled) {
+            const rtxRes = await this._burstMachineARtx(prompt, systemPrompt, temperature, maxTokens, messages, signal, { tier: 'code' });
+            if (rtxRes) return rtxRes;
+        }
         // A local-first worker must use its selected coder before asking a peer.
         let localAttempted = false;
         if (this.localFirst && this._smart.backend === 'ollama') {
@@ -475,12 +579,27 @@ export class Brain {
         return this._runFast(prompt, systemPrompt, temperature, Math.min(maxTokens, 1024), onToken, messages, signal);
     }
 
-    // ─── Smart tier execution — MAX-owned providers only ─────────────────
+    // ─── Smart tier execution — Machine A RTX 5070 burst + MAX-owned providers ─
     async _runSmart(prompt, systemPrompt, temperature, maxTokens, onToken = null, messages = null, signal = null, { origin = 'background' } = {}) {
         await this._tryPromoteLocalOllama();
+        // Heavy planning / BuildLoop prompts (>=900 chars) burst onto Machine A's 12GB RTX 5070 instead of swapping on 4GB VRAM
+        if (!onToken && this.rtxBurstEnabled && String(prompt || '').length >= 900) {
+            const rtxRes = await this._burstMachineARtx(prompt, systemPrompt, temperature, maxTokens, messages, signal, { tier: 'smart' });
+            if (rtxRes) return rtxRes;
+        }
         if (this._smart.backend === 'ollama') {
             const model = this._smart.ollamaModel || this._fast.ollamaModel;
-            return this._ollama(model, prompt, systemPrompt, temperature, maxTokens, this.smartTimeout, onToken, messages, signal);
+            try {
+                return await this._ollama(model, prompt, systemPrompt, temperature, maxTokens, this.smartTimeout, onToken, messages, signal);
+            } catch (err) {
+                if (signal?.aborted || isAbortError(err)) throw err;
+                console.warn(`[Brain] Local smart Ollama error (${err.message}) — trying RTX 5070 burst / fast fallback`);
+                if (!onToken && this.rtxBurstEnabled) {
+                    const rtxRes = await this._burstMachineARtx(prompt, systemPrompt, temperature, maxTokens, messages, signal, { tier: 'smart' });
+                    if (rtxRes) return rtxRes;
+                }
+                return this._runFast(prompt, systemPrompt, temperature, Math.min(maxTokens, 1024), onToken, messages, signal);
+            }
         }
 
         const econ = this.max?.economics;
