@@ -1450,6 +1450,16 @@ Actions:
         this.scheduler.addJob({ id: 'health_monitor_check', label: 'HealthMonitor: component self-checks', every: '5m', type: 'custom', handler: () => this.healthMonitor?.runChecks?.() });
         this.scheduler.addJob({ id: 'longitudinal_snapshot', label: 'LongitudinalSelf: state snapshot', every: '24h', type: 'custom', handler: () => this.longitudinal?.takeSnapshot?.() });
         this.scheduler.addJob({ id: 'rsi_autonomous_scan', label: 'RSI: autonomous code inspection & proposal', every: '6h', type: 'custom', handler: () => this.selfImprovement?.runAutonomousCycle?.() });
+        this.scheduler.addJob({
+            id: 'soma_rsi_sweep',
+            label: 'SOMA RSI: cross-machine stub sweep & verified upgrade',
+            every: '8h',
+            type: 'custom',
+            handler: () => {
+                if (this._chatBusy || (this.selfImprovement?._inFlight?.size > 0)) return;
+                return this.somaRsi?.runAutonomousSweep?.({ maxTargets: 1, autoApply: true, notify: true });
+            }
+        });
         this.scheduler.addJob({ id: 'cognitive_pulse', label: 'CognitiveKernel: coordinated pulse (yields on chat)', every: '20m', type: 'custom', handler: () => this.cognitiveKernel?.runCognitivePulse({ phases: isLocalFirst ? ['curiosity', 'selfImprovement'] : ['curiosity', 'selfImprovement', 'sovereign'] }) });
         const briefingAt = process.env.MAX_MORNING_BRIEFING_AT || '08:00';
         if (process.env.MAX_MORNING_BRIEFING !== 'false') {
@@ -2428,7 +2438,7 @@ Actions:
         if (mode === 'inspect') {
             // Inspection mode requires at least one successful host-observed inspection tool (observation.record alone is never sufficient)
             const hasInspectionEvidence = toolResults.some(r =>
-                r.success && r.tool !== 'observation' && ['grep', 'read', 'list', 'exists', 'search', 'fetch', 'quick', 'run', 'system_health', 'status', 'diff', 'log', 'verify_repo', 'preview_web', 'inspect_soma', 'verify_soma', 'audit'].includes(r.action)
+                r.success && r.tool !== 'observation' && ['grep', 'read', 'list', 'exists', 'search', 'fetch', 'quick', 'run', 'system_health', 'status', 'diff', 'log', 'verify_repo', 'preview_web', 'inspect_soma', 'verify_soma', 'audit', 'scan_stubs'].includes(r.action)
             );
             if (!hasInspectionEvidence && passedVerification) {
                 passedVerification = false;
@@ -2436,7 +2446,7 @@ Actions:
             }
         } else if (mode === 'modify') {
             // Modification mode requires write/patch/replace/build/upgrade action executed successfully
-            const hasModAction = toolResults.some(r => r.success && ['write', 'patch', 'replace', 'build', 'upgrade', 'apply'].includes(r.action));
+            const hasModAction = toolResults.some(r => r.success && ['write', 'patch', 'replace', 'build', 'upgrade', 'apply', 'sweep'].includes(r.action));
             if (!hasModAction && passedVerification) {
                 passedVerification = false;
                 verificationReason = 'no_modification_executed';

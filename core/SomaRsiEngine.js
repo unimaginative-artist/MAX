@@ -22,7 +22,9 @@ import { SandboxTool } from '../tools/SandboxTool.js';
 
 export const IMMUTABLE_SOMA_FILE_RE = /(?:^|\/)(?:launcher|SomaBootstrap|ASIKernel|SomaAgenticExecutor|SelfModificationArbiter|SelfModificationPipeline|GoalPlannerArbiter|AutonomousHeartbeat|RiskGateway|PromotionLadder|soma-server|package(?:-lock)?\.json|\.env|FinanceAgentArbiter|TradeLearningEngine|MachineBSignalBridge|PaperExecutionSimulator|PositionGuardian|EconomicCalendar)/i;
 
-const STUB_MARKER_RE = /(?:placeholder executed|Auto-generation pending|not implemented|\/\/\s*TODO:\s*implement)/gi;
+const STUB_MARKER_RE = /(?:placeholder executed|Auto-generation pending|not implemented|falling back to stub|\/\/\s*Placeholder(?:\s*$|[:;(])|\/\/\s*TODO:\s*implement)/gi;
+
+const SOMA_SCANNER_SELF_RE = /(?:^|\/)(?:ArbiterSourceReview|ArchitectureCensusService|NemesisArbiter|SelfAuditArbiter|AutonomousMissionDirector|backup-unused|old-versions|templates?|examples?)/i;
 
 export function normalizeLfSha256(text) {
     return crypto.createHash('sha256').update(String(text ?? '').replace(/\r\n/g, '\n')).digest('hex');
@@ -111,6 +113,8 @@ export class SomaRsiEngine {
         this.somaReviewer = options.somaReviewer || null;
         this.fetchImpl = options.fetchImpl || fetch;
         this.proposals = new Map();
+        this._fileCooldowns = new Map();
+        this.cooldownMs = Number(options.cooldownMs ?? 6 * 3600_000);
         this._loadProposals();
     }
 
@@ -597,20 +601,188 @@ export class SomaRsiEngine {
     listProposals(limit = 15) {
         return [...this.proposals.values()].slice(-limit).reverse().map(({ candidateCode, ...rest }) => rest);
     }
+
+    async scanStubs({ dirs = ['arbiters', 'core', 'microagents'], limit = 25 } = {}) {
+        const sbx = this._getSandboxActions();
+        const probes = [
+            { pattern: 'not implemented', weight: 3 },
+            { pattern: 'placeholder', weight: 2 },
+            { pattern: 'falling back to stub', weight: 2 },
+            { pattern: 'TODO:', weight: 1 },
+            { pattern: 'FIXME:', weight: 2 }
+        ];
+
+        const byFile = new Map();
+        const now = Date.now();
+
+        for (const dir of dirs) {
+            for (const probe of probes) {
+                const res = await sbx.inspect_soma({ dir, pattern: probe.pattern });
+                if (!res?.success) continue;
+                for (const match of res.matches || []) {
+                    const file = String(match.file || '').replace(/\\/g, '/');
+                    if (!file || IMMUTABLE_SOMA_FILE_RE.test(file) || SOMA_SCANNER_SELF_RE.test(file)) continue;
+                    // Ignore regex pattern definitions, SQL ? placeholder arrays, and abstract base throw lines
+                    if (/const\s+\w*PATTERN\w*\s*=|\bconst\s+placeholders\s*=|must be implemented by child class/i.test(match.text || '')) continue;
+
+                    let entry = byFile.get(file);
+                    if (!entry) {
+                        const cooldownUntil = this._fileCooldowns.get(file) || 0;
+                        entry = {
+                            filePath: file,
+                            score: 0,
+                            onCooldown: cooldownUntil > now,
+                            findings: [],
+                            seenLines: new Set()
+                        };
+                        byFile.set(file, entry);
+                    }
+                    const lineKey = `${match.line}`;
+                    if (!entry.seenLines.has(lineKey)) {
+                        entry.seenLines.add(lineKey);
+                        entry.score += probe.weight;
+                        entry.findings.push({
+                            line: match.line,
+                            pattern: probe.pattern,
+                            text: match.text
+                        });
+                    }
+                }
+            }
+        }
+
+        // Deduplicate .cjs shadow files when a .js ESM counterpart is already present
+        for (const key of [...byFile.keys()]) {
+            if (key.endsWith('.cjs')) {
+                const esmSibling = key.slice(0, -4) + '.js';
+                if (byFile.has(esmSibling)) {
+                    byFile.delete(key);
+                }
+            }
+        }
+
+        const targets = [...byFile.values()]
+            .map(({ seenLines, ...rest }) => rest)
+            .sort((a, b) => b.score - a.score || b.findings.length - a.findings.length)
+            .slice(0, Math.max(1, Number(limit) || 25));
+
+        try {
+            fs.mkdirSync(this.deploymentsDir, { recursive: true });
+            fs.writeFileSync(
+                path.join(this.deploymentsDir, 'latest_stub_scan.json'),
+                JSON.stringify({ scannedAt: new Date().toISOString(), totalTargets: targets.length, targets }, null, 2),
+                'utf8'
+            );
+        } catch {}
+
+        return {
+            success: true,
+            scannedAt: new Date().toISOString(),
+            totalTargets: targets.length,
+            targets
+        };
+    }
+
+    async _synthesizeEditsAndTestWithBrain(audit, findings = []) {
+        const brain = (this.max?.agentBrain && this.max.agentBrain._ready !== false)
+            ? this.max.agentBrain
+            : this.max?.brain;
+        if (!brain?.think) {
+            throw new Error('MAX brain unavailable for autonomous SOMA sweep');
+        }
+
+        const findingLines = findings.map(f => `  - L${f.line} (${f.pattern}): ${f.text}`).join('\n');
+        const prompt = [
+            'You are MAX executing an autonomous, zero-theatre upgrade on a SOMA file.',
+            `Target File: ${audit.filePath} (${audit.totalLines} lines)`,
+            `Detected Stubs / Placeholders:\n${findingLines || '  - General stub audit'}`,
+            `Preserved Exports Required: ${audit.exports.join(', ') || 'none'}`,
+            '',
+            'CURRENT FILE CONTENT:',
+            '```javascript',
+            audit.content,
+            '```',
+            '',
+            'Return ONLY valid JSON with:',
+            '1. "rationale": one concise sentence explaining the real logic replacing the stub(s).',
+            '2. "edits": [{"target":"exact character-for-character snippet from file","replacement":"complete working replacement"}]',
+            `3. "behaviorTest": a self-contained Node ESM script (__verify_sweep.mjs) that imports "./${audit.filePath}", exercises the upgraded logic, asserts real non-placeholder behavior, and calls process.exit(0) on success.`
+        ].join('\n');
+
+        const res = await brain.think(prompt, {
+            tier: 'code',
+            temperature: 0.1,
+            maxTokens: 5000,
+            skipInlineTools: true
+        });
+        const parsed = parseJsonObject(res?.text || res?.response || '');
+        if (!Array.isArray(parsed.edits) || parsed.edits.length === 0) {
+            throw new Error('Brain sweep synthesis returned no edits');
+        }
+        return parsed;
+    }
+
+    async runAutonomousSweep({ maxTargets = 1, autoApply = true, notify = true } = {}) {
+        const scan = await this.scanStubs({ limit: 25 });
+        const eligible = (scan.targets || []).filter(t => !t.onCooldown);
+        if (eligible.length === 0) {
+            return { success: true, swept: 0, message: 'No eligible un-cooled-down SOMA stub targets found', targets: scan.targets };
+        }
+
+        const results = [];
+        for (const target of eligible.slice(0, Math.max(1, Number(maxTargets) || 1))) {
+            this._fileCooldowns.set(target.filePath, Date.now() + this.cooldownMs);
+            try {
+                const audit = await this.auditFile(target.filePath);
+                if (!audit.success) {
+                    results.push({ filePath: target.filePath, success: false, error: audit.error });
+                    continue;
+                }
+                const synth = await this._synthesizeEditsAndTestWithBrain(audit, target.findings);
+                const testFiles = synth.behaviorTest
+                    ? { '__verify_sweep.mjs': String(synth.behaviorTest) }
+                    : {};
+                const testCommand = synth.behaviorTest ? 'node __verify_sweep.mjs' : '';
+
+                const upgradeRes = await this.proposeAndVerify({
+                    filePath: target.filePath,
+                    rationale: synth.rationale,
+                    edits: synth.edits,
+                    testFiles,
+                    testCommand,
+                    autoApply,
+                    notify
+                });
+                results.push({ filePath: target.filePath, ...upgradeRes });
+            } catch (err) {
+                results.push({ filePath: target.filePath, success: false, error: err.message });
+            }
+        }
+
+        return {
+            success: results.some(r => r.success),
+            swept: results.length,
+            results
+        };
+    }
 }
 
 export function createSomaRsiTool(max) {
     const getEngine = () => max?.somaRsi || new SomaRsiEngine(max);
     return {
         name: 'soma_rsi',
-        description: `Safely audit, synthesize, stage-test on Machine A, obtain SOMA Queen peer consent, and atomically apply or roll back upgrades to SOMA's arbiters.
+        description: `Safely scan SOMA for stubbed/placeholder code, audit files, stage-test upgrades on Machine A, obtain SOMA Queen peer consent, and atomically apply or roll back upgrades.
 Actions:
+  - scan_stubs: { dirs, limit } -> scan SOMA over LAN and return ranked stub/placeholder targets
+  - sweep: { maxTargets, autoApply, notify } -> autonomously upgrade top stubbed SOMA file(s) through all 4 safety gates
   - audit: { filePath } -> inspect SOMA file, SHA-256 lock, exports, stub count, and ESLint status
-  - upgrade: { filePath, instruction, edits, testFiles, testCommand, autoApply } -> run all 3 gates (ESLint + Machine A staging sandbox + SOMA Queen peer consent) and optionally apply
+  - upgrade: { filePath, instruction, edits, testFiles, testCommand, autoApply } -> run all gates and optionally apply
   - apply: { proposalId } -> atomically apply a verified proposal with backup + SHA-256 lock + /health check
   - rollback: { proposalId } -> restore byte-for-byte backup on Machine A
   - list: { limit } -> list recent SOMA RSI proposals and receipts`,
         actions: {
+            scan_stubs: (args = {}) => getEngine().scanStubs(args),
+            sweep: (args = {}) => getEngine().runAutonomousSweep(args),
             audit: (args = {}) => getEngine().auditFile(args.filePath),
             upgrade: (args = {}) => getEngine().proposeAndVerify(args),
             apply: (args = {}) => getEngine().applyVerified(args.proposalId, args),

@@ -204,7 +204,7 @@ describe('SomaRsiEngine — Cross-Machine Verified SOMA RSI Pipeline', () => {
 
             expect(applied.success).toBe(true);
             expect(applied.status).toBe('applied');
-            expect(applied.staticGate.stubsRemoved).toBe(1);
+            expect(applied.staticGate.stubsRemoved).toBe(2);
             expect(applied.peerReview.approved).toBe(true);
             expect(fs.existsSync(applied.receiptFile)).toBe(true);
             expect(h.getDiskCode()).toContain('trackedArbiters');
@@ -214,6 +214,49 @@ describe('SomaRsiEngine — Cross-Machine Verified SOMA RSI Pipeline', () => {
             expect(rolled.success).toBe(true);
             expect(rolled.matchesOriginal).toBe(true);
             expect(normalizeLfSha256(h.getDiskCode())).toBe(origSha);
+        } finally {
+            h.cleanup();
+        }
+    });
+
+    test('scanStubs filters immutable/trading/scanner files, deduplicates .cjs shadows, and ranks stub targets', async () => {
+        const h = createHarness({
+            sandboxActions: {
+                inspect_soma: jest.fn(async ({ dir, pattern }) => {
+                    if (dir !== 'arbiters') return { success: true, matches: [] };
+                    if (pattern === 'not implemented') {
+                        return {
+                            success: true,
+                            matches: [
+                                { file: 'arbiters/AudioProcessingArbiter.js', line: 469, text: "error: 'Speaker detection not implemented'" },
+                                { file: 'arbiters/AudioProcessingArbiter.js', line: 485, text: "error: 'Audio sentiment not implemented'" },
+                                { file: 'arbiters/AudioProcessingArbiter.cjs', line: 469, text: "error: 'Speaker detection not implemented'" },
+                                { file: 'arbiters/FinanceAgentArbiter.js', line: 12, text: 'not implemented' },
+                                { file: 'core/ArbiterSourceReview.js', line: 45, text: 'not implemented' }
+                            ]
+                        };
+                    }
+                    if (pattern === 'placeholder') {
+                        return {
+                            success: true,
+                            matches: [
+                                { file: 'arbiters/LearningVelocityTracker.js', line: 599, text: 'loss: 0, // Placeholder' }
+                            ]
+                        };
+                    }
+                    return { success: true, matches: [] };
+                })
+            }
+        });
+
+        try {
+            const scan = await h.engine.scanStubs({ dirs: ['arbiters'], limit: 10 });
+            expect(scan.success).toBe(true);
+            expect(scan.targets.map(t => t.filePath)).toEqual([
+                'arbiters/AudioProcessingArbiter.js',
+                'arbiters/LearningVelocityTracker.js'
+            ]);
+            expect(scan.targets[0].score).toBeGreaterThan(scan.targets[1].score);
         } finally {
             h.cleanup();
         }

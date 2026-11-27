@@ -164,15 +164,39 @@ export function lintSourceCode(relPath, code) {
     }
 }
 
-// Patterns that indicate incomplete or improvable code
+// Patterns that indicate incomplete or improvable code (including polite fake-success theatre)
 const MARKERS = [
     { pattern: /\/\/\s*TODO[:\s]/gi,        label: 'TODO',        priority: 0.65 },
     { pattern: /\/\/\s*FIXME[:\s]/gi,       label: 'FIXME',       priority: 0.85 },
     { pattern: /\/\/\s*HACK[:\s]/gi,        label: 'HACK',        priority: 0.75 },
     { pattern: /\/\/\s*INCOMPLETE/gi,       label: 'INCOMPLETE',  priority: 0.75 },
-    { pattern: /throw new Error\(['"]not implemented['"]\)/gi, label: 'NOT_IMPL', priority: 0.90 },
-    { pattern: /return null;\s*\/\/ placeholder/gi, label: 'PLACEHOLDER', priority: 0.70 }
+    { pattern: /throw new Error\(['"`][^'"`]*not implemented['"`]\)/gi, label: 'NOT_IMPL', priority: 0.90 },
+    { pattern: /(?:return null;\s*\/\/\s*placeholder|placeholder executed|pending integration|falling back to stub|\/\/\s*Placeholder(?:\s*$|[:;(]))/gi, label: 'PLACEHOLDER', priority: 0.80 }
 ];
+
+const SCANNER_REGEX_SKIP = new Set([
+    'core/SelfCodeInspector.js',
+    'core/SomaRsiEngine.js',
+    'core/ProjectBuilder.js',
+    'core/SelfImprovementEngine.js'
+]);
+
+function collectScannableFiles(dirPath, out = []) {
+    if (!fs.existsSync(dirPath)) return out;
+    for (const ent of fs.readdirSync(dirPath, { withFileTypes: true })) {
+        if (ent.name === 'node_modules' || ent.name === 'archive' || ent.name === 'quant' || ent.name === 'generated') continue;
+        const full = path.join(dirPath, ent.name);
+        if (ent.isDirectory()) {
+            collectScannableFiles(full, out);
+        } else if (ent.isFile() && (ent.name.endsWith('.js') || ent.name.endsWith('.mjs'))) {
+            const rel = path.relative(ROOT, full).replace(/\\/g, '/');
+            if (!SCANNER_REGEX_SKIP.has(rel) && !isImmutableRel(rel)) {
+                out.push(full);
+            }
+        }
+    }
+    return out;
+}
 
 export class SelfCodeInspector {
     constructor(goalEngine = null, selfImprovement = null, options = {}) {
@@ -190,13 +214,7 @@ export class SelfCodeInspector {
 
         for (const dir of SCAN_DIRS) {
             const dirPath = path.join(ROOT, dir);
-            if (!fs.existsSync(dirPath)) continue;
-
-            const files = fs.readdirSync(dirPath)
-                .filter(f => f.endsWith('.js') || f.endsWith('.mjs'))
-                .map(f => path.join(dirPath, f));
-
-            for (const file of files) {
+            for (const file of collectScannableFiles(dirPath)) {
                 this._scanFile(file);
             }
         }
