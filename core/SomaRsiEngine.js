@@ -16,13 +16,14 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import fetch from 'node-fetch';
 import { lintSourceCode } from './SelfCodeInspector.js';
 import { SandboxTool } from '../tools/SandboxTool.js';
 
-export const IMMUTABLE_SOMA_FILE_RE = /(?:^|\/)(?:launcher|SomaBootstrap|ASIKernel|SomaAgenticExecutor|SelfModificationArbiter|SelfModificationPipeline|GoalPlannerArbiter|AutonomousHeartbeat|RiskGateway|PromotionLadder|soma-server|package(?:-lock)?\.json|\.env|FinanceAgentArbiter|TradeLearningEngine|MachineBSignalBridge|PaperExecutionSimulator|PositionGuardian|EconomicCalendar)/i;
+export const IMMUTABLE_SOMA_FILE_RE = /(?:^|\/)(?:launcher|SomaBootstrap|ASIKernel|SomaAgenticExecutor|SelfModificationArbiter|SelfModificationPipeline|GoalPlannerArbiter|AutonomousHeartbeat|RiskGateway|PromotionLadder|DeploymentArbiter|SecurityCouncilArbiter|soma-server|package(?:-lock)?\.json|\.env|FinanceAgentArbiter|TradeLearningEngine|MachineBSignalBridge|PaperExecutionSimulator|PositionGuardian|EconomicCalendar)/i;
 
-const STUB_MARKER_RE = /(?:placeholder executed|Auto-generation pending|not implemented|falling back to stub|\/\/\s*Placeholder(?:\s*$|[:;(])|\/\/\s*TODO:\s*implement)/gi;
+const STUB_MARKER_RE = /(?:placeholder executed|Auto-generation pending|not implemented|falling back to stub|dummySignature|fakeSignature|\/\/\s*Placeholder\b(?!\s+strings\b)|\/\/\s*TODO:\s*implement)/gi;
 
 const SOMA_SCANNER_SELF_RE = /(?:^|\/)(?:ArbiterSourceReview|ArchitectureCensusService|NemesisArbiter|SelfAuditArbiter|AutonomousMissionDirector|backup-unused|old-versions|templates?|examples?)/i;
 
@@ -92,6 +93,9 @@ function buildCompactDiff(origCode, candCode, maxLines = 80) {
 
 function parseJsonObject(rawText) {
     const str = String(rawText || '').trim();
+    if (str.startsWith('{') && str.endsWith('}')) {
+        try { return JSON.parse(str); } catch {}
+    }
     const fence = str.match(/```(?:json)?\s*([\s\S]*?)```/i);
     const body = fence ? fence[1].trim() : str;
     const start = body.indexOf('{');
@@ -309,21 +313,25 @@ export class SomaRsiEngine {
             const out = await this.max.soma.think(reviewPrompt, { tier: 'smart', temperature: 0.0, maxTokens: 300 });
             rawReply = out?.response || out?.text || '';
         } else {
-            const res = await this.fetchImpl(`${this.somaUrl}/api/soma/reason`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    query: reviewPrompt,
-                    conversationId: 'max-soma-rsi',
-                    temperature: 0.0,
-                    maxTokens: 300
-                })
-            });
-            if (!res.ok) {
-                return { approved: false, riskSeverity: 1.0, reason: `SOMA HTTP ${res.status}` };
+            for (let attempt = 1; attempt <= 2; attempt++) {
+                const res = await this.fetchImpl(`${this.somaUrl}/api/soma/reason`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        query: reviewPrompt,
+                        conversationId: 'max-soma-rsi',
+                        temperature: 0.0,
+                        maxTokens: 300
+                    })
+                });
+                if (!res.ok) {
+                    return { approved: false, riskSeverity: 1.0, reason: `SOMA HTTP ${res.status}` };
+                }
+                const data = await res.json();
+                rawReply = data.response || data.text || data.message || '';
+                if (!/overloaded right now/i.test(rawReply) || attempt === 2) break;
+                await new Promise(r => setTimeout(r, 3500));
             }
-            const data = await res.json();
-            rawReply = data.response || data.text || data.message || '';
         }
 
         try {
@@ -370,12 +378,37 @@ export class SomaRsiEngine {
                 editBlocks = synthesized.edits;
                 resolvedRationale = synthesized.rationale || resolvedRationale;
             }
-            // Normalize CRLF -> LF during surgical replacement
+            // Normalize CRLF -> LF during surgical replacement (with unique trimmed-line fallback if LLM stripped leading indent)
             let working = audit.content.replace(/\r\n/g, '\n');
             for (const block of editBlocks) {
                 const target = String(block.target || '').replace(/\r\n/g, '\n');
                 const replacement = String(block.replacement ?? '').replace(/\r\n/g, '\n');
-                if (!target || !working.includes(target)) {
+                if (!target) {
+                    return {
+                        success: false,
+                        stage: 'edit_application',
+                        filePath: audit.filePath,
+                        error: `Empty target block in ${audit.filePath}`
+                    };
+                }
+                if (working.includes(target)) {
+                    working = working.replace(target, replacement);
+                    continue;
+                }
+                const wLines = working.split('\n');
+                const tLines = target.split('\n').map(l => l.trim()).filter((_, idx, arr) => !(idx === arr.length - 1 && arr[idx] === ''));
+                let matchStart = -1;
+                let matchCount = 0;
+                if (tLines.length > 0) {
+                    for (let i = 0; i <= wLines.length - tLines.length; i++) {
+                        let ok = true;
+                        for (let j = 0; j < tLines.length; j++) {
+                            if (wLines[i + j].trim() !== tLines[j]) { ok = false; break; }
+                        }
+                        if (ok) { matchStart = i; matchCount++; }
+                    }
+                }
+                if (matchCount !== 1) {
                     return {
                         success: false,
                         stage: 'edit_application',
@@ -383,7 +416,14 @@ export class SomaRsiEngine {
                         error: `Target block not found in ${audit.filePath}: "${target.slice(0, 80)}..."`
                     };
                 }
-                working = working.replace(target, replacement);
+                const baseIndent = (wLines[matchStart].match(/^\s*/) || [''])[0];
+                const repLines = replacement.split('\n');
+                const firstRepIndent = (repLines[0].match(/^\s*/) || [''])[0];
+                const adjustedRep = firstRepIndent.length === 0 && baseIndent.length > 0
+                    ? repLines.map(l => (l.trim() ? baseIndent + l : l))
+                    : repLines;
+                wLines.splice(matchStart, tLines.length, ...adjustedRep);
+                working = wLines.join('\n');
             }
             candidateCode = working;
         }
@@ -622,8 +662,8 @@ export class SomaRsiEngine {
                 for (const match of res.matches || []) {
                     const file = String(match.file || '').replace(/\\/g, '/');
                     if (!file || IMMUTABLE_SOMA_FILE_RE.test(file) || SOMA_SCANNER_SELF_RE.test(file)) continue;
-                    // Ignore regex pattern definitions, SQL ? placeholder arrays, and abstract base throw lines
-                    if (/const\s+\w*PATTERN\w*\s*=|\bconst\s+placeholders\s*=|must be implemented by child class/i.test(match.text || '')) continue;
+                    // Ignore regex pattern definitions, SQL ? placeholder arrays, HTML attributes, and abstract base throw lines
+                    if (/const\s+\w*PATTERN\w*\s*=|\bplaceholders\b|\bplaceholderOnly\b|\$\{placeholders\}|placeholder\s*=\s*['"]|must be implemented by child class/i.test(match.text || '')) continue;
 
                     let entry = byFile.get(file);
                     if (!entry) {
@@ -683,85 +723,282 @@ export class SomaRsiEngine {
         };
     }
 
-    async _synthesizeEditsAndTestWithBrain(audit, findings = []) {
-        const brain = (this.max?.agentBrain && this.max.agentBrain._ready !== false)
-            ? this.max.agentBrain
-            : this.max?.brain;
-        if (!brain?.think) {
-            throw new Error('MAX brain unavailable for autonomous SOMA sweep');
+    _buildFocusedSourceExcerpt(content, findings = [], windowRadius = 70) {
+        const normalized = String(content || '').replace(/\r\n/g, '\n');
+        const allLines = normalized.split('\n');
+        if (allLines.length <= 650 || !Array.isArray(findings) || findings.length === 0) {
+            return normalized;
         }
+        const ranges = [[0, Math.min(allLines.length - 1, 120)]];
+        for (const f of findings) {
+            const idx = Math.max(0, (Number(f.line) || 1) - 1);
+            ranges.push([
+                Math.max(0, idx - windowRadius),
+                Math.min(allLines.length - 1, idx + windowRadius)
+            ]);
+        }
+        ranges.sort((a, b) => a[0] - b[0]);
+        const merged = [];
+        for (const r of ranges) {
+            const prev = merged[merged.length - 1];
+            if (prev && r[0] <= prev[1] + 5) {
+                prev[1] = Math.max(prev[1], r[1]);
+            } else {
+                merged.push([...r]);
+            }
+        }
+        return merged
+            .map(([s, e]) => `// --- EXCERPT LINES ${s + 1}-${e + 1} ---\n${allLines.slice(s, e + 1).join('\n')}`)
+            .join('\n\n');
+    }
 
+    _extractMethodOutline(content) {
+        const out = [];
+        for (const m of String(content || '').matchAll(/^\s*(?:async\s+|static\s+)*([A-Za-z_$][\w$]*)\s*\(([^)]*)\)\s*\{/gm)) {
+            const name = m[1];
+            if (['if', 'for', 'while', 'switch', 'catch', 'function'].includes(name)) continue;
+            out.push(`${name}(${m[2].trim()})`);
+        }
+        return [...new Set(out)].slice(0, 40);
+    }
+
+    async _synthesizeEditsAndTestWithBrain(audit, findings = [], previousFailure = null) {
         const findingLines = findings.map(f => `  - L${f.line} (${f.pattern}): ${f.text}`).join('\n');
+        const excerpt = this._buildFocusedSourceExcerpt(audit.content, findings);
+        const methods = this._extractMethodOutline(audit.content);
+        const repairSection = previousFailure
+            ? [
+                '',
+                'PREVIOUS ATTEMPT FAILED VERIFICATION — FIX THIS EXACT ERROR:',
+                `Stage: ${previousFailure.stage || 'verification'}`,
+                `Error: ${String(previousFailure.error || '').slice(0, 1200)}`,
+                previousFailure.previousEdits ? `Previous Edits JSON:\n${JSON.stringify(previousFailure.previousEdits, null, 2).slice(0, 1800)}` : '',
+                previousFailure.previousTest ? `Previous Test Script:\n\`\`\`javascript\n${String(previousFailure.previousTest).slice(0, 1500)}\n\`\`\`` : '',
+                'Make sure all referenced variables/imports exist in scope, your behaviorTest seeds any required temporary files/inputs before asserting on them, and ONLY calls methods listed in Actual Methods below.'
+            ].filter(Boolean).join('\n')
+            : '';
+
         const prompt = [
             'You are MAX executing an autonomous, zero-theatre upgrade on a SOMA file.',
             `Target File: ${audit.filePath} (${audit.totalLines} lines)`,
             `Detected Stubs / Placeholders:\n${findingLines || '  - General stub audit'}`,
             `Preserved Exports Required: ${audit.exports.join(', ') || 'none'}`,
+            `Top-Level Imports In File: ${(audit.content.match(/^import\s+[^\r\n]+/gm) || []).join(' | ') || 'none (pure in-memory JS)'}`,
+            `Actual Methods Defined In File: ${methods.join(', ') || 'see excerpt'}`,
             '',
-            'CURRENT FILE CONTENT:',
+            'SOURCE EXCERPT (copy target snippets verbatim without // --- EXCERPT --- headers):',
             '```javascript',
-            audit.content,
+            excerpt,
             '```',
+            repairSection,
             '',
             'Return ONLY valid JSON with:',
             '1. "rationale": one concise sentence explaining the real logic replacing the stub(s).',
-            '2. "edits": [{"target":"exact character-for-character snippet from file","replacement":"complete working replacement"}]',
-            `3. "behaviorTest": a self-contained Node ESM script (__verify_sweep.mjs) that imports "./${audit.filePath}", exercises the upgraded logic, asserts real non-placeholder behavior, and calls process.exit(0) on success.`
-        ].join('\n');
+            '2. "edits": [{"target":"exact multi-line snippet from file","replacement":"complete working replacement with zero TODO/placeholder/not implemented strings (initialize any new numeric counters safely with (prev || 0) so you never get NaN, and DO NOT use fs/path or any module NOT listed in Top-Level Imports In File!)"}]',
+            `3. "behaviorTest": a self-contained Node ESM script (__verify_sweep.mjs) using node:assert/strict (explicitly import assert from 'node:assert/strict'; NEVER use __dirname, __filename, or require()) that ONLY imports exported symbols listed in Preserved Exports Required from "./${audit.filePath}", calls the upgraded method, asserts real non-placeholder output, and calls process.exit(0) on success.`
+        ].filter(Boolean).join('\n');
 
-        const res = await brain.think(prompt, {
-            tier: 'code',
-            temperature: 0.1,
-            maxTokens: 5000,
-            skipInlineTools: true
-        });
-        const parsed = parseJsonObject(res?.text || res?.response || '');
-        if (!Array.isArray(parsed.edits) || parsed.edits.length === 0) {
-            throw new Error('Brain sweep synthesis returned no edits');
+        const localBrain = (this.max?.agentBrain && this.max.agentBrain._ready !== false)
+            ? this.max.agentBrain
+            : this.max?.brain;
+
+        const tryMachineARtxCoder = async () => {
+            const sbx = this._getSandboxActions();
+            if (typeof sbx?.run !== 'function') {
+                throw new Error('Sandbox run unavailable for Machine A RTX coder');
+            }
+            const inferScript = [
+                "import fs from 'node:fs';",
+                "import zlib from 'node:zlib';",
+                "const prompt = fs.readFileSync('prompt.txt', 'utf8');",
+                "const schema = {",
+                "  type: 'object',",
+                "  required: ['rationale', 'edits', 'behaviorTest'],",
+                "  properties: {",
+                "    rationale: { type: 'string' },",
+                "    edits: { type: 'array', items: { type: 'object', required: ['target', 'replacement'], properties: { target: { type: 'string' }, replacement: { type: 'string' } } } },",
+                "    behaviorTest: { type: 'string' }",
+                "  }",
+                "};",
+                "const models = ['qwen2.5-coder:14b-instruct-q4_K_M', 'qwen2.5-coder:14b', 'qwen2.5-coder:7b'];",
+                "let lastErr = 'no model succeeded';",
+                "for (const model of models) {",
+                "  try {",
+                "    const res = await fetch('http://127.0.0.1:11434/api/generate', {",
+                "      method: 'POST',",
+                "      headers: { 'Content-Type': 'application/json' },",
+                "      body: JSON.stringify({ model, prompt, format: schema, stream: false, keep_alive: 0, options: { temperature: 0.1, num_ctx: 12288, num_predict: 3200 } })",
+                "    });",
+                "    if (!res.ok) { lastErr = `HTTP ${res.status}`; continue; }",
+                "    const data = await res.json();",
+                "    const obj = JSON.parse(data.response || '{}');",
+                "    if (Array.isArray(obj.edits) && obj.edits.length > 0) {",
+                "      const b64 = zlib.deflateRawSync(Buffer.from(JSON.stringify(obj), 'utf8')).toString('base64');",
+                "      process.stdout.write('__GZ_JSON__:' + b64 + ':__END__');",
+                "      process.exit(0);",
+                "    }",
+                "    lastErr = 'empty edits';",
+                "  } catch (e) { lastErr = e.message; }",
+                "}",
+                "console.error(lastErr);",
+                "process.exit(1);"
+            ].join('\n');
+
+            const runRes = await sbx.run({
+                backend: 'remote_machine_a',
+                files: { 'prompt.txt': prompt, 'infer.mjs': inferScript },
+                command: 'node infer.mjs',
+                timeoutMs: 90000
+            });
+            if (!runRes?.success) {
+                throw new Error(`Machine A RTX 14B coder failed: ${runRes?.stderr || runRes?.error || 'unknown'}`);
+            }
+            const rawOut = String(runRes.stdout || '');
+            const gzMatch = rawOut.match(/__GZ_JSON__:([A-Za-z0-9+/=]+):__END__/);
+            if (gzMatch) {
+                const jsonStr = zlib.inflateRawSync(Buffer.from(gzMatch[1], 'base64')).toString('utf8');
+                return JSON.parse(jsonStr);
+            }
+            return parseJsonObject(rawOut);
+        };
+
+        const trySomaBrainBridge = async () => {
+            const res = await this.fetchImpl(`${this.somaUrl}/api/soma/reason`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    query: prompt,
+                    conversationId: `max-soma-sweep-${Date.now()}`,
+                    temperature: 0.1,
+                    maxTokens: 4000
+                })
+            });
+            if (!res.ok) throw new Error(`SOMA BrainBridge HTTP ${res.status}`);
+            const data = await res.json();
+            return parseJsonObject(data.response || data.text || data.message || '');
+        };
+
+        const tryLocalBrain = async () => {
+            if (!localBrain?.think) throw new Error('Local MAX brain unavailable');
+            const res = await localBrain.think(prompt, {
+                tier: 'code',
+                temperature: 0.1,
+                maxTokens: 5000,
+                skipInlineTools: true
+            });
+            return parseJsonObject(res?.text || res?.response || '');
+        };
+
+        let parsed = null;
+        let lastErr = null;
+        // Prefer isolated mock brain in unit tests; otherwise burst heavy synthesis onto Machine A's RTX 5070 14B coder ($0.00, 0MB local RAM)
+        const isMockBrain = Boolean(localBrain && !this.max?.soma && typeof localBrain.think === 'function' && localBrain.constructor?.name === 'Object');
+        const strategies = isMockBrain
+            ? [tryLocalBrain, tryMachineARtxCoder, trySomaBrainBridge]
+            : [tryMachineARtxCoder, tryLocalBrain, trySomaBrainBridge];
+
+        for (const fn of strategies) {
+            try {
+                const candidate = await fn();
+                if (Array.isArray(candidate?.edits) && candidate.edits.length > 0) {
+                    parsed = candidate;
+                    break;
+                }
+            } catch (err) {
+                lastErr = err;
+            }
+        }
+
+        if (!parsed || !Array.isArray(parsed.edits) || parsed.edits.length === 0) {
+            throw new Error(`Brain sweep synthesis failed: ${lastErr?.message || 'returned no edits'}`);
         }
         return parsed;
     }
 
-    async runAutonomousSweep({ maxTargets = 1, autoApply = true, notify = true } = {}) {
+    async runAutonomousSweep({ maxTargets = 1, maxAttempts = 3, targetFilter = null, autoApply = true, notify = true } = {}) {
         const scan = await this.scanStubs({ limit: 25 });
-        const eligible = (scan.targets || []).filter(t => !t.onCooldown);
+        const eligible = (scan.targets || []).filter(t => !t.onCooldown && (!targetFilter || t.filePath.includes(targetFilter)));
         if (eligible.length === 0) {
             return { success: true, swept: 0, message: 'No eligible un-cooled-down SOMA stub targets found', targets: scan.targets };
         }
 
+        const goalCount = Math.max(1, Number(maxTargets) || 1);
+        const attemptCap = Math.max(goalCount, Number(maxAttempts) || goalCount * 3);
         const results = [];
-        for (const target of eligible.slice(0, Math.max(1, Number(maxTargets) || 1))) {
+        let succeeded = 0;
+
+        for (const target of eligible.slice(0, attemptCap)) {
+            if (succeeded >= goalCount) break;
             this._fileCooldowns.set(target.filePath, Date.now() + this.cooldownMs);
+            console.log(`[SomaRsi] 🧹 Autonomous sweep inspecting ${target.filePath} (score=${target.score})...`);
             try {
                 const audit = await this.auditFile(target.filePath);
                 if (!audit.success) {
                     results.push({ filePath: target.filePath, success: false, error: audit.error });
                     continue;
                 }
-                const synth = await this._synthesizeEditsAndTestWithBrain(audit, target.findings);
-                const testFiles = synth.behaviorTest
-                    ? { '__verify_sweep.mjs': String(synth.behaviorTest) }
-                    : {};
-                const testCommand = synth.behaviorTest ? 'node __verify_sweep.mjs' : '';
+                let upgradeRes = null;
+                let prevFailure = null;
+                for (let round = 1; round <= 3; round++) {
+                    const synth = await this._synthesizeEditsAndTestWithBrain(audit, target.findings, prevFailure);
+                    if (synth.behaviorTest) {
+                        const testLint = lintSourceCode('__verify_sweep.mjs', String(synth.behaviorTest));
+                        if (testLint.count > 0 && round < 3) {
+                            const msg = testLint.errors.slice(0, 3).map(e => `L${e.line}: ${e.message}`).join('; ');
+                            console.log(`[SomaRsi] 🔄 Self-healing ${target.filePath} (round ${round}/2) after test ESLint check: ${msg}`);
+                            prevFailure = {
+                                stage: 'test_lint_gate',
+                                error: `Generated __verify_sweep.mjs has ESLint error(s): ${msg}`,
+                                previousEdits: synth.edits || [],
+                                previousTest: synth.behaviorTest || ''
+                            };
+                            continue;
+                        }
+                    }
+                    const testFiles = synth.behaviorTest
+                        ? { '__verify_sweep.mjs': String(synth.behaviorTest) }
+                        : {};
+                    const testCommand = synth.behaviorTest ? 'node __verify_sweep.mjs' : '';
 
-                const upgradeRes = await this.proposeAndVerify({
-                    filePath: target.filePath,
-                    rationale: synth.rationale,
-                    edits: synth.edits,
-                    testFiles,
-                    testCommand,
-                    autoApply,
-                    notify
-                });
-                results.push({ filePath: target.filePath, ...upgradeRes });
+                    upgradeRes = await this.proposeAndVerify({
+                        filePath: target.filePath,
+                        rationale: synth.rationale,
+                        edits: synth.edits,
+                        testFiles,
+                        testCommand,
+                        autoApply,
+                        notify
+                    });
+                    if (upgradeRes.success || upgradeRes.stage === 'soma_peer_consent') {
+                        break;
+                    }
+                    if (round < 3) {
+                        console.log(`[SomaRsi] 🔄 Self-healing ${target.filePath} (round ${round}/2) after ${upgradeRes.stage} failure...`);
+                        prevFailure = {
+                            stage: upgradeRes.stage,
+                            error: upgradeRes.error || JSON.stringify(upgradeRes.staticGate || {}),
+                            previousEdits: synth.edits || [],
+                            previousTest: synth.behaviorTest || ''
+                        };
+                    }
+                }
+                if (upgradeRes?.success) {
+                    succeeded++;
+                    console.log(`[SomaRsi] ✅ Autonomous sweep upgraded ${target.filePath} (${upgradeRes.proposalId})`);
+                } else {
+                    console.warn(`[SomaRsi] ⚠️ Sweep rejected on ${target.filePath} at ${upgradeRes?.stage || 'gate'}: ${upgradeRes?.error || 'failed'}`);
+                }
+                results.push({ filePath: target.filePath, ...(upgradeRes || { success: false }) });
             } catch (err) {
+                console.warn(`[SomaRsi] ⚠️ Sweep synthesis error on ${target.filePath}: ${err.message}`);
                 results.push({ filePath: target.filePath, success: false, error: err.message });
             }
         }
 
         return {
-            success: results.some(r => r.success),
+            success: succeeded > 0,
             swept: results.length,
+            upgraded: succeeded,
             results
         };
     }

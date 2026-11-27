@@ -6,7 +6,7 @@
 
 import { startTunnel } from 'untun';
 import fs from 'fs/promises';
-import { existsSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import path from 'path';
 
 export class GMNTunnelManager {
@@ -67,7 +67,7 @@ export class GMNTunnelManager {
         const relayFile = path.resolve(process.cwd(), '.max', 'gmn_public_relay.json');
         try {
             if (existsSync(relayFile)) {
-                const data = JSON.parse(require('fs').readFileSync(relayFile, 'utf8'));
+                const data = JSON.parse(readFileSync(relayFile, 'utf8'));
                 return data.url || null;
             }
         } catch {}

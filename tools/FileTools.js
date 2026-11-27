@@ -186,40 +186,6 @@ export const FileTools = {
             };
         },
 
-        async patch({ filePath, blocks }) {
-            try {
-                filePath = assertSafeWorkspacePath(filePath);
-            } catch (err) {
-                return { success: false, error: err.message };
-            }
-            // Blocks: Array of { find: string, replace: string }
-            let content = await fs.readFile(filePath, 'utf8').catch(() => null);
-            if (content === null) return { success: false, error: `File not found: ${filePath}` };
-
-            let changes = 0;
-            const applied = [];
-            
-            for (const block of blocks) {
-                if (content.includes(block.find)) {
-                    content = content.replace(block.find, block.replace);
-                    changes++;
-                    applied.push(block.find.split('\n')[0].trim());
-                }
-            }
-
-            if (changes > 0) {
-                await fs.writeFile(filePath, content, 'utf8');
-                return { 
-                    success: true, 
-                    path: filePath, 
-                    patchesApplied: changes,
-                    blocks: applied 
-                };
-            }
-
-            return { success: false, error: 'No blocks matched. Check your search context.' };
-        },
-
         async list(params = {}) {
             const { pattern = null, recursive = false } = params;
             let dir = params.dir || params.path || params.folder || params.directory || '.';
@@ -354,15 +320,55 @@ export const FileTools = {
         //      "content":"import { ProactiveCouncil } from './ProactiveCouncil.js';"}
         //   ]}
         async patch(params = {}) {
-            const { hunks = [], createIfMissing = false } = params;
+            const { hunks = [], blocks = null, createIfMissing = false } = params;
             let filePath = params.filePath || params.path || params.file || params.filename || params.targetPath;
             try {
                 filePath = assertSafeWorkspacePath(filePath);
             } catch (err) {
                 return { success: false, error: err.message };
             }
+
+            // Mode A: Block find/replace patching ({ filePath, blocks: [{ find, replace }] })
+            if (Array.isArray(blocks) && blocks.length > 0 && (!Array.isArray(hunks) || hunks.length === 0)) {
+                const original = await fs.readFile(filePath, 'utf8').catch(() => null);
+                if (original === null) return { success: false, error: `File not found: ${filePath}` };
+
+                let working = original;
+                let changes = 0;
+                const appliedBlocks = [];
+
+                for (const block of blocks) {
+                    if (!block || typeof block.find !== 'string' || !block.find) continue;
+                    const replacement = String(block.replace ?? '');
+                    if (working.includes(block.find)) {
+                        working = working.replace(block.find, replacement);
+                        changes++;
+                        appliedBlocks.push(block.find.split('\n')[0].trim());
+                    }
+                }
+
+                if (changes === 0) {
+                    return { success: false, error: 'No blocks matched. Check your search context.' };
+                }
+
+                await fs.writeFile(filePath, working, 'utf8');
+                const syntaxError = verifySyntax(filePath, working);
+                if (syntaxError) {
+                    await fs.writeFile(filePath, original, 'utf8');
+                    return { success: false, path: filePath, error: `Syntax error after block patch — reverted: ${syntaxError}` };
+                }
+
+                return {
+                    success: true,
+                    path: filePath,
+                    patchesApplied: changes,
+                    blocks: appliedBlocks
+                };
+            }
+
+            // Mode B: Anchor-based hunk patching ({ filePath, hunks: [{ anchor, position, content, range }] })
             if (!Array.isArray(hunks) || hunks.length === 0) {
-                return { success: false, error: 'hunks must be a non-empty array' };
+                return { success: false, error: 'hunks or blocks must be a non-empty array' };
             }
 
             let content = await fs.readFile(filePath, 'utf8').catch(async (err) => {
@@ -486,8 +492,8 @@ function verifySyntax(filePath, content) {
         try { JSON.parse(content); } catch (e) { return e.message; }
     } else if (ext === '.js' || ext === '.mjs' || ext === '.cjs') {
         try {
-            // node --check is the only reliable way to verify ESM syntax
-            execFileSync('node', ['--check', filePath], { stdio: 'ignore', windowsHide: true });
+            // node --check via current runtime binary is the reliable way to verify ESM syntax
+            execFileSync(process.execPath, ['--check', filePath], { stdio: 'ignore', windowsHide: true });
         } catch (e) {
             return `Syntax check failed: ${e.message}`;
         }
