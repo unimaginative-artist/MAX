@@ -168,10 +168,11 @@ export class SomaRsiEngine {
 
         let fullContent = firstPage.content || '';
         const totalLines = firstPage.totalLines || 0;
-        if (totalLines > 400) {
-            const rest = await sbx.inspect_soma({ filePath: relFile, startLine: 401, endLine: totalLines });
+        for (let cursor = 401; cursor <= totalLines; cursor += 400) {
+            const pageEnd = Math.min(totalLines, cursor + 399);
+            const rest = await sbx.inspect_soma({ filePath: relFile, startLine: cursor, endLine: pageEnd });
             if (!rest?.success) {
-                return { success: false, filePath: relFile, error: rest?.error || `Failed reading tail of ${relFile}` };
+                return { success: false, filePath: relFile, error: rest?.error || `Failed reading lines ${cursor}-${pageEnd} of ${relFile}` };
             }
             fullContent = `${fullContent}\n${rest.content || ''}`;
         }

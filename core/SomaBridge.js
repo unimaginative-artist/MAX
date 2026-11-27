@@ -38,6 +38,7 @@ export class SomaBridge {
         this._baseReconnectMs     = config.baseReconnectMs || 1000;
         this._maxReconnectMs      = config.maxReconnectMs || 30_000;
         this._lastReconnectDelayMs = 0;
+        this._reportedHallucinations = new Set();
     }
 
     // ── Lifecycle ─────────────────────────────────────────────────────────
@@ -760,25 +761,94 @@ export class SomaBridge {
     // ── SOMA → MAX curiosity goal sync ───────────────────────────────────
 
     /**
-     * Extract candidate relative file or directory paths referenced in a SOMA goal string.
+     * Extract candidate relative source file or directory paths referenced in a SOMA goal string,
+     * ignoring mission output artifact folders (data/, logs/, artifacts/, scratch/).
      */
     _extractCandidateSomaPaths(text = '') {
         const src = String(text || '');
         const found = new Set();
+        const isOutputDir = p => /^(?:data|logs|artifacts|scratch|\.soma|\.max)\//i.test(p);
         // Match explicit file paths like core/daemon/memmanager.py or arbiters/Foo.js
         for (const m of src.matchAll(/\b([A-Za-z0-9_-]+(?:\/[A-Za-z0-9_.-]+)+\.[A-Za-z0-9]{1,6})\b/g)) {
-            if (!/^https?:/i.test(m[1])) found.add(m[1]);
+            if (!/^https?:/i.test(m[1]) && !isOutputDir(m[1])) found.add(m[1]);
         }
         // Match directory targets like "in server/loaders" or "in core/memory"
-        for (const m of src.matchAll(/\bin\s+((?:arbiters|core|server|cognitive|microagents)(?:\/[A-Za-z0-9_.-]+)*)\b/gi)) {
-            found.add(m[1]);
+        for (const m of src.matchAll(/\bin\s+((?:arbiters|core|server|cognitive|microagents|scripts|daemons)(?:\/[A-Za-z0-9_.-]+)*)\b/gi)) {
+            if (!isOutputDir(m[1])) found.add(m[1]);
         }
         return [...found];
     }
 
     /**
+     * Actively notify SOMA on Machine A when MAX catches a hallucinated mission path:
+     *   1. Cancels/tombstones the fake goal on SOMA's GoalPlanner with a non-operator reason
+     *      so SOMA's 30-day _resemblesTerminalFailure anti-repeat ban activates.
+     *   2. Stimulates SOMA's CuriosityMind journal with a peer grounding correction.
+     *   3. Publishes 'max:hallucination_rejected' over WebSocket.
+     */
+    async rejectHallucinatedGoalToSoma(goal, ungroundedPath) {
+        const dedupeKey = `${goal?.id || goal?.title || 'unknown'}::${ungroundedPath}`;
+        if (this._reportedHallucinations.has(dedupeKey)) {
+            return { reported: false, deduplicated: true };
+        }
+        this._reportedHallucinations.add(dedupeKey);
+
+        const reason = `hallucinated_nonexistent_path_rejected_by_max:${ungroundedPath}`;
+        const stimulus = `MAX PEER CORRECTION: Mission "${goal?.title || ''}" referenced nonexistent path "${ungroundedPath}" on Machine A. Verify file existence on disk before proposing missions.`;
+
+        let cancelledOnSoma = false;
+        let stimulatedMind = false;
+        try {
+            const { default: fetch } = await import('node-fetch');
+            if (goal?.id) {
+                await fetch(`${this.baseUrl}/api/goals/update`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        goalId: goal.id,
+                        progress: 0,
+                        metadata: { rejectedByMax: true, hallucinatedPath: ungroundedPath, reason }
+                    })
+                }).catch(() => {});
+
+                const cancelRes = await fetch(`${this.baseUrl}/api/goals/cancel`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ goalId: goal.id, reason })
+                }).catch(() => null);
+                cancelledOnSoma = Boolean(cancelRes?.ok);
+            }
+
+            const stimRes = await fetch(`${this.baseUrl}/api/curiosity/mind/stimulate`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    type: 'grounding_correction',
+                    source: 'MAX',
+                    stimulus,
+                    hallucinatedPath: ungroundedPath,
+                    goalId: goal?.id || null
+                })
+            }).catch(() => null);
+            stimulatedMind = Boolean(stimRes?.ok);
+        } catch {
+            // non-fatal network error
+        }
+
+        this.publish('max:hallucination_rejected', {
+            goalId: goal?.id || null,
+            title: goal?.title || '',
+            hallucinatedPath: ungroundedPath,
+            reason
+        });
+
+        console.log(`[SomaBridge] 📣 Reported hallucinated path "${ungroundedPath}" back to SOMA (cancelled=${cancelledOnSoma}, mindStimulated=${stimulatedMind})`);
+        return { reported: true, cancelledOnSoma, stimulatedMind, reason };
+    }
+
+    /**
      * Pull pending curiosity goals from SOMA, ground referenced paths against Machine A,
-     * drop hallucinated targets, and inject verified goals into MAX's GoalEngine.
+     * actively report & cancel hallucinated goals back on SOMA, and inject verified live goals into MAX.
      * Returns number of goals injected.
      */
     async syncCuriosityGoals(maxGoals, options = {}) {
@@ -786,7 +856,7 @@ export class SomaBridge {
         try {
             const { default: fetch } = await import('node-fetch');
             const r = await Promise.race([
-                fetch(`${this.baseUrl}/api/goals?source=curiosity&limit=5`),
+                fetch(`${this.baseUrl}/api/goals?source=curiosity&limit=10`),
                 new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 4000))
             ]);
             if (!r.ok) return 0;
@@ -802,10 +872,14 @@ export class SomaBridge {
             }
 
             let injected = 0;
-            for (const g of goals.slice(0, 4)) {
+            for (const g of goals.slice(0, 12)) {
                 if (!g?.title) continue;
-                const combinedText = `${g.title} ${g.description || ''}`;
-                const candidatePaths = this._extractCandidateSomaPaths(combinedText);
+                const status = String(g.status || '').toLowerCase();
+                if (['completed', 'cancelled', 'abandoned', 'failed'].includes(status)) continue;
+
+                // Ground title + targetFile (not description's output artifact path)
+                const groundingSource = `${g.title} ${g.metadata?.targetFile || ''}`;
+                const candidatePaths = this._extractCandidateSomaPaths(groundingSource);
                 let ungroundedPath = null;
                 const verifiedPaths = [];
 
@@ -825,8 +899,12 @@ export class SomaBridge {
 
                 if (ungroundedPath) {
                     console.log(`[SomaBridge] 🧹 Dropped ungrounded SOMA curiosity goal ("${g.title.slice(0, 70)}") — nonexistent path on Machine A: ${ungroundedPath}`);
+                    await this.rejectHallucinatedGoalToSoma(g, ungroundedPath);
                     continue;
                 }
+
+                // Do not import blocked goals into MAX's active queue once grounded
+                if (status && !['pending', 'active', 'proposed', 'queued'].includes(status)) continue;
 
                 const crossMachineNote = verifiedPaths.length > 0
                     ? ` [Verified Machine A SOMA target: ${verifiedPaths.join(', ')} — inspect via sandbox:inspect_soma and repair via soma_rsi, NOT local Machine B disk.]`

@@ -108,20 +108,40 @@ describe('Level 98.0 — Brain RTX 5070 Burst, Action-Aware Planner & SOMA Goal 
         expect(steps[2].action_name).toBe('inspect_soma');
     });
 
-    test('SomaBridge.syncCuriosityGoals drops hallucinated paths (memmanager.py) and enriches verified Machine A paths', async () => {
+    test('SomaBridge.syncCuriosityGoals drops hallucinated paths, actively reports them back to SOMA (/api/goals/cancel + /api/curiosity/mind/stimulate), and enriches verified Machine A paths', async () => {
         const bridge = new SomaBridge({ url: 'http://127.0.0.1:59999' });
         bridge._available = true;
 
-        // Spin up an ephemeral local HTTP server returning 2 SOMA curiosity goals
+        const cancelledPayloads = [];
+        const stimulatePayloads = [];
         const http = await import('node:http');
         const srv = http.createServer((req, res) => {
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({
-                goals: [
-                    { title: 'Autonomous mission: Diagnose: Memory leak in core/daemon/memmanager.py', priority: 0.7 },
-                    { title: 'Autonomous mission: Diagnose correctness gap in server/loaders', priority: 0.7 }
-                ]
-            }));
+            let body = '';
+            req.on('data', chunk => { body += chunk.toString('utf8'); });
+            req.on('end', () => {
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                if (req.url.startsWith('/api/goals/cancel')) {
+                    cancelledPayloads.push(JSON.parse(body || '{}'));
+                    res.end(JSON.stringify({ success: true }));
+                    return;
+                }
+                if (req.url.startsWith('/api/curiosity/mind/stimulate')) {
+                    stimulatePayloads.push(JSON.parse(body || '{}'));
+                    res.end(JSON.stringify({ success: true }));
+                    return;
+                }
+                if (req.url.startsWith('/api/goals/update')) {
+                    res.end(JSON.stringify({ success: true }));
+                    return;
+                }
+                res.end(JSON.stringify({
+                    goals: [
+                        { id: 'fake-1', status: 'pending', title: 'Autonomous mission: Diagnose: Memory leak in core/daemon/memmanager.py', priority: 0.7 },
+                        { id: 'done-1', status: 'completed', title: 'Autonomous mission: Already done in server/loaders', priority: 0.7 },
+                        { id: 'real-1', status: 'pending', title: 'Autonomous mission: Diagnose correctness gap in server/loaders', priority: 0.7 }
+                    ]
+                }));
+            });
         });
         await new Promise(resolve => srv.listen(0, '127.0.0.1', resolve));
         const port = srv.address().port;
@@ -143,9 +163,18 @@ describe('Level 98.0 — Brain RTX 5070 Burst, Action-Aware Planner & SOMA Goal 
             const count = await bridge.syncCuriosityGoals(mockGoalEngine, { sandboxActions: mockSandbox });
             expect(count).toBe(1);
             expect(addedGoals).toHaveLength(1);
-            expect(addedGoals[0].title).toContain('server/loaders');
+            expect(addedGoals[0].id).toBeUndefined();
+            expect(addedGoals[0].title).toContain('Diagnose correctness gap in server/loaders');
             expect(addedGoals[0].description).toContain('Verified Machine A SOMA target: server/loaders');
+
+            // Verify MAX actively notified SOMA to cancel fake-1 and record a grounding correction!
+            expect(cancelledPayloads).toHaveLength(1);
+            expect(cancelledPayloads[0].goalId).toBe('fake-1');
+            expect(cancelledPayloads[0].reason).toContain('hallucinated_nonexistent_path_rejected_by_max:core/daemon/memmanager.py');
+            expect(stimulatePayloads).toHaveLength(1);
+            expect(stimulatePayloads[0].hallucinatedPath).toBe('core/daemon/memmanager.py');
         } finally {
+            srv.closeAllConnections?.();
             await new Promise(resolve => srv.close(resolve));
         }
 
