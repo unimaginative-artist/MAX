@@ -92,42 +92,49 @@ export const FileTools = {
             } catch (err) {
                 return { success: false, error: err.message };
             }
+            if (!aegisOverride) {
+                const misplacedErr = _isMisplacedTestFilePath(filePath);
+                if (misplacedErr) {
+                    return { success: false, path: filePath, error: misplacedErr };
+                }
+            }
             const dir = path.dirname(filePath);
             await fs.mkdir(dir, { recursive: true });
 
-            // ── AEGIS Guard: block full-rewrites that silently delete routes/functions ──
-            // Only runs on non-append writes to existing files with >100 lines.
-            // Use replace or patch for surgical edits on large files instead.
-            if (!append && !aegisOverride) {
-                const original = await fs.readFile(filePath, 'utf8').catch(() => null);
-                if (original !== null && original.split('\n').length >= 100) {
-                    const before = _aegisExtractSignatures(original);
-                    const after  = _aegisExtractSignatures(content);
-                    const missing = [...before].filter(sig => !after.has(sig));
-                    if (missing.length > 0) {
-                        return {
-                            success: false,
-                            path: filePath,
-                            error: `[AEGIS] Write blocked — would delete ${missing.length} signature(s):\n` +
-                                   missing.map(s => `  • ${s}`).join('\n') +
-                                   `\n\nUse file:replace or file:patch for surgical edits on large files. ` +
-                                   `Pass aegisOverride:true only if deletion is intentional.`
-                        };
-                    }
+            const textContent = String(content ?? '');
+            const original = !append ? await fs.readFile(filePath, 'utf8').catch(() => null) : null;
+
+            // ── AEGIS + Poseidon Guard: block full-rewrites that truncate or delete signatures ──
+            if (!append && original !== null) {
+                const guardError = _checkPoseidonIntegrity(filePath, original, textContent, {
+                    aegisOverride,
+                    checkSignatures: true
+                });
+                if (guardError) {
+                    return { success: false, path: filePath, error: guardError };
                 }
             }
 
             if (append) {
-                await fs.appendFile(filePath, content, 'utf8');
+                await fs.appendFile(filePath, textContent, 'utf8');
             } else {
-                await fs.writeFile(filePath, content, 'utf8');
+                await fs.writeFile(filePath, textContent, 'utf8');
+                const syntaxError = verifySyntax(filePath, textContent);
+                if (syntaxError) {
+                    if (original !== null) {
+                        await fs.writeFile(filePath, original, 'utf8');
+                    } else {
+                        await fs.unlink(filePath).catch(() => {});
+                    }
+                    return { success: false, path: filePath, error: `Syntax error after write — reverted: ${syntaxError}` };
+                }
             }
 
-            return { success: true, path: filePath, bytes: Buffer.byteLength(content) };
+            return { success: true, path: filePath, bytes: Buffer.byteLength(textContent) };
         },
 
         async replace(params = {}) {
-            const { oldText, newText, all = false } = params;
+            const { oldText, newText, all = false, aegisOverride = false } = params;
             let filePath = params.filePath || params.path || params.file || params.filename || params.targetPath;
             try {
                 filePath = assertSafeWorkspacePath(filePath);
@@ -137,18 +144,34 @@ export const FileTools = {
             const content = await fs.readFile(filePath, 'utf8').catch(() => null);
             if (content === null) return { success: false, error: `File not found: ${filePath}` };
 
+            const applyVerifiedUpdate = async (updated, replacedLabel) => {
+                const guardError = _checkPoseidonIntegrity(filePath, content, updated, {
+                    aegisOverride,
+                    checkSignatures: false
+                });
+                if (guardError) {
+                    return { success: false, path: filePath, error: guardError };
+                }
+                await fs.writeFile(filePath, updated, 'utf8');
+                const syntaxError = verifySyntax(filePath, updated);
+                if (syntaxError) {
+                    await fs.writeFile(filePath, content, 'utf8');
+                    return { success: false, path: filePath, error: `Syntax error after replace — reverted: ${syntaxError}` };
+                }
+                return {
+                    success: true,
+                    path: filePath,
+                    replaced: replacedLabel,
+                    delta: String(newText ?? '').length - String(oldText ?? '').length
+                };
+            };
+
             // Exact match first
             if (content.includes(oldText)) {
                 const updated = all
                     ? content.split(oldText).join(newText)
                     : content.replace(oldText, newText);
-                await fs.writeFile(filePath, updated, 'utf8');
-                return {
-                    success: true,
-                    path: filePath,
-                    replaced: all ? 'all occurrences' : 'first occurrence',
-                    delta: newText.length - oldText.length
-                };
+                return applyVerifiedUpdate(updated, all ? 'all occurrences' : 'first occurrence');
             }
 
             // Fuzzy fallback: normalize line endings + trailing whitespace on each line
@@ -158,13 +181,7 @@ export const FileTools = {
 
             if (normContent.includes(normOldText)) {
                 const updated = normContent.replace(normOldText, normalize(newText));
-                await fs.writeFile(filePath, updated, 'utf8');
-                return {
-                    success: true,
-                    path: filePath,
-                    replaced: 'first occurrence (normalized whitespace)',
-                    delta: newText.length - oldText.length
-                };
+                return applyVerifiedUpdate(updated, 'first occurrence (normalized whitespace)');
             }
 
             // Return a helpful snippet so the LLM can correct its oldText
@@ -320,28 +337,66 @@ export const FileTools = {
         //      "content":"import { ProactiveCouncil } from './ProactiveCouncil.js';"}
         //   ]}
         async patch(params = {}) {
-            const { hunks = [], blocks = null, createIfMissing = false } = params;
+            const { hunks = [], blocks = null, createIfMissing = false, aegisOverride = false } = params;
             let filePath = params.filePath || params.path || params.file || params.filename || params.targetPath;
             try {
                 filePath = assertSafeWorkspacePath(filePath);
             } catch (err) {
                 return { success: false, error: err.message };
             }
+            if (createIfMissing && !aegisOverride) {
+                const misplacedErr = _isMisplacedTestFilePath(filePath);
+                if (misplacedErr) {
+                    return { success: false, path: filePath, error: misplacedErr };
+                }
+            }
+
+            // Support top-level single-edit shorthand: { filePath, anchor, content, position?, range? }
+            let effectiveBlocks = Array.isArray(blocks) ? blocks : null;
+            let effectiveHunks = Array.isArray(hunks) ? hunks : [];
+            const hasBlocks = Array.isArray(effectiveBlocks) && effectiveBlocks.length > 0;
+            const hasHunks = effectiveHunks.length > 0;
+            if (!hasBlocks && !hasHunks && typeof params.anchor === 'string' && params.anchor.length > 0) {
+                const shorthandPos = params.position || 'replace';
+                if (shorthandPos === 'replace' && params.range === undefined) {
+                    effectiveBlocks = [{
+                        find: params.anchor,
+                        replace: String(params.content ?? params.replace ?? '')
+                    }];
+                } else {
+                    effectiveHunks = [{
+                        anchor: params.anchor,
+                        position: shorthandPos,
+                        content: String(params.content ?? params.replace ?? ''),
+                        range: params.range ?? 1
+                    }];
+                }
+            } else if (!hasBlocks && !hasHunks && params.position === 'append' && params.content !== undefined) {
+                effectiveHunks = [{
+                    position: 'append',
+                    content: String(params.content)
+                }];
+            }
 
             // Mode A: Block find/replace patching ({ filePath, blocks: [{ find, replace }] })
-            if (Array.isArray(blocks) && blocks.length > 0 && (!Array.isArray(hunks) || hunks.length === 0)) {
+            if (Array.isArray(effectiveBlocks) && effectiveBlocks.length > 0 && effectiveHunks.length === 0) {
                 const original = await fs.readFile(filePath, 'utf8').catch(() => null);
                 if (original === null) return { success: false, error: `File not found: ${filePath}` };
 
                 let working = original;
                 let changes = 0;
                 const appliedBlocks = [];
+                const normalize = (s) => s.replace(/\r\n/g, '\n');
 
-                for (const block of blocks) {
+                for (const block of effectiveBlocks) {
                     if (!block || typeof block.find !== 'string' || !block.find) continue;
                     const replacement = String(block.replace ?? '');
                     if (working.includes(block.find)) {
                         working = working.replace(block.find, replacement);
+                        changes++;
+                        appliedBlocks.push(block.find.split('\n')[0].trim());
+                    } else if (normalize(working).includes(normalize(block.find))) {
+                        working = normalize(working).replace(normalize(block.find), normalize(replacement));
                         changes++;
                         appliedBlocks.push(block.find.split('\n')[0].trim());
                     }
@@ -349,6 +404,14 @@ export const FileTools = {
 
                 if (changes === 0) {
                     return { success: false, error: 'No blocks matched. Check your search context.' };
+                }
+
+                const guardError = _checkPoseidonIntegrity(filePath, original, working, {
+                    aegisOverride,
+                    checkSignatures: false
+                });
+                if (guardError) {
+                    return { success: false, path: filePath, error: guardError };
                 }
 
                 await fs.writeFile(filePath, working, 'utf8');
@@ -367,7 +430,7 @@ export const FileTools = {
             }
 
             // Mode B: Anchor-based hunk patching ({ filePath, hunks: [{ anchor, position, content, range }] })
-            if (!Array.isArray(hunks) || hunks.length === 0) {
+            if (!Array.isArray(effectiveHunks) || effectiveHunks.length === 0) {
                 return { success: false, error: 'hunks or blocks must be a non-empty array' };
             }
 
@@ -380,11 +443,11 @@ export const FileTools = {
             });
             if (content === null) return { success: false, error: `File not found: ${filePath}` };
 
-            let lines        = content.split('\n');
+            let lines         = content.split('\n');
             const hunkResults = [];
 
-            for (let h = 0; h < hunks.length; h++) {
-                const { anchor, position = 'after', content: newContent = '', range = 1 } = hunks[h];
+            for (let h = 0; h < effectiveHunks.length; h++) {
+                const { anchor, position = 'after', content: newContent = '', range = 1 } = effectiveHunks[h];
 
                 // append — no anchor needed
                 if (position === 'append') {
@@ -427,6 +490,14 @@ export const FileTools = {
             const failed  = hunkResults.filter(r => !r.applied).length;
 
             const updated = lines.join('\n');
+            const guardError = _checkPoseidonIntegrity(filePath, content, updated, {
+                aegisOverride,
+                checkSignatures: false
+            });
+            if (guardError) {
+                return { success: false, path: filePath, error: guardError, hunkResults };
+            }
+
             await fs.writeFile(filePath, updated, 'utf8');
 
             const syntaxError = verifySyntax(filePath, updated);
@@ -441,7 +512,7 @@ export const FileTools = {
                 totalLines:   lines.length,
                 hunksApplied: applied,
                 hunksFailed:  failed,
-                hunksTotal:   hunks.length,
+                hunksTotal:   effectiveHunks.length,
                 hunkResults,
                 warning:      failed > 0 ? `${failed} hunk(s) failed — file written with successful hunks only` : undefined,
             };
@@ -460,7 +531,60 @@ export const FileTools = {
     }
 };
 
-// ─── AEGIS: extract structural signatures (routes, functions, classes, exports) ──
+const NON_TEST_SOURCE_ROOT_RE = /^(?:core|tools|server|memory|agents|archive)\//i;
+const TEST_FILE_SUFFIX_RE = /\.(?:test|spec)\.[mc]?[jt]sx?$/i;
+const JS_METHOD_SKIP_KEYWORDS = new Set([
+    'if', 'else', 'for', 'while', 'do', 'switch', 'case', 'catch', 'finally',
+    'return', 'throw', 'typeof', 'delete', 'void', 'new', 'super', 'import', 'await', 'function'
+]);
+
+function _isMisplacedTestFilePath(filePath) {
+    const rel = path.relative(path.resolve(process.cwd()), filePath).replace(/\\/g, '/');
+    if (TEST_FILE_SUFFIX_RE.test(rel) && NON_TEST_SOURCE_ROOT_RE.test(rel)) {
+        return `[AEGIS] Misplaced test file blocked (${rel}): place unit tests under test/unit/... instead of production directories.`;
+    }
+    return null;
+}
+
+function _countNonEmptyLines(text) {
+    return String(text || '')
+        .split('\n')
+        .filter(line => line.trim().length > 0)
+        .length;
+}
+
+function _checkPoseidonIntegrity(filePath, original, updated, { aegisOverride = false, checkSignatures = false } = {}) {
+    if (aegisOverride || original === null || original === undefined) return null;
+
+    const nonEmptyBefore = _countNonEmptyLines(original);
+    const nonEmptyAfter  = _countNonEmptyLines(updated);
+    if (nonEmptyBefore >= 25 && nonEmptyAfter < Math.floor(nonEmptyBefore * 0.85)) {
+        const dropPct = (((nonEmptyBefore - nonEmptyAfter) / nonEmptyBefore) * 100).toFixed(1);
+        return (
+            `[POSEIDON] Edit blocked on ${path.basename(filePath)} — non-empty line count dropped by ${dropPct}% ` +
+            `(${nonEmptyBefore} -> ${nonEmptyAfter} lines, >15% threshold). ` +
+            `Use surgical file:patch blocks/hunks or pass aegisOverride:true if deletion is intentional.`
+        );
+    }
+
+    if (checkSignatures && original.split('\n').length >= 35) {
+        const before  = _aegisExtractSignatures(original);
+        const after   = _aegisExtractSignatures(updated);
+        const missing = [...before].filter(sig => !after.has(sig));
+        if (missing.length > 0) {
+            return (
+                `[AEGIS] Write blocked on ${path.basename(filePath)} — would delete ${missing.length} signature(s):\n` +
+                missing.map(s => `  • ${s}`).join('\n') +
+                `\n\nUse file:replace or file:patch for surgical edits on existing files. ` +
+                `Pass aegisOverride:true only if deletion is intentional.`
+            );
+        }
+    }
+
+    return null;
+}
+
+// ─── AEGIS: extract structural signatures (routes, functions, classes, methods, exports) ──
 // Used to detect when a full-rewrite would silently delete load-bearing code.
 function _aegisExtractSignatures(content) {
     const sigs = new Set();
@@ -475,6 +599,13 @@ function _aegisExtractSignatures(content) {
     // Class declarations
     for (const m of content.matchAll(/\bclass\s+(\w+)/g)) {
         sigs.add(`class:${m[1]}`);
+    }
+    // ES6 class method declarations (indented methods inside classes)
+    for (const m of content.matchAll(/^[ \t]+(?:static\s+)?(?:async\s+)?(?:get\s+|set\s+)?([A-Za-z_$][\w$]*)\s*\([^;{}]*\)\s*\{/gm)) {
+        const name = m[1];
+        if (!JS_METHOD_SKIP_KEYWORDS.has(name) && name !== 'constructor') {
+            sigs.add(`method:${name}`);
+        }
     }
     // Top-level exports
     for (const m of content.matchAll(/^export\s+(?:default\s+)?(?:async\s+function|function|class|const)\s+(\w+)/gm)) {

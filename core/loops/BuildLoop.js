@@ -12,15 +12,40 @@
 
 import fs   from 'fs/promises';
 import path from 'path';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
 import { codingVerification, commandSucceeded } from '../CodingVerification.js';
 
-// Where SOMA lives — override with SOMA_ROOT env var if you move it
+const execFileAsync = promisify(execFile);
+
+// Legacy fallback only when SOMA is co-located; Machine A SOMA routes via soma_conveyor / soma_rsi
 const SOMA_ROOT = process.env.SOMA_ROOT
     || path.join(process.env.USERPROFILE || process.env.HOME || '', 'Desktop', 'SOMA');
 
 export class BuildLoop {
+    constructor(config = {}) {
+        this.workspaceRoot = config.workspaceRoot || null;
+    }
+
+    _resolveRoot(max) {
+        return path.resolve(this.workspaceRoot || max?.workspaceRoot || process.cwd());
+    }
+
+    _isTestOnlyGoal(goal) {
+        const text = `${goal?.title || ''} ${goal?.description || ''}`;
+        return goal?.type === 'testing'
+            || goal?.source === 'test_scanner'
+            || /\b(?:improve test coverage|create unit test|write unit test|add unit test)\b/i.test(text);
+    }
+
+    _isAllowedTestDeltaPath(relPath) {
+        const norm = String(relPath || '').replace(/\\/g, '/');
+        return /^test\/unit\/.+\.(?:test|spec)\.[mc]?[jt]sx?$/i.test(norm);
+    }
+
     async run(goal, max) {
         console.log(`\n[BuildLoop] 🏗️  "${goal.title}"`);
+        const rootDir = this._resolveRoot(max);
 
         // ── Phase 1: Research ─────────────────────────────────────────────
         const research = await this._research(goal, max);
@@ -96,17 +121,71 @@ export class BuildLoop {
             }
         }
 
-        // ── Phase 4: Execute with real tool calls ─────────────────────────
-        let execResult = await this._execute(goal, finalPlan, research, max);
-        console.log(`  [BuildLoop] ⚡ Execution complete (${execResult.modifiedFiles?.length ?? 0} files changed)`);
+        // ── Snapshot workspace BEFORE any mutating tool call ──────────────
+        const snapshot = await this._captureWorkspaceSnapshot(rootDir);
+        let execResult = {
+            success: false,
+            summary: '',
+            modifiedFiles: [],
+            toolResults: [],
+            evidence: []
+        };
+        let verified = false;
+        let rolledBack = false;
+        let integrityReport = { ok: true, deltaPaths: [] };
 
-        // ── Phase 5: Test-driven iteration — run tests, fix failures, repeat ─
-        const testResult = await this._runTestLoop(goal, execResult, max);
-        if (testResult) execResult = testResult;
+        try {
+            // ── Phase 4: Execute with real tool calls ─────────────────────
+            execResult = await this._execute(goal, finalPlan, research, max);
+            integrityReport = await this._evaluateWorkspaceIntegrity(goal, snapshot, rootDir);
+            execResult.modifiedFiles = [...new Set([...(execResult.modifiedFiles || []), ...integrityReport.deltaPaths])];
+            console.log(`  [BuildLoop] ⚡ Execution complete (${execResult.modifiedFiles.length} files changed)`);
 
-        // ── Phase 6: Verify ───────────────────────────────────────────────
-        const verified = await this._verify(goal, execResult, max);
-        console.log(`  [BuildLoop] ${verified ? '✅' : '⚠️ '} Verification: ${verified ? 'passed' : 'unclear'}`);
+            if (!integrityReport.ok) {
+                console.warn(`  [BuildLoop] 🛡️ Integrity violation: ${integrityReport.reason} — rolling back workspace`);
+                await this._rollbackWorkspaceSnapshot(snapshot, rootDir);
+                rolledBack = true;
+                execResult = {
+                    ...execResult,
+                    success: false,
+                    summary: `Rolled back due to repository integrity violation: ${integrityReport.reason}`,
+                    integrityViolation: integrityReport.reason
+                };
+            } else {
+                // ── Phase 5: Test-driven iteration ────────────────────────
+                const testResult = await this._runTestLoop(goal, execResult, max, snapshot, rootDir);
+                if (testResult) execResult = testResult;
+
+                integrityReport = await this._evaluateWorkspaceIntegrity(goal, snapshot, rootDir);
+                execResult.modifiedFiles = [...new Set([...(execResult.modifiedFiles || []), ...integrityReport.deltaPaths])];
+
+                if (!integrityReport.ok) {
+                    console.warn(`  [BuildLoop] 🛡️ Post-test integrity violation: ${integrityReport.reason} — rolling back workspace`);
+                    await this._rollbackWorkspaceSnapshot(snapshot, rootDir);
+                    rolledBack = true;
+                    execResult = {
+                        ...execResult,
+                        success: false,
+                        summary: `Rolled back due to repository integrity violation: ${integrityReport.reason}`,
+                        integrityViolation: integrityReport.reason
+                    };
+                } else {
+                    // ── Phase 6: Verify ───────────────────────────────────
+                    verified = await this._verify(goal, execResult, max, integrityReport.deltaPaths);
+                    if (!verified && integrityReport.deltaPaths.length > 0) {
+                        console.warn(`  [BuildLoop] ↩️ Verification failed — rolling back ${integrityReport.deltaPaths.length} uncommitted workspace change(s)`);
+                        await this._rollbackWorkspaceSnapshot(snapshot, rootDir);
+                        rolledBack = true;
+                    }
+                }
+            }
+        } catch (err) {
+            console.error(`  [BuildLoop] 💥 Unhandled execution error: ${err.message} — rolling back workspace`);
+            await this._rollbackWorkspaceSnapshot(snapshot, rootDir).catch(() => {});
+            throw err;
+        }
+
+        console.log(`  [BuildLoop] ${verified ? '✅' : '⚠️ '} Verification: ${verified ? 'passed' : (rolledBack ? 'failed (rolled back cleanly)' : 'failed')}`);
 
         max.outcomes?.record({
             agent:   'BuildLoop',
@@ -114,12 +193,12 @@ export class BuildLoop {
             context: { title: goal.title, plan: finalPlan.slice(0, 120) },
             result:  execResult.summary,
             success: verified,
-            reward:  verified ? 0.9 : 0.3
+            reward:  verified ? 0.9 : -0.1
         });
 
         // Push outcome to SOMA's memory so SOMA knows what MAX has been building
         if (max.soma?.available) {
-            const mem = `MAX build: "${goal.title}" — ${verified ? 'succeeded' : 'partial'}. ` +
+            const mem = `MAX build: "${goal.title}" — ${verified ? 'succeeded' : 'rolled back / failed'}. ` +
                         (execResult.summary || '').slice(0, 300);
             max.soma.remember(mem, { source: 'MAX_BuildLoop', success: verified }).catch(() => {});
         }
@@ -147,8 +226,19 @@ export class BuildLoop {
             }
         }
 
-        return { goal: goal.title, success: verified, summary: execResult.summary, toolResults: execResult.toolResults || [],
-            verification: { ...(execResult.testVerification || {}), passed: verified } };
+        return {
+            goal: goal.title,
+            success: verified,
+            rolledBack,
+            summary: execResult.summary,
+            toolResults: execResult.toolResults || [],
+            verification: {
+                ...(execResult.testVerification || {}),
+                passed: verified,
+                rolledBack,
+                integrityViolation: execResult.integrityViolation || null
+            }
+        };
     }
 
     // ── Phase 1: Research — grep + read relevant files ────────────────────
@@ -186,16 +276,33 @@ export class BuildLoop {
             if (r?.content) fileContents[filePath] = r.content.slice(0, 3000);
         }
 
-        // SOMA context: if working on SOMA code, inject CLAUDE.md architecture
+        // SOMA context: on Machine B, SOMA lives across LAN on Machine A (inspect via sandbox:inspect_soma)
         const isSomaTask = goalText.toLowerCase().includes('soma')
             || Object.keys(fileContents).some(f => f.toLowerCase().includes('soma'));
 
         if (isSomaTask) {
+            let loadedLocal = false;
             try {
                 const claudeMd = await fs.readFile(path.join(SOMA_ROOT, 'CLAUDE.md'), 'utf8');
                 fileContents['SOMA/CLAUDE.md'] = claudeMd.slice(0, 4000);
-                console.log(`  [BuildLoop] 🧠 SOMA context loaded`);
-            } catch { /* SOMA not mounted or CLAUDE.md missing */ }
+                loadedLocal = true;
+                console.log(`  [BuildLoop] 🧠 Local SOMA context loaded`);
+            } catch { /* SOMA lives remotely on Machine A */ }
+
+            if (!loadedLocal && typeof max.tools?.execute === 'function' && (!max.tools.has || max.tools.has('sandbox'))) {
+                const targetMatch = goalText.match(/\b((?:arbiters|core|server)\/[\w\-./]+\.[mc]?js)\b/);
+                if (targetMatch) {
+                    const remoteRead = await max.tools.execute('sandbox', 'inspect_soma', {
+                        filePath: targetMatch[1],
+                        startLine: 1,
+                        endLine: 220
+                    }).catch(() => null);
+                    if (remoteRead?.success && remoteRead.content) {
+                        fileContents[`SOMA_REMOTE:${targetMatch[1]}`] = remoteRead.content.slice(0, 3500);
+                        console.log(`  [BuildLoop] 🧠 Remote Machine-A SOMA context loaded (${targetMatch[1]})`);
+                    }
+                }
+            }
         }
 
         return fileContents;
@@ -203,16 +310,22 @@ export class BuildLoop {
 
     // ── Phase 2: Generate a concrete implementation plan ─────────────────
     async _draft(goal, research, max) {
+        const isTestOnly = this._isTestOnlyGoal(goal);
         const codeBlock = Object.entries(research)
             .filter(([k]) => k !== 'SOMA/CLAUDE.md')
             .map(([p, c]) => `FILE: ${p}\n\`\`\`\n${c}\n\`\`\``)
             .join('\n\n');
+
+        const scopeDirective = isTestOnly
+            ? `\nSCOPE CONSTRAINT: This is a TEST-CREATION goal. Plan ONLY new/updated unit test file(s) under test/unit/... — NEVER modify core/, tools/, or server/ production files.\n`
+            : '';
 
         const brain = max.agentBrain || max.brain;
         const result = await brain.think(
             `Generate a concrete implementation plan for this engineering goal.\n\n` +
             `GOAL: ${goal.title}\n` +
             (goal.description ? `DETAILS: ${goal.description}\n\n` : '\n') +
+            scopeDirective +
             (codeBlock ? `RELEVANT CODE:\n${codeBlock}\n\n` : '') +
             `Describe step-by-step: which files change, what exactly changes, and why. Be specific.`,
             { temperature: 0.3, maxTokens: 900, tier: 'smart' }
@@ -222,11 +335,9 @@ export class BuildLoop {
     }
 
     // ── Phase 4: Execute — MAX actually calls tools to implement the plan ─
-    // This is the critical phase. Uses taskThink() so the LLM runs in the
-    // full agentic loop and calls file.grep/read/patch/write for real.
-    // brain.think() would just describe what to do — taskThink() does it.
     async _execute(goal, plan, research, max) {
         const goalText = goal.title + ' ' + (goal.description || '');
+        const isTestOnly = this._isTestOnlyGoal(goal);
         const isSomaTask = goalText.toLowerCase().includes('soma')
             || Object.keys(research).some(f => f.toLowerCase().includes('soma'));
 
@@ -235,11 +346,27 @@ export class BuildLoop {
             .map(([p, c]) => `FILE: ${p}\n${c.slice(0, 1500)}`)
             .join('\n\n');
 
+        let localSomaExists = false;
+        if (isSomaTask) {
+            localSomaExists = await fs.access(SOMA_ROOT).then(() => true).catch(() => false);
+        }
+
         const somaNote = isSomaTask
-            ? `\n\nSOMA files are at ${SOMA_ROOT}. Use absolute paths for all SOMA edits.` +
+            ? (localSomaExists
+                ? `\n\nSOMA files are at ${SOMA_ROOT}. Use surgical patches only.`
+                : `\n\nSOMA runs remotely on Machine A (192.168.1.254). DO NOT write local SOMA files on Machine B — ` +
+                  `inspect via TOOL:sandbox:inspect_soma:{"filePath":"<relPath>"} and upgrade via ` +
+                  `TOOL:soma_conveyor:run_item:{"filePath":"<relPath>"} or TOOL:soma_rsi:upgrade.`) +
               (research['SOMA/CLAUDE.md']
                   ? `\n\nSOMA ARCHITECTURE (summary):\n${research['SOMA/CLAUDE.md'].slice(0, 1500)}`
                   : '')
+            : '';
+
+        const testScopeNote = isTestOnly
+            ? `\nSTRICT TEST-ONLY SCOPE (enforced with automatic rollback):\n` +
+              `• Create or update ONLY unit test files under test/unit/... (for example: test/unit/core/<Name>.test.js)\n` +
+              `• NEVER modify, overwrite, rename, move, or archive any file in core/, tools/, server/, memory/, agents/, or archive/\n` +
+              `• NEVER place *.test.js files inside core/ or tests/ — always use test/unit/...\n`
             : '';
 
         const prompt =
@@ -249,22 +376,23 @@ export class BuildLoop {
             (goal.description ? `DETAILS: ${goal.description}\n\n` : '\n') +
             `APPROVED PLAN:\n${plan}\n\n` +
             (codeContext ? `CURRENT CODE:\n${codeContext}\n\n` : '') +
-            somaNote + '\n\n' +
+            somaNote +
+            testScopeNote + '\n\n' +
             `TOOL CALL FORMAT (follow exactly):\n` +
             `• Creating a NEW file:\n` +
             `  TOOL:file:write:{"filePath":"<path>","content":"<full file content>"}\n` +
-            `• Modifying an EXISTING file:\n` +
-            `  TOOL:file:patch:{"filePath":"<path>","anchor":"<exact code to replace>","content":"<replacement code>"}\n` +
+            `• Modifying an EXISTING file (surgical block replacement):\n` +
+            `  TOOL:file:patch:{"filePath":"<path>","blocks":[{"find":"<exact existing lines>","replace":"<updated lines>"}]}\n` +
             `• Reading a file:\n` +
             `  TOOL:file:read:{"filePath":"<path>"}\n` +
             `• Searching code:\n` +
             `  TOOL:file:grep:{"pattern":"<text>","filePattern":".js"}\n\n` +
             `FILE EDITING RULES (follow exactly):\n` +
-            `• Modifying an EXISTING file → ALWAYS use file:patch (anchor-based, auto-reverts on syntax error)\n` +
+            `• Modifying an EXISTING file → ALWAYS use file:patch with blocks (auto-reverts on syntax or truncation error)\n` +
             `• Creating a NEW file → use file:write\n` +
-            `• NEVER use file:write on an existing file — it overwrites everything, destroying code\n` +
-            `• NEVER skip wiring: if you create a new file, you must also patch it into its loader/importer\n` +
-            `WORKFLOW: file:grep to find exact anchor text → file:patch to insert/replace → file:grep to verify.\n` +
+            `• NEVER use file:write or shell commands to overwrite or move an existing source file\n` +
+            `• NEVER skip wiring: if you create a new non-test module, patch it into its loader/importer\n` +
+            `WORKFLOW: file:read / file:grep to inspect exact lines → file:patch to update → verify.\n` +
             `When finished, output: "DONE: [one paragraph describing exactly what was changed and where]"`;
 
         console.log(`  [BuildLoop] 🤖 Executing via agentic think loop...`);
@@ -294,99 +422,425 @@ export class BuildLoop {
             }
         }
 
-        return { success: result.success === true, state: result.state, summary: result.text || result.response || '', modifiedFiles,
-            toolResults: result.toolResults || [], evidence: result.evidence || [] };
+        return {
+            success: result.success === true,
+            state: result.state,
+            summary: result.text || result.response || '',
+            modifiedFiles,
+            toolResults: result.toolResults || [],
+            evidence: result.evidence || []
+        };
     }
 
     // ── Test-driven iteration — detect test cmd, run, fix failures, repeat ─
-    async _runTestLoop(goal, execResult, max) {
-        // If no files were touched, skip testing to conserve CPU
+    async _runTestLoop(goal, execResult, max, snapshot = null, rootDir = process.cwd()) {
         if (!execResult.modifiedFiles || execResult.modifiedFiles.length === 0) {
             return execResult;
         }
 
-        // Check if any modified files are code files (.js, .mjs, .cjs, .ts)
         const hasCodeFiles = execResult.modifiedFiles.some(f => /\.[mc]?[jt]sx?$/i.test(f));
         if (!hasCodeFiles) {
             return execResult;
         }
 
         const MAX_RETRIES = 2;
-        const testCmd = await this._detectTestCommand(goal, execResult, max);
-        if (!testCmd) return execResult;
-
         let lastExec = execResult;
+
         for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
+            const testCmd = await this._detectTestCommand(goal, lastExec, max, rootDir);
+            if (!testCmd) return lastExec;
+
             console.log(`  [BuildLoop] 🧪 Test run ${attempt}/${MAX_RETRIES}: ${testCmd}`);
-            const testRun = await this._runChecked(testCmd, max).catch(() => null);
-            if (!testRun) return { ...lastExec, success: false, testVerification: { passed: false, command: testCmd, error: 'Test runner returned no result' } };
+            const testRun = await this._runChecked(testCmd, max, rootDir).catch(() => null);
+            if (!testRun) {
+                return {
+                    ...lastExec,
+                    success: false,
+                    testVerification: { passed: false, command: testCmd, error: 'Test runner returned no result' }
+                };
+            }
 
             const passed = commandSucceeded(testRun);
             if (passed) {
                 console.log(`  [BuildLoop] ✅ Tests passed on attempt ${attempt}`);
-                return { ...lastExec, testVerification: { passed: true, command: testCmd, exitCode: testRun.code ?? testRun.exitCode } };
+                const postVerifyReceipts = [];
+                for (const rawFile of (lastExec.modifiedFiles || [])) {
+                    const fullPath = path.isAbsolute(rawFile) ? rawFile : path.join(rootDir, rawFile);
+                    const diskContent = await fs.readFile(fullPath, 'utf8').catch(() => null);
+                    if (typeof diskContent === 'string') {
+                        postVerifyReceipts.push({
+                            tool: 'file',
+                            action: 'read',
+                            success: true,
+                            params: { filePath: rawFile },
+                            result: { path: fullPath, content: diskContent, truncated: false }
+                        });
+                    }
+                }
+                postVerifyReceipts.push({
+                    tool: 'shell',
+                    action: 'run',
+                    success: true,
+                    params: { command: testCmd },
+                    result: { ...testRun, command: testCmd }
+                });
+                return {
+                    ...lastExec,
+                    toolResults: [...(lastExec.toolResults || []), ...postVerifyReceipts],
+                    testVerification: { passed: true, command: testCmd, exitCode: testRun.code ?? testRun.exitCode }
+                };
             }
 
-            const failures = (testRun.stdout + '\n' + testRun.stderr).slice(0, 2000);
-            console.log(`  [BuildLoop] ❌ Tests failed — re-running execute with failure context`);
+            const failures = ((testRun.stdout || '') + '\n' + (testRun.stderr || '')).slice(0, 2000);
+            console.log(`  [BuildLoop] ❌ Tests failed — ${attempt < MAX_RETRIES ? 're-running execute with failure context' : 'stopping retries'}`);
 
             if (attempt === MAX_RETRIES) break;
 
-            // Feed failures back as a correction step
+            const scopeReminder = this._isTestOnlyGoal(goal)
+                ? `\nIMPORTANT: Fix ONLY the unit test file under test/unit/... — DO NOT modify any production file in core/, tools/, or server/.`
+                : '';
+
             const fixGoal = {
                 ...goal,
                 title: `Fix test failures: ${goal.title}`,
-                description: `Tests failed with:\n${failures}\n\nFix the code so all tests pass.`
+                description: `Tests failed with:\n${failures}\n\nFix the issue so all tests pass.${scopeReminder}`
             };
-            lastExec = await this._execute(fixGoal, lastExec.summary, {}, max);
+            const retryExec = await this._execute(fixGoal, lastExec.summary, {}, max);
+            const mergedFiles = [...new Set([...(lastExec.modifiedFiles || []), ...(retryExec.modifiedFiles || [])])];
+            lastExec = {
+                ...retryExec,
+                modifiedFiles: mergedFiles,
+                toolResults: [...(lastExec.toolResults || []), ...(retryExec.toolResults || [])]
+            };
+
+            if (snapshot) {
+                const retryIntegrity = await this._evaluateWorkspaceIntegrity(goal, snapshot, rootDir);
+                if (!retryIntegrity.ok) {
+                    return {
+                        ...lastExec,
+                        success: false,
+                        integrityViolation: retryIntegrity.reason,
+                        testVerification: { passed: false, command: testCmd, error: retryIntegrity.reason }
+                    };
+                }
+            }
         }
 
         console.log(`  [BuildLoop] ⚠️  Tests still failing after ${MAX_RETRIES} attempts`);
-        return { ...lastExec, success: false, testVerification: { passed: false, command: testCmd, error: 'Tests still failing after bounded retries' } };
+        return {
+            ...lastExec,
+            success: false,
+            testVerification: { passed: false, error: 'Tests still failing after bounded retries' }
+        };
     }
 
-    async _detectTestCommand(goal, execResult, max) {
+    async _detectTestCommand(goal, execResult, max, rootDir = process.cwd()) {
         if (goal.testCommand) return goal.testCommand;
         if (goal.verifyCommand && goal.verifyCommand.includes('test')) return goal.verifyCommand;
 
-        // In eco mode or cluster worker mode, run unit tests to keep laptop cool and quiet
+        // Prefer fast targeted Jest run on newly created/edited unit tests + matching module tests
+        const jestBin = path.join(rootDir, 'node_modules', 'jest', 'bin', 'jest.js');
+        const hasJestBin = await fs.access(jestBin).then(() => true).catch(() => false);
+        if (hasJestBin && Array.isArray(execResult?.modifiedFiles) && execResult.modifiedFiles.length > 0) {
+            const candidateTests = new Set();
+            for (const rawFile of execResult.modifiedFiles) {
+                const rel = path.isAbsolute(rawFile)
+                    ? path.relative(rootDir, rawFile).replace(/\\/g, '/')
+                    : String(rawFile).replace(/\\/g, '/');
+                if (/^test\/unit\/.+\.(?:test|spec)\.[mc]?[jt]sx?$/i.test(rel)) {
+                    const exists = await fs.access(path.join(rootDir, rel)).then(() => true).catch(() => false);
+                    if (exists) candidateTests.add(rel);
+                } else {
+                    const m = rel.match(/^(core|tools|server|memory)\/([\w\-]+)\.[mc]?js$/i);
+                    if (m) {
+                        const mapped = `test/unit/${m[1].toLowerCase()}/${m[2]}.test.js`;
+                        const exists = await fs.access(path.join(rootDir, mapped)).then(() => true).catch(() => false);
+                        if (exists) candidateTests.add(mapped);
+                    }
+                }
+            }
+            if (candidateTests.size > 0 && candidateTests.size <= 6) {
+                const quoted = [...candidateTests].map(p => `"${p}"`).join(' ');
+                return `node --experimental-vm-modules node_modules/jest/bin/jest.js ${quoted} --runInBand --forceExit`;
+            }
+        }
+
         const isEco = process.env.MAX_ECO_MODE === 'true' || process.env.MAX_CLUSTER_ROLE === 'worker';
         if (isEco) {
             return 'npm run test:unit';
         }
 
         try {
-            const pkgRaw = await fs.readFile(path.join(process.cwd(), 'package.json'), 'utf8');
+            const pkgRaw = await fs.readFile(path.join(rootDir, 'package.json'), 'utf8');
             const pkg = JSON.parse(pkgRaw);
             if (pkg.scripts?.['test:unit']) return 'npm run test:unit';
             if (pkg.scripts?.test && !pkg.scripts.test.includes('no test')) return 'npm test';
-        } catch {}
+        } catch { /* ignore */ }
 
-        try { await fs.access(path.join(process.cwd(), 'jest.config.js')); return 'npx jest --passWithNoTests'; } catch {}
-        try { await fs.access(path.join(process.cwd(), 'vitest.config.js')); return 'npx vitest run'; } catch {}
+        try { await fs.access(path.join(rootDir, 'jest.config.js')); return 'npx jest --passWithNoTests'; } catch { /* ignore */ }
+        try { await fs.access(path.join(rootDir, 'vitest.config.js')); return 'npx vitest run'; } catch { /* ignore */ }
         return null;
     }
 
-    // ── Phase 6: Verify — check git diff + optional verifyCommand ─────────
-    async _verify(goal, execResult, max) {
+    // ── Phase 6: Verify — check receipts + physical delta + optional verifyCommand ─
+    async _verify(goal, execResult, max, deltaPaths = []) {
         if (execResult.success !== true || execResult.testVerification?.passed === false) return false;
         if (!codingVerification(execResult.toolResults || []).passed) return false;
         if (!execResult.toolResults?.some(r => r.success === true)) return false;
-        // Nothing modified → fail fast (unless summary says it was already correct)
-        if (execResult.modifiedFiles?.length === 0) {
-            const alreadyDone = /already|no change|nothing to|up.to.date/i.test(execResult.summary || '');
-            if (!alreadyDone) return false;
+
+        const effectivePaths = [...new Set([...(execResult.modifiedFiles || []), ...(deltaPaths || [])])];
+
+        // Test-only goals MUST produce a verified unit test under test/unit/... that passed its test run
+        if (this._isTestOnlyGoal(goal)) {
+            const hasAllowedTestFile = effectivePaths.some(p => this._isAllowedTestDeltaPath(p));
+            if (!hasAllowedTestFile) return false;
+            if (execResult.testVerification?.passed !== true) return false;
+        } else if (effectivePaths.length === 0) {
+            // Never accept generic "No changes were made" as completion unless an explicit verifyCommand passes
+            const alreadyDone = /\b(?:already implemented|already exists|already up[- ]to[- ]date)\b/i.test(execResult.summary || '');
+            if (!alreadyDone || !goal.verifyCommand) return false;
         }
 
-        // If goal has an explicit shell verify command, run it
         if (goal.verifyCommand) {
-            const r = await this._runChecked(goal.verifyCommand, max);
+            const r = await this._runChecked(goal.verifyCommand, max, this._resolveRoot(max));
             return commandSucceeded(r);
         }
 
-        // Completion is grounded in receipts, never a model's YES vote or
-        // unrelated pre-existing dirty files in git status.
         return true;
+    }
+
+    // ── Workspace Snapshot, Integrity Evaluation & Atomic Rollback ────────
+    async _captureWorkspaceSnapshot(rootDir) {
+        const gitDirExists = await fs.access(path.join(rootDir, '.git')).then(() => true).catch(() => false);
+        if (gitDirExists) {
+            try {
+                const entries = await this._readGitStatusEntries(rootDir);
+                const preUntracked = new Set();
+                const preDirtyBuffers = new Map();
+                for (const entry of entries) {
+                    if (entry.untracked) {
+                        preUntracked.add(entry.relPath);
+                    } else {
+                        const buf = await fs.readFile(path.join(rootDir, entry.relPath)).catch(() => null);
+                        preDirtyBuffers.set(entry.relPath, buf);
+                    }
+                }
+                return { mode: 'git', rootDir, preUntracked, preDirtyBuffers };
+            } catch { /* fall through to filesystem snapshot if git binary unavailable */ }
+        }
+
+        const files = await this._snapshotDirectoryFiles(rootDir);
+        return { mode: 'fs', rootDir, files };
+    }
+
+    async _readGitStatusEntries(rootDir) {
+        const { stdout } = await execFileAsync('git', ['status', '--porcelain=v1', '-uall'], {
+            cwd: rootDir,
+            windowsHide: true,
+            maxBuffer: 10 * 1024 * 1024
+        });
+        const entries = [];
+        for (const rawLine of stdout.split(/\r?\n/)) {
+            if (!rawLine || rawLine.length < 4) continue;
+            const status = rawLine.slice(0, 2);
+            let relPart = rawLine.slice(3).trim();
+            if (relPart.includes(' -> ')) {
+                const [oldPart, newPart] = relPart.split(' -> ');
+                const cleanOld = oldPart.replace(/^"|"$/g, '').replace(/\\/g, '/');
+                const cleanNew = newPart.replace(/^"|"$/g, '').replace(/\\/g, '/');
+                entries.push({ status: 'D ', relPath: cleanOld, untracked: false });
+                entries.push({ status: '??', relPath: cleanNew, untracked: true });
+                continue;
+            }
+            relPart = relPart.replace(/^"|"$/g, '').replace(/\\/g, '/');
+            entries.push({
+                status,
+                relPath: relPart,
+                untracked: status === '??'
+            });
+        }
+        return entries;
+    }
+
+    async _snapshotDirectoryFiles(rootDir) {
+        const map = new Map();
+        const skipDirs = new Set(['.git', 'node_modules', '.max', 'dist']);
+        const walk = async (dir) => {
+            const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+            for (const e of entries) {
+                const full = path.join(dir, e.name);
+                if (e.isDirectory()) {
+                    if (!skipDirs.has(e.name)) await walk(full);
+                } else if (e.isFile()) {
+                    const rel = path.relative(rootDir, full).replace(/\\/g, '/');
+                    const buf = await fs.readFile(full).catch(() => null);
+                    if (buf !== null) map.set(rel, buf);
+                }
+            }
+        };
+        await walk(rootDir);
+        return map;
+    }
+
+    async _computeWorkspaceDelta(snapshot, rootDir) {
+        const createdFiles = [];
+        const touchedTracked = [];
+        const touchedDirty = [];
+
+        if (snapshot.mode === 'git') {
+            const entries = await this._readGitStatusEntries(rootDir);
+            const seenCurrent = new Set();
+            for (const entry of entries) {
+                seenCurrent.add(entry.relPath);
+                if (entry.untracked) {
+                    if (!snapshot.preUntracked.has(entry.relPath)) {
+                        createdFiles.push(entry.relPath);
+                    }
+                } else if (!snapshot.preDirtyBuffers.has(entry.relPath)) {
+                    touchedTracked.push(entry.relPath);
+                } else {
+                    const prevBuf = snapshot.preDirtyBuffers.get(entry.relPath);
+                    const curBuf = await fs.readFile(path.join(rootDir, entry.relPath)).catch(() => null);
+                    const same = (prevBuf === null && curBuf === null)
+                        || (Buffer.isBuffer(prevBuf) && Buffer.isBuffer(curBuf) && prevBuf.equals(curBuf));
+                    if (!same) touchedDirty.push(entry.relPath);
+                }
+            }
+            for (const [relPath, prevBuf] of snapshot.preDirtyBuffers.entries()) {
+                if (!seenCurrent.has(relPath)) {
+                    const curBuf = await fs.readFile(path.join(rootDir, relPath)).catch(() => null);
+                    const same = (prevBuf === null && curBuf === null)
+                        || (Buffer.isBuffer(prevBuf) && Buffer.isBuffer(curBuf) && prevBuf.equals(curBuf));
+                    if (!same) touchedDirty.push(relPath);
+                }
+            }
+        } else {
+            const currentFiles = await this._snapshotDirectoryFiles(rootDir);
+            for (const [relPath, curBuf] of currentFiles.entries()) {
+                if (!snapshot.files.has(relPath)) {
+                    createdFiles.push(relPath);
+                } else if (!snapshot.files.get(relPath).equals(curBuf)) {
+                    touchedDirty.push(relPath);
+                }
+            }
+            for (const relPath of snapshot.files.keys()) {
+                if (!currentFiles.has(relPath)) {
+                    touchedDirty.push(relPath);
+                }
+            }
+        }
+
+        const deltaPaths = [...new Set([...createdFiles, ...touchedTracked, ...touchedDirty])];
+        return { deltaPaths, createdFiles, touchedTracked, touchedDirty };
+    }
+
+    async _evaluateWorkspaceIntegrity(goal, snapshot, rootDir) {
+        if (!snapshot) return { ok: true, deltaPaths: [] };
+        const delta = await this._computeWorkspaceDelta(snapshot, rootDir);
+        const { deltaPaths, touchedTracked, touchedDirty } = delta;
+
+        // 1. Test-only goals may ONLY create/edit unit test files under test/unit/...
+        if (this._isTestOnlyGoal(goal)) {
+            const forbidden = deltaPaths.filter(p => !this._isAllowedTestDeltaPath(p));
+            if (forbidden.length > 0) {
+                return {
+                    ok: false,
+                    reason: `Test-only goal modified forbidden path(s): ${forbidden.join(', ')}`,
+                    ...delta
+                };
+            }
+        }
+
+        // 2. Misplaced test files inside production directories are forbidden on ALL goals
+        const misplaced = deltaPaths.filter(p =>
+            /^(?:core|tools|server|memory|agents|archive)\/.*\.(?:test|spec)\.[mc]?[jt]sx?$/i.test(p)
+        );
+        if (misplaced.length > 0) {
+            return {
+                ok: false,
+                reason: `Misplaced test file(s) inside production directory: ${misplaced.join(', ')}`,
+                ...delta
+            };
+        }
+
+        // 3. Poseidon >15% non-empty line-drop guard (defeats shell mv/echo bypasses too)
+        const allowDeletion = goal?.allowDeletion === true
+            || /\b(?:delete|remove|deprecate|archive)\b/i.test(goal?.title || '');
+        if (!allowDeletion) {
+            const countNonEmpty = (txt) => String(txt || '').split('\n').filter(l => l.trim().length > 0).length;
+            for (const relPath of [...touchedTracked, ...touchedDirty]) {
+                if (!/\.[mc]?[jt]sx?$/i.test(relPath)) continue;
+                let beforeText = null;
+                if (snapshot.mode === 'git') {
+                    if (snapshot.preDirtyBuffers.has(relPath)) {
+                        const b = snapshot.preDirtyBuffers.get(relPath);
+                        beforeText = b ? b.toString('utf8') : '';
+                    } else {
+                        const shown = await execFileAsync('git', ['show', `HEAD:${relPath}`], {
+                            cwd: rootDir,
+                            windowsHide: true,
+                            maxBuffer: 10 * 1024 * 1024
+                        }).catch(() => null);
+                        beforeText = shown?.stdout ?? null;
+                    }
+                } else if (snapshot.files.has(relPath)) {
+                    beforeText = snapshot.files.get(relPath).toString('utf8');
+                }
+                if (beforeText === null) continue;
+                const afterText = await fs.readFile(path.join(rootDir, relPath), 'utf8').catch(() => '');
+                const beforeLines = countNonEmpty(beforeText);
+                const afterLines = countNonEmpty(afterText);
+                if (beforeLines >= 25 && afterLines < Math.floor(beforeLines * 0.85)) {
+                    return {
+                        ok: false,
+                        reason: `Poseidon truncation guard triggered on ${relPath} (${beforeLines} -> ${afterLines} non-empty lines)`,
+                        ...delta
+                    };
+                }
+            }
+        }
+
+        return { ok: true, ...delta };
+    }
+
+    async _rollbackWorkspaceSnapshot(snapshot, rootDir) {
+        if (!snapshot) return;
+        const { createdFiles, touchedTracked, touchedDirty } = await this._computeWorkspaceDelta(snapshot, rootDir);
+
+        // 1. Delete newly created untracked files & prune newly created empty parent dirs
+        for (const relPath of createdFiles) {
+            const fullPath = path.join(rootDir, relPath);
+            await fs.rm(fullPath, { recursive: true, force: true }).catch(() => {});
+            let parent = path.dirname(fullPath);
+            while (parent && parent !== rootDir && parent.startsWith(rootDir)) {
+                const remaining = await fs.readdir(parent).catch(() => ['__non_empty__']);
+                if (remaining.length > 0) break;
+                await fs.rmdir(parent).catch(() => {});
+                parent = path.dirname(parent);
+            }
+        }
+
+        // 2. Restore newly touched tracked files from git HEAD
+        if (snapshot.mode === 'git' && touchedTracked.length > 0) {
+            for (const relPath of touchedTracked) {
+                await execFileAsync('git', ['reset', 'HEAD', '--', relPath], { cwd: rootDir, windowsHide: true }).catch(() => {});
+                await execFileAsync('git', ['checkout', '--', relPath], { cwd: rootDir, windowsHide: true }).catch(() => {});
+            }
+        }
+
+        // 3. Restore pre-dirty (or fs-mode) files byte-for-byte
+        for (const relPath of touchedDirty) {
+            const fullPath = path.join(rootDir, relPath);
+            const origBuf = snapshot.mode === 'git'
+                ? snapshot.preDirtyBuffers.get(relPath)
+                : snapshot.files.get(relPath);
+            if (origBuf === null || origBuf === undefined) {
+                await fs.rm(fullPath, { force: true }).catch(() => {});
+            } else {
+                await fs.mkdir(path.dirname(fullPath), { recursive: true });
+                await fs.writeFile(fullPath, origBuf);
+            }
+        }
     }
 
     // Shell policy is enforced centrally by MAX's ToolRegistry wrapper.
@@ -395,9 +849,9 @@ export class BuildLoop {
     }
 
     _extractFilePaths(text) {
-        const raw = text.match(
-            /(?:\.\/|\.\.\/|\/|[A-Za-z]:[\\/])(?:[\w\-. /\\]+[\\/])*[\w\-]+\.\w{1,6}/g
+        const explicit = text.match(
+            /(?:(?:\.\/|\.\.\/|\/|[A-Za-z]:[\\/])(?:[\w\-. /\\]+[\\/])*[\w\-]+\.\w{1,6}|(?:core|tools|server|memory|agents|test|scripts)[\\/][\w\-./\\]+\.\w{1,6})/g
         ) || [];
-        return [...new Set(raw)].filter(p => !p.startsWith('http'));
+        return [...new Set(explicit)].filter(p => !p.startsWith('http'));
     }
 }

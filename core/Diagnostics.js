@@ -7,8 +7,9 @@ import fs from 'fs/promises';
  * Section 8 of Architecture Notes.
  */
 export class DiagnosticsSystem {
-    constructor(max) {
+    constructor(max, config = {}) {
         this.max = max;
+        this.workspaceRoot = config.workspaceRoot || max?.workspaceRoot || null;
         this.scanners = [
             this._scanPerformance.bind(this),
             this._scanTestCoverage.bind(this),
@@ -73,29 +74,55 @@ export class DiagnosticsSystem {
      * Finds mission-critical files without tests.
      */
     async _scanTestCoverage() {
-        const coreDir = path.join(process.cwd(), 'core');
-        const testDirs = [
-            path.join(process.cwd(), 'test', 'unit', 'core'),
-            path.join(process.cwd(), 'test', 'unit'),
-            path.join(process.cwd(), 'tests')
+        const rootDir = path.resolve(this.workspaceRoot || process.cwd());
+        const coreDir = path.join(rootDir, 'core');
+        const searchRoots = [
+            path.join(rootDir, 'test', 'unit'),
+            path.join(rootDir, 'tests')
         ];
 
-        const files = await fs.readdir(coreDir);
+        const existingTestNames = new Set();
+        const importedCoreFiles = new Set();
+
+        const walkTests = async (dir) => {
+            const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+            for (const entry of entries) {
+                const full = path.join(dir, entry.name);
+                if (entry.isDirectory()) {
+                    await walkTests(full);
+                } else if (entry.isFile() && /\.(?:test|spec)\.[mc]?[jt]sx?$/i.test(entry.name)) {
+                    existingTestNames.add(entry.name.toLowerCase());
+                    const src = await fs.readFile(full, 'utf8').catch(() => '');
+                    for (const m of src.matchAll(/core\/([\w\-]+\.js)/g)) {
+                        importedCoreFiles.add(m[1].toLowerCase());
+                    }
+                }
+            }
+        };
+
+        for (const sr of searchRoots) {
+            await walkTests(sr);
+        }
+
+        const files = await fs.readdir(coreDir).catch(() => []);
         let goalsQueued = 0;
         const MAX_TEST_GOALS = 3;  // cap: don't flood the goal queue
 
         for (const file of files) {
             if (goalsQueued >= MAX_TEST_GOALS) break;
-            if (!file.endsWith('.js')) continue;
-            const testFile = file.replace('.js', '.test.js');
-            const checks = await Promise.all(
-                testDirs.map(dir => fs.access(path.join(dir, testFile)).then(() => true).catch(() => false))
-            );
-            const hasTest = checks.some(Boolean);
+            // Skip non-JS files, misplaced *.test.js/*.spec.js files, and barrel index files
+            if (!file.endsWith('.js') || /\.(?:test|spec)\.js$/i.test(file) || file === 'index.js') continue;
+
+            const testFile = file.replace(/\.js$/i, '.test.js');
+            const specFile = file.replace(/\.js$/i, '.spec.js');
+            const hasTest = existingTestNames.has(testFile.toLowerCase())
+                || existingTestNames.has(specFile.toLowerCase())
+                || importedCoreFiles.has(file.toLowerCase());
 
             if (!hasTest) {
                 this.max.goals.addGoal({
                     title: `Improve test coverage: Create unit test for core/${file}`,
+                    description: `Write behavioral Jest unit tests in test/unit/core/${testFile} importing ../../../core/${file}. Do NOT modify core/${file}.`,
                     priority: 0.6,
                     source: 'test_scanner',
                     type: 'testing'
