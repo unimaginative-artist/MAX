@@ -136,10 +136,12 @@ export class Brain {
             "let lastErr = 'no model succeeded';",
             "for (const model of payload.models) {",
             "  try {",
+            "    const body = { model, messages: payload.messages, stream: false, keep_alive: 0, options: { temperature: payload.temperature, num_ctx: 12288, num_predict: payload.maxTokens } };",
+            "    if (/^qwen3/i.test(model)) body.think = false;",
             "    const res = await fetch('http://127.0.0.1:11434/api/chat', {",
             "      method: 'POST',",
             "      headers: { 'Content-Type': 'application/json' },",
-            "      body: JSON.stringify({ model, messages: payload.messages, stream: false, keep_alive: 0, options: { temperature: payload.temperature, num_ctx: 12288, num_predict: payload.maxTokens } })",
+            "      body: JSON.stringify(body)",
             "    });",
             "    if (!res.ok) { lastErr = `HTTP ${res.status}`; continue; }",
             "    const data = await res.json();",
@@ -582,15 +584,19 @@ export class Brain {
     // ─── Smart tier execution — Machine A RTX 5070 burst + MAX-owned providers ─
     async _runSmart(prompt, systemPrompt, temperature, maxTokens, onToken = null, messages = null, signal = null, { origin = 'background' } = {}) {
         await this._tryPromoteLocalOllama();
-        // Heavy planning / BuildLoop prompts (>=900 chars) burst onto Machine A's 12GB RTX 5070 instead of swapping on 4GB VRAM
-        if (!onToken && this.rtxBurstEnabled && String(prompt || '').length >= 900) {
+        // Count both prompt and prebuilt messages so multi-turn /api/execute calls don't bypass the RTX burst!
+        const totalChars = String(prompt || '').length
+            + (Array.isArray(messages) ? messages.reduce((sum, m) => sum + String(m?.content || '').length, 0) : 0);
+        // Foreground user tasks or heavy prompts (>=900 chars) burst straight onto Machine A's 12GB RTX 5070
+        if (!onToken && this.rtxBurstEnabled && (origin === 'user' || totalChars >= 900)) {
             const rtxRes = await this._burstMachineARtx(prompt, systemPrompt, temperature, maxTokens, messages, signal, { tier: 'smart' });
             if (rtxRes) return rtxRes;
         }
         if (this._smart.backend === 'ollama') {
             const model = this._smart.ollamaModel || this._fast.ollamaModel;
+            const localCapMs = this.rtxBurstEnabled ? Math.min(this.smartTimeout, 30_000) : this.smartTimeout;
             try {
-                return await this._ollama(model, prompt, systemPrompt, temperature, maxTokens, this.smartTimeout, onToken, messages, signal);
+                return await this._ollama(model, prompt, systemPrompt, temperature, maxTokens, localCapMs, onToken, messages, signal);
             } catch (err) {
                 if (signal?.aborted || isAbortError(err)) throw err;
                 console.warn(`[Brain] Local smart Ollama error (${err.message}) — trying RTX 5070 burst / fast fallback`);
