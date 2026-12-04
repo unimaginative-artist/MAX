@@ -172,15 +172,15 @@ export class Brain {
                     'infer.mjs': inferScript
                 },
                 command: 'node infer.mjs',
-                timeoutMs: 90_000
+                timeoutMs: 25_000
             });
             if (!runRes?.success) {
-                this._machineARtxCooldownUntil = Date.now() + 30_000;
+                this._machineARtxCooldownUntil = Date.now() + 60_000;
                 return null;
             }
             const gzMatch = String(runRes.stdout || '').match(/__GZ_BRAIN__:([A-Za-z0-9+/=]+):__END__/);
             if (!gzMatch) {
-                this._machineARtxCooldownUntil = Date.now() + 30_000;
+                this._machineARtxCooldownUntil = Date.now() + 60_000;
                 return null;
             }
             const parsed = JSON.parse(zlib.inflateRawSync(Buffer.from(gzMatch[1], 'base64')).toString('utf8'));
@@ -517,12 +517,13 @@ export class Brain {
             if (rtxRes) return rtxRes;
         }
         // A local-first worker must use its selected coder before asking a peer.
+        const boundedCodeTimeout = Math.min(this.codeTimeout, 35_000);
         let localAttempted = false;
         if (this.localFirst && this._smart.backend === 'ollama') {
             localAttempted = true;
             const model = this._smart.ollamaCodeModel || this._smart.ollamaModel || this._fast.ollamaModel;
             try {
-                return await this._ollama(model, prompt, systemPrompt, temperature, maxTokens, this.codeTimeout, onToken, messages, signal);
+                return await this._ollama(model, prompt, systemPrompt, temperature, maxTokens, boundedCodeTimeout, onToken, messages, signal);
             } catch (err) {
                 if (signal?.aborted || isAbortError(err)) throw err;
                 console.warn(`[Brain] Local-first coder unavailable: ${err.message} — trying permitted fallbacks`);
@@ -531,7 +532,7 @@ export class Brain {
         // Priority 1: Cloud DeepSeek (if API key present, cloud allowed, and not localFirst)
         if (!this.localFirst && this._cloudAllowed(origin) && this._validKey(this._smart.deepseekKey) && (!this._deepseek402Until || Date.now() > this._deepseek402Until)) {
             try {
-                return await this._deepseek(prompt, systemPrompt, temperature, maxTokens, this._smart.deepseekCodeModel, onToken, messages, this.codeTimeout, signal);
+                return await this._deepseek(prompt, systemPrompt, temperature, maxTokens, this._smart.deepseekCodeModel, onToken, messages, boundedCodeTimeout, signal);
             } catch (err) {
                 if (err.message && err.message.includes('402')) {
                     this._deepseek402Until = Date.now() + 300_000;
@@ -549,7 +550,7 @@ export class Brain {
                     systemPrompt,
                     temperature,
                     maxTokens,
-                    timeout: this.codeTimeout
+                    timeout: Math.min(this.codeTimeout, 25_000)
                 });
                 if (somaResp?.text) {
                     return {
@@ -570,7 +571,7 @@ export class Brain {
         if (!localAttempted && (this._smart.backend === 'ollama' || this._fast.ready || this._fast.backend === 'ollama' || (this._deepseek402Until && Date.now() <= this._deepseek402Until))) {
             const model = this._smart.ollamaCodeModel || this._smart.ollamaModel || this._fast.ollamaModel;
             try {
-                return await this._ollama(model, prompt, systemPrompt, temperature, maxTokens, this.codeTimeout, onToken, messages, signal);
+                return await this._ollama(model, prompt, systemPrompt, temperature, maxTokens, boundedCodeTimeout, onToken, messages, signal);
             } catch (err) {
                 console.warn(`[Brain] Local Ollama code model error: ${err.message} — falling back to fast tier`);
             }
