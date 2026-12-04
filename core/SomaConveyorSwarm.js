@@ -88,8 +88,57 @@ export class SomaConveyorSwarm {
         this.builderFn = options.builderFn || null;
         this.maxRoot = path.resolve(options.maxRoot || process.cwd());
         this.ledgerDir = path.resolve(options.ledgerDir || path.join(this.maxRoot, '.max', 'soma-conveyor'));
-        this.cooldownMs = Number(options.cooldownMs ?? 6 * 3600_000);
-        this._beltCooldowns = new Map();
+        this.cooldownsFile = path.join(this.ledgerDir, 'cooldowns.json');
+        this.cooldownMs = Number(options.cooldownMs ?? 12 * 3600_000);
+        this.failureCooldownMs = Number(options.failureCooldownMs ?? 48 * 3600_000);
+        this._beltCooldowns = this._loadCooldowns();
+    }
+
+    _loadCooldowns() {
+        const map = new Map();
+        try {
+            if (fs.existsSync(this.cooldownsFile)) {
+                const raw = JSON.parse(fs.readFileSync(this.cooldownsFile, 'utf8'));
+                const now = Date.now();
+                for (const [k, v] of Object.entries(raw || {})) {
+                    const until = typeof v === 'number' ? v : Number(v?.until || 0);
+                    const fails = typeof v === 'object' ? Number(v?.failures || 0) : 0;
+                    if (until > now) map.set(k, { until, failures: fails });
+                }
+            }
+        } catch { /* non-fatal */ }
+        return map;
+    }
+
+    _saveCooldowns() {
+        try {
+            fs.mkdirSync(this.ledgerDir, { recursive: true });
+            const obj = {};
+            const now = Date.now();
+            for (const [k, v] of this._beltCooldowns.entries()) {
+                const entry = typeof v === 'number' ? { until: v, failures: 0 } : v;
+                if (entry.until > now) obj[k] = entry;
+            }
+            fs.writeFileSync(this.cooldownsFile, JSON.stringify(obj, null, 2), 'utf8');
+        } catch { /* non-fatal */ }
+    }
+
+    _setCooldown(filePath, { failed = false } = {}) {
+        const prev = this._beltCooldowns.get(filePath);
+        const prevFails = typeof prev === 'object' ? Number(prev?.failures || 0) : 0;
+        const failures = failed ? prevFails + 1 : 0;
+        const backoffMs = failed
+            ? Math.min(7 * 24 * 3600_000, this.failureCooldownMs * Math.max(1, Math.pow(2, failures - 1)))
+            : this.cooldownMs;
+        this._beltCooldowns.set(filePath, { until: Date.now() + backoffMs, failures });
+        this._saveCooldowns();
+    }
+
+    _isOnCooldown(filePath, now = Date.now()) {
+        const entry = this._beltCooldowns.get(filePath);
+        if (!entry) return false;
+        const until = typeof entry === 'number' ? entry : Number(entry.until || 0);
+        return until > now;
     }
 
     // ─── Station 1: X-Ray Scout ───────────────────────────────────────────
@@ -99,7 +148,13 @@ export class SomaConveyorSwarm {
             return { success: false, station: 'station1_xray', filePath, error: audit.error, blocked: audit.blocked };
         }
 
-        const lint = lintSourceCode(audit.filePath, audit.content);
+        const isCjs = audit.filePath.endsWith('.cjs')
+            || /\b(?:module\.exports|exports\.)/.test(audit.content)
+            || (!/^\s*import\s+/m.test(audit.content) && /\brequire\s*\(\s*['"]/.test(audit.content));
+        const lintPath = isCjs && !audit.filePath.endsWith('.cjs')
+            ? audit.filePath.replace(/\.js$/i, '.cjs')
+            : audit.filePath;
+        const lint = lintSourceCode(lintPath, audit.content);
         const defects = [];
 
         for (const err of lint.errors || []) {
@@ -139,7 +194,6 @@ export class SomaConveyorSwarm {
         }
 
         const topLevelImports = (audit.content.match(/^(?:import\s+[^\r\n]+|const\s+[^\r\n]+=\s*require\([^\r\n]+\);?)/gm) || []).slice(0, 20);
-        const isCjs = audit.filePath.endsWith('.cjs') || /\bmodule\.exports\b/.test(audit.content);
 
         return {
             success: true,
@@ -164,7 +218,7 @@ export class SomaConveyorSwarm {
 
         for (const candidate of rawScan.targets || []) {
             if (queue.length >= limit) break;
-            const onCooldown = (this._beltCooldowns.get(candidate.filePath) || 0) > now || candidate.onCooldown;
+            const onCooldown = this._isOnCooldown(candidate.filePath, now) || candidate.onCooldown;
             const xray = await this.xrayTarget(candidate.filePath, candidate.findings);
             if (!xray.success || xray.defects.length === 0) continue;
 
@@ -553,7 +607,6 @@ export class SomaConveyorSwarm {
 
         for (const item of eligible.slice(0, capCandidates)) {
             if (upgraded >= goalUpgrades) break;
-            this._beltCooldowns.set(item.filePath, Date.now() + this.cooldownMs);
             console.log(`[Conveyor] 🏭 Station 1->5 belt starting on ${item.filePath} (score=${item.score}, defects=${item.defectCount})...`);
             const res = await this.runConveyorItem({
                 filePath: item.filePath,
@@ -561,11 +614,12 @@ export class SomaConveyorSwarm {
                 autoApply,
                 notify
             });
+            this._setCooldown(item.filePath, { failed: !res.success });
             if (res.success) {
                 upgraded++;
                 console.log(`[Conveyor] ✅ Shipped ${item.filePath} (${res.proposalId})`);
             } else {
-                console.warn(`[Conveyor] ⚠️ Belt item ${item.filePath} halted at ${res.stage}: ${res.error}`);
+                console.warn(`[Conveyor] ⚠️ Belt item ${item.filePath} halted at ${res.stage}: ${res.error} (48h+ backoff set)`);
             }
             runs.push(res);
         }

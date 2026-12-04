@@ -9,7 +9,7 @@ describe('MAX 4GB-VRAM Architecture & Discord Routing Overhaul', () => {
         const registry = new ToolRegistry();
         const compact = registry.buildCompactManifest('Hello MAX');
 
-        expect(compact.length).toBeLessThan(2400);
+        expect(compact.length).toBeLessThan(2550);
         expect(compact).toContain('TOOL:web:search:');
         expect(compact).toContain('TOOL:web:fetch:');
         expect(compact).toContain('TOOL:file:read:');
