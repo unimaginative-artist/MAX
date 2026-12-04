@@ -410,6 +410,11 @@ export class ToolRegistry {
                 hint: 'Security & Verification Tools'
             },
             {
+                regex: /\b(benchmark|architect|architecture|github|arxiv|paper|frankenstein|scout|harvest|optimize|canary)\b/i,
+                tools: ['arch_scout'],
+                hint: '17-Stage Benchmark-Gated Architectural Scout (arch_scout)'
+            },
+            {
                 regex: /\b(soma|cluster|bridge|quadbrain)\b/i,
                 tools: ['soma_tasks', 'soma'],
                 hint: 'Remote SOMA Cluster Tools (Machine A)'

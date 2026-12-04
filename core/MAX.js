@@ -73,6 +73,7 @@ import { MCPRegistry }           from './MCPRegistry.js';
 import { SelfImprovementEngine } from './SelfImprovementEngine.js';
 import { SomaRsiEngine, createSomaRsiTool } from './SomaRsiEngine.js';
 import { SomaConveyorSwarm, createSomaConveyorTool } from './SomaConveyorSwarm.js';
+import { ArchitecturalScout, createArchitecturalScoutTool } from './ArchitecturalScout.js';
 import { ProjectBuilder, createProjectTool } from './ProjectBuilder.js';
 import { EvalGate }              from './EvalHarness.js';
 import { DeepThoughtEngine }   from './DeepThoughtEngine.js';
@@ -308,6 +309,7 @@ export class MAX extends EventEmitter {
         this.selfImprovement = this._safeInstantiate('selfImprovement', () => new SelfImprovementEngine(this));
         this.somaRsi         = this._safeInstantiate('somaRsi', () => new SomaRsiEngine(this));
         this.somaConveyor    = this._safeInstantiate('somaConveyor', () => new SomaConveyorSwarm(this));
+        this.archScout       = this._safeInstantiate('archScout', () => new ArchitecturalScout(this));
         this.projectBuilder  = this._safeInstantiate('projectBuilder', () => new ProjectBuilder(this));
         this.security        = this._safeInstantiate('security', () => new SecurityCouncil(this));
         this.securityPack    = this._safeInstantiate('securityPack', () => new SecurityExpertisePack());
@@ -495,6 +497,7 @@ export class MAX extends EventEmitter {
         this.tools.register(createSandboxTool(this));
         this.tools.register(createSomaRsiTool(this));
         this.tools.register(createSomaConveyorTool(this));
+        this.tools.register(createArchitecturalScoutTool(this));
         this.tools.register(createProjectTool(this));
         this.tools.register(createVisionTool(this.edge));
         this.tools.register(createSelfEvolutionTool(this));
