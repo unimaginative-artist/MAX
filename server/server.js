@@ -1589,6 +1589,9 @@ Reply ONLY with JSON: {"verdict":"approve"|"deny","confidence":0.0-1.0,"reason":
         // Background worker logic for running the job
         const runExecutionJob = async () => {
             max.jobStore.updateJob(jobId, { status: 'running', startedAt: Date.now() });
+            max._activeExecuteJobs = (max._activeExecuteJobs || 0) + 1;
+            max._chatBusy = true;
+            try { max.agentLoop?.interrupt?.(); } catch {}
             
             // Heartbeat timer updating store while job is active
             const heartbeatTimer = setInterval(() => {
@@ -1658,6 +1661,10 @@ Reply ONLY with JSON: {"verdict":"approve"|"deny","confidence":0.0-1.0,"reason":
                 return finalized;
             } finally {
                 clearInterval(heartbeatTimer);
+                max._activeExecuteJobs = Math.max(0, (max._activeExecuteJobs || 1) - 1);
+                if (max._activeExecuteJobs === 0 && (max._activeDiscordChats || 0) === 0) {
+                    max._chatBusy = false;
+                }
             }
         };
 

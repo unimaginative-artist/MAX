@@ -806,14 +806,17 @@ export class Brain {
             }
         }
         const useStream = !!onToken;
+        const isCompactLocalModel = /(?:^|[:\-_])(?:0\.5b|1b|1\.5b|2b|3b)\b/i.test(String(model || ''));
+        const effectiveCtx = Math.min(contextTokens, 4096);
         const body = {
             model,
             messages,
             stream:  useStream,
+            keep_alive: isCompactLocalModel ? '5m' : 0,
             options: {
                 temperature,
                 num_predict: maxTokens,
-                num_ctx: contextTokens,
+                num_ctx: effectiveCtx,
                 repeat_penalty: 1.15,
                 top_p: 0.9
             }
