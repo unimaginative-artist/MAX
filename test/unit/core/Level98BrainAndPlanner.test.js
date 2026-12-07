@@ -1,28 +1,35 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import zlib from 'node:zlib';
 import { Brain } from '../../../core/Brain.js';
 import { ReasoningChamber } from '../../../core/ReasoningChamber.js';
 import { SomaBridge } from '../../../core/SomaBridge.js';
 import { lintSourceCode } from '../../../core/SelfCodeInspector.js';
 
 describe('Level 98.0 — Brain RTX 5070 Burst, Action-Aware Planner & SOMA Goal Grounding', () => {
-    test('Brain._runCode and heavy _runSmart burst onto Machine A RTX 5070 with keep_alive:0 and circuit-break cleanly on failure', async () => {
-        const encoded = zlib.deflateRawSync(
-            Buffer.from(JSON.stringify({ text: 'export const answer = 42;', model: 'qwen2.5-coder:14b-instruct-q4_K_M', tokens: 12 }), 'utf8')
-        ).toString('base64');
-
-        let capturedFiles = null;
-        let callCount = 0;
-        const mockSandbox = {
-            run: async ({ files }) => {
-                callCount++;
-                capturedFiles = files;
-                return { success: true, stdout: `__GZ_BRAIN__:${encoded}:__END__` };
-            }
+    test('Brain._runCode and heavy _runSmart burst onto Machine A RTX 5070 via /api/command ollama:chat and circuit-break cleanly on failure', async () => {
+        const capturedRequests = [];
+        const mockFetch = async (url, opts) => {
+            const parsedBody = JSON.parse(opts.body);
+            capturedRequests.push({ url, headers: opts.headers, body: parsedBody });
+            return {
+                ok: true,
+                status: 200,
+                json: async () => ({
+                    success: true,
+                    model: parsedBody.params.model,
+                    text: 'export const answer = 42;',
+                    timing: { outputTokens: 12 }
+                })
+            };
         };
 
-        const brain = new Brain(null, { rtxBurst: true, sandboxActions: mockSandbox, localFirst: true });
+        const brain = new Brain(null, {
+            rtxBurst: true,
+            localFirst: true,
+            primeUrl: 'http://192.168.1.254:3100',
+            primeApiKey: 'test-prime-key',
+            fetchImpl: mockFetch
+        });
         brain._ready = true;
         brain._smart.ready = true;
         brain._smart.backend = 'ollama';
@@ -30,22 +37,27 @@ describe('Level 98.0 — Brain RTX 5070 Burst, Action-Aware Planner & SOMA Goal 
         const codeRes = await brain.think('Write a helper module', { tier: 'code' });
         expect(codeRes.text).toBe('export const answer = 42;');
         expect(codeRes.metadata.backend).toBe('machine_a_rtx_ollama');
-        expect(capturedFiles['infer.mjs']).toContain('keep_alive: 0');
-        expect(JSON.parse(capturedFiles['payload.json']).models[0]).toBe('qwen2.5-coder:14b-instruct-q4_K_M');
+        expect(capturedRequests[0].url).toBe('http://192.168.1.254:3100/api/command');
+        expect(capturedRequests[0].headers['X-Api-Key']).toBe('test-prime-key');
+        expect(capturedRequests[0].body.tool).toBe('ollama');
+        expect(capturedRequests[0].body.action_name).toBe('chat');
+        expect(capturedRequests[0].body.params.model).toBe('qwen2.5-coder:14b-instruct-q4_K_M');
 
-        // Heavy smart prompt (>= 900 chars) also bursts onto RTX 5070
+        // Heavy smart prompt (>= 900 chars) also bursts onto RTX 5070 with qwen3.5:9b
         const bigPrompt = 'Analyze architecture:\n' + 'x'.repeat(1000);
         const smartRes = await brain.think(bigPrompt, { tier: 'smart' });
         expect(smartRes.metadata.backend).toBe('machine_a_rtx_ollama');
-        expect(JSON.parse(capturedFiles['payload.json']).models[0]).toBe('qwen3.5:9b');
-        expect(callCount).toBe(2);
+        expect(capturedRequests[1].body.params.model).toBe('qwen3.5:9b');
+        expect(capturedRequests).toHaveLength(2);
 
-        // Circuit breaker opens for 30s when Machine A is offline and falls back to _ollama
+        // Circuit breaker opens for 5m when Machine A is offline and falls back to _ollama
         let localCalled = false;
         const offlineBrain = new Brain(null, {
             rtxBurst: true,
             localFirst: true,
-            sandboxActions: { run: async () => ({ success: false, error: 'offline' }) }
+            primeUrl: 'http://192.168.1.254:3100',
+            primeApiKey: 'test-prime-key',
+            fetchImpl: async () => { throw new Error('ECONNREFUSED'); }
         });
         offlineBrain._ready = true;
         offlineBrain._smart.ready = true;
@@ -60,6 +72,55 @@ describe('Level 98.0 — Brain RTX 5070 Burst, Action-Aware Planner & SOMA Goal 
         expect(localCalled).toBe(true);
         expect(fbRes.text).toBe('local fallback ok');
         expect(offlineBrain._machineARtxCooldownUntil).toBeGreaterThan(Date.now());
+    });
+
+    test('SomaBridge.think sends X-Soma-Inference-Token on /api/soma/reason and /api/soma/chat fallback', async () => {
+        const received = [];
+        let failReasonOnce = false;
+        const http = await import('node:http');
+        const srv = http.createServer((req, res) => {
+            let body = '';
+            req.on('data', chunk => { body += chunk.toString('utf8'); });
+            req.on('end', () => {
+                received.push({
+                    url: req.url,
+                    token: req.headers['x-soma-inference-token'],
+                    body: JSON.parse(body || '{}')
+                });
+                if (req.url === '/api/soma/reason' && failReasonOnce) {
+                    res.writeHead(503, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({ success: false }));
+                    return;
+                }
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ success: true, text: '391', metadata: { brain: 'LOGOS' } }));
+            });
+        });
+        await new Promise(resolve => srv.listen(0, '127.0.0.1', resolve));
+        const port = srv.address().port;
+
+        const bridge = new SomaBridge({ url: `http://127.0.0.1:${port}`, inferenceToken: 'scoped-test-token' });
+        bridge._available = true;
+
+        try {
+            const r1 = await bridge.think('What is 17 * 23?');
+            expect(r1.text).toBe('391');
+            expect(received[0].url).toBe('/api/soma/reason');
+            expect(received[0].token).toBe('scoped-test-token');
+            expect(received[0].body.query).toBe('What is 17 * 23?');
+
+            failReasonOnce = true;
+            const r2 = await bridge.think('What is 19 * 21?');
+            expect(r2.text).toBe('391');
+            expect(received[1].url).toBe('/api/soma/reason');
+            expect(received[1].token).toBe('scoped-test-token');
+            expect(received[2].url).toBe('/api/soma/chat');
+            expect(received[2].token).toBe('scoped-test-token');
+            expect(received[2].body.message).toBe('What is 19 * 21?');
+        } finally {
+            srv.closeAllConnections?.();
+            await new Promise(resolve => srv.close(resolve));
+        }
     });
 
     test('ReasoningChamber.decompose injects tool[valid_actions] contracts and repairs hallucinated action_name pairs', async () => {

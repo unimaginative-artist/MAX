@@ -20,18 +20,17 @@
 // ═══════════════════════════════════════════════════════════════════════════
 
 import fetch from 'node-fetch';
-import zlib from 'node:zlib';
 import { readFileSync, existsSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { EconomicsEngine } from './EconomicsEngine.js';
-import { SandboxTool } from '../tools/SandboxTool.js';
 
-// Load config/api-keys.env directly so Brain works regardless of how MAX is launched
+// Load config/api-keys.env and .env directly so Brain works regardless of how MAX is launched
 const _brainDir = dirname(fileURLToPath(import.meta.url));
-const _envPath  = join(_brainDir, '..', 'config', 'api-keys.env');
-if (existsSync(_envPath)) {
-    for (const line of readFileSync(_envPath, 'utf8').replace(/\r/g, '').split('\n')) {
+for (const _relEnv of ['config/api-keys.env', '.env']) {
+    const _envPath = join(_brainDir, '..', _relEnv);
+    if (!existsSync(_envPath)) continue;
+    for (const line of readFileSync(_envPath, 'utf8').replace(/^\uFEFF/, '').replace(/\r/g, '').split('\n')) {
         const t = line.trim();
         if (t && !t.startsWith('#')) {
             const eq = t.indexOf('=');
@@ -98,7 +97,9 @@ export class Brain {
         this._machineARtxCooldownUntil = 0;
         this._localCodeCooldownUntil = 0;
         this._localSmartCooldownUntil = 0;
-        this.sandboxActions = config.sandboxActions || null;
+        this.primeUrl = (config.primeUrl || process.env.MAX_PRIME_URL || 'http://192.168.1.254:3100').replace(/\/$/, '');
+        this.primeApiKey = config.primeApiKey ?? process.env.MAX_PRIME_API_KEY ?? '';
+        this.fetchImpl = config.fetchImpl || fetch;
         this.rtxBurstEnabled = config.rtxBurst ?? (
             process.env.NODE_ENV !== 'test'
             && process.env.JEST_WORKER_ID === undefined
@@ -114,93 +115,92 @@ export class Brain {
         if (!this.rtxBurstEnabled || Date.now() < this._machineARtxCooldownUntil) return null;
         if (signal?.aborted) throw new Error('AbortError');
 
-        const sbx = this.sandboxActions || this.max?.tools?.get?.('sandbox')?.actions || SandboxTool.actions;
-        if (typeof sbx?.run !== 'function') return null;
+        const primeKey = String(this.primeApiKey || process.env.MAX_PRIME_API_KEY || '').trim();
+        if (!primeKey) return null;
 
-        let messages;
+        let effectiveSystemPrompt = systemPrompt || '';
+        let promptText = String(prompt || '');
         if (Array.isArray(prebuiltMessages) && prebuiltMessages.length > 0) {
-            messages = prebuiltMessages;
-        } else {
-            messages = [];
-            if (systemPrompt) messages.push({ role: 'system', content: systemPrompt });
-            messages.push({ role: 'user', content: prompt });
+            const sysParts = [];
+            const turnParts = [];
+            for (const m of prebuiltMessages) {
+                const content = String(m?.content || '').trim();
+                if (!content) continue;
+                if (m?.role === 'system') sysParts.push(content);
+                else if (m?.role === 'assistant') turnParts.push(`MAX: ${content}`);
+                else turnParts.push(`USER: ${content}`);
+            }
+            if (sysParts.length > 0) {
+                effectiveSystemPrompt = effectiveSystemPrompt
+                    ? `${effectiveSystemPrompt}\n\n${sysParts.join('\n\n')}`
+                    : sysParts.join('\n\n');
+            }
+            if (turnParts.length > 0) promptText = turnParts.join('\n\n');
         }
+        if (!promptText.trim()) return null;
 
         const models = tier === 'code'
-            ? ['qwen2.5-coder:14b-instruct-q4_K_M', 'qwen2.5-coder:14b', 'qwen2.5-coder:7b']
-            : ['qwen3.5:9b', 'qwen2.5-coder:14b-instruct-q4_K_M', 'qwen2.5:7b'];
+            ? ['qwen2.5-coder:14b-instruct-q4_K_M', 'qwen2.5-coder:14b', 'qwen3.5:9b']
+            : ['qwen3.5:9b', 'qwen2.5-coder:14b-instruct-q4_K_M'];
 
         const startedAt = Date.now();
-        const inferScript = [
-            "import fs from 'node:fs';",
-            "import zlib from 'node:zlib';",
-            "const payload = JSON.parse(fs.readFileSync('payload.json', 'utf8'));",
-            "let lastErr = 'no model succeeded';",
-            "for (const model of payload.models) {",
-            "  try {",
-            "    const body = { model, messages: payload.messages, stream: false, keep_alive: 0, options: { temperature: payload.temperature, num_ctx: 12288, num_predict: payload.maxTokens } };",
-            "    if (/^qwen3/i.test(model)) body.think = false;",
-            "    const res = await fetch('http://127.0.0.1:11434/api/chat', {",
-            "      method: 'POST',",
-            "      headers: { 'Content-Type': 'application/json' },",
-            "      body: JSON.stringify(body)",
-            "    });",
-            "    if (!res.ok) { lastErr = `HTTP ${res.status}`; continue; }",
-            "    const data = await res.json();",
-            "    const text = String(data?.message?.content || '').trim();",
-            "    if (text.length > 0) {",
-            "      const out = JSON.stringify({ text, model, tokens: data?.eval_count || 0 });",
-            "      const b64 = zlib.deflateRawSync(Buffer.from(out, 'utf8')).toString('base64');",
-            "      process.stdout.write('__GZ_BRAIN__:' + b64 + ':__END__');",
-            "      process.exit(0);",
-            "    }",
-            "    lastErr = 'empty content';",
-            "  } catch (e) { lastErr = e.message; }",
-            "}",
-            "console.error(lastErr);",
-            "process.exit(1);"
-        ].join('\n');
+        const cappedMaxTokens = Math.max(128, Math.min(4096, Number(maxTokens) || 2048));
+        const tempValue = Number.isFinite(temperature) ? temperature : 0.2;
 
-        try {
-            const runRes = await sbx.run({
-                backend: 'remote_machine_a',
-                files: {
-                    'payload.json': JSON.stringify({
-                        models,
-                        messages,
-                        temperature: Number.isFinite(temperature) ? temperature : 0.2,
-                        maxTokens: Math.max(256, Math.min(4096, Number(maxTokens) || 2048))
+        for (const model of models) {
+            if (signal?.aborted) throw new Error('AbortError');
+            try {
+                const timeoutSignal = AbortSignal.timeout(45_000);
+                const reqSignal = (signal && typeof AbortSignal.any === 'function')
+                    ? AbortSignal.any([signal, timeoutSignal])
+                    : (signal || timeoutSignal);
+
+                const res = await this.fetchImpl(`${this.primeUrl}/api/command`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-Api-Key': primeKey
+                    },
+                    body: JSON.stringify({
+                        tool: 'ollama',
+                        action_name: 'chat',
+                        params: {
+                            model,
+                            prompt: promptText,
+                            ...(effectiveSystemPrompt ? { systemPrompt: effectiveSystemPrompt } : {}),
+                            temperature: tempValue,
+                            maxTokens: cappedMaxTokens
+                        }
                     }),
-                    'infer.mjs': inferScript
-                },
-                command: 'node infer.mjs',
-                timeoutMs: 25_000
-            });
-            if (!runRes?.success) {
+                    signal: reqSignal
+                });
+
+                if (!res.ok) continue;
+                const data = await res.json();
+                if (data?.success === false) continue;
+                const text = String(data?.text ?? data?.result?.text ?? data?.response ?? '').trim();
+                if (text.length > 0) {
+                    this._machineARtxCooldownUntil = 0;
+                    return {
+                        text,
+                        metadata: {
+                            model: data?.model || model,
+                            tokens: data?.timing?.outputTokens || data?.tokens || 0,
+                            latency: Date.now() - startedAt,
+                            backend: 'machine_a_rtx_ollama'
+                        }
+                    };
+                }
+            } catch (err) {
+                if (signal?.aborted || isAbortError(err)) throw err;
+                // Network/timeout error reaching Machine A — stop trying additional models and cool down
                 this._machineARtxCooldownUntil = Date.now() + 300_000;
                 return null;
             }
-            const gzMatch = String(runRes.stdout || '').match(/__GZ_BRAIN__:([A-Za-z0-9+/=]+):__END__/);
-            if (!gzMatch) {
-                this._machineARtxCooldownUntil = Date.now() + 60_000;
-                return null;
-            }
-            const parsed = JSON.parse(zlib.inflateRawSync(Buffer.from(gzMatch[1], 'base64')).toString('utf8'));
-            if (!parsed?.text) return null;
-            return {
-                text: parsed.text.trim(),
-                metadata: {
-                    model: parsed.model,
-                    tokens: parsed.tokens || 0,
-                    latency: Date.now() - startedAt,
-                    backend: 'machine_a_rtx_ollama'
-                }
-            };
-        } catch (err) {
-            if (signal?.aborted || isAbortError(err)) throw err;
-            this._machineARtxCooldownUntil = Date.now() + 300_000;
-            return null;
         }
+
+        this._machineARtxCooldownUntil = Date.now() + 300_000;
+        return null;
     }
 
     async _tryPromoteLocalOllama() {

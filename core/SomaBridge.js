@@ -11,11 +11,36 @@ import { applyProposal } from './SomaController.js';
 import { BridgeTaskLedger } from './BridgeTaskLedger.js';
 import { createHash } from 'crypto';
 import fs from 'fs/promises';
+import { existsSync, readFileSync } from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
+
+const _somaBridgeRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+function readEnvKeyFromFiles(key) {
+    for (const rel of ['config/api-keys.env', '.env']) {
+        const full = path.join(_somaBridgeRoot, rel);
+        if (!existsSync(full)) continue;
+        try {
+            const raw = readFileSync(full, 'utf8').replace(/^\uFEFF/, '');
+            for (const line of raw.replace(/\r/g, '').split('\n')) {
+                const t = line.trim();
+                if (!t || t.startsWith('#')) continue;
+                const eq = t.indexOf('=');
+                if (eq > 0 && t.slice(0, eq).trim() === key) {
+                    const val = t.slice(eq + 1).trim();
+                    if (val) return val;
+                }
+            }
+        } catch { /* ignore unreadable env file */ }
+    }
+    return '';
+}
 
 export class SomaBridge {
     constructor(config = {}) {
         this.baseUrl     = config.url || config.baseUrl || config.somaUrl || process.env.SOMA_URL || 'http://192.168.1.254:3001';
+        this._inferenceToken = config.inferenceToken ?? process.env.SOMA_INFERENCE_TOKEN ?? readEnvKeyFromFiles('SOMA_INFERENCE_TOKEN');
         this._ready      = false;
         this._available  = false;
         this._lastCheck  = 0;
@@ -235,6 +260,13 @@ export class SomaBridge {
 
     // ── Brain bridge ──────────────────────────────────────────────────────
 
+    _inferenceHeaders() {
+        const token = String(this._inferenceToken || process.env.SOMA_INFERENCE_TOKEN || '').trim();
+        const headers = { 'Content-Type': 'application/json' };
+        if (token) headers['X-Soma-Inference-Token'] = token;
+        return headers;
+    }
+
     /**
      * Sends a prompt to SOMA's QuadBrain.
      * Returns { text, confidence, brain } matching MAX Brain.think() shape.
@@ -248,15 +280,16 @@ export class SomaBridge {
 
         try {
             const { default: fetch } = await import('node-fetch');
+            const headers = this._inferenceHeaders();
             let text = '';
             let brain = 'QuadBrain';
             let confidence = 0.85;
 
-            // Priority 1: /api/soma/reason (dedicated agentic reasoning, bypasses studio session auth)
+            // Priority 1: /api/soma/reason (dedicated agentic reasoning, authenticated via X-Soma-Inference-Token)
             let r = await Promise.race([
                 fetch(`${this.baseUrl}/api/soma/reason`, {
                     method:  'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers,
                     body:    JSON.stringify({
                         query:          prompt,
                         conversationId: options.sessionId || 'max-bridge',
@@ -275,14 +308,14 @@ export class SomaBridge {
             if (r && r.ok) {
                 const data = await r.json();
                 text = data.response || data.text || data.message || '';
-                brain = data.brain || 'LOGOS';
-                confidence = data.confidence ?? 0.85;
+                brain = data.brain || data.metadata?.brain || 'LOGOS';
+                confidence = data.confidence ?? data.metadata?.confidence ?? 0.85;
             } else {
                 // Priority 2: fallback to /api/soma/chat
                 const r2 = await Promise.race([
                     fetch(`${this.baseUrl}/api/soma/chat`, {
                         method:  'POST',
-                        headers: { 'Content-Type': 'application/json' },
+                        headers,
                         body:    JSON.stringify({
                             message:      prompt,
                             systemPrompt: options.systemPrompt,
