@@ -111,13 +111,7 @@ export class Brain {
         this.localFirst = config.localFirst ?? (process.env.LOCAL_FIRST === 'true' || process.env.MAX_LOCAL_FIRST === 'true');
     }
 
-    async _burstMachineARtx(prompt, systemPrompt, temperature, maxTokens, prebuiltMessages = null, signal = null, { tier = 'code' } = {}) {
-        if (!this.rtxBurstEnabled || Date.now() < this._machineARtxCooldownUntil) return null;
-        if (signal?.aborted) throw new Error('AbortError');
-
-        const primeKey = String(this.primeApiKey || process.env.MAX_PRIME_API_KEY || '').trim();
-        if (!primeKey) return null;
-
+    _flattenMessagesForPrompt(prompt, systemPrompt, prebuiltMessages = null) {
         let effectiveSystemPrompt = systemPrompt || '';
         let promptText = String(prompt || '');
         if (Array.isArray(prebuiltMessages) && prebuiltMessages.length > 0) {
@@ -137,7 +131,18 @@ export class Brain {
             }
             if (turnParts.length > 0) promptText = turnParts.join('\n\n');
         }
-        if (!promptText.trim()) return null;
+        return { promptText: promptText.trim(), effectiveSystemPrompt };
+    }
+
+    async _burstMachineARtx(prompt, systemPrompt, temperature, maxTokens, prebuiltMessages = null, signal = null, { tier = 'code' } = {}) {
+        if (!this.rtxBurstEnabled || Date.now() < this._machineARtxCooldownUntil) return null;
+        if (signal?.aborted) throw new Error('AbortError');
+
+        const primeKey = String(this.primeApiKey || process.env.MAX_PRIME_API_KEY || '').trim();
+        if (!primeKey) return null;
+
+        const { promptText, effectiveSystemPrompt } = this._flattenMessagesForPrompt(prompt, systemPrompt, prebuiltMessages);
+        if (!promptText) return null;
 
         const models = tier === 'code'
             ? ['qwen2.5-coder:14b-instruct-q4_K_M', 'qwen2.5-coder:14b', 'qwen3.5:9b']
@@ -487,9 +492,12 @@ export class Brain {
         if (!this._cloudAllowed() || (this._deepseek402Until && Date.now() <= this._deepseek402Until)) {
             if (this.max?.soma?.available) {
                 try {
-                    const somaResp = await this.max.soma.think(prompt, { systemPrompt, temperature, maxTokens, timeout: this.fastTimeout });
-                    if (somaResp?.text) {
-                        return { text: somaResp.text, metadata: { model: somaResp.model || 'SOMA-LOGOS', latency: somaResp.latency || 0, backend: 'SOMA' } };
+                    const { promptText, effectiveSystemPrompt } = this._flattenMessagesForPrompt(prompt, systemPrompt, messages);
+                    if (promptText) {
+                        const somaResp = await this.max.soma.think(promptText, { systemPrompt: effectiveSystemPrompt, temperature, maxTokens, timeout: this.fastTimeout });
+                        if (somaResp?.text) {
+                            return { text: somaResp.text, metadata: { model: somaResp.model || 'SOMA-LOGOS', latency: somaResp.latency || 0, backend: 'SOMA' } };
+                        }
                     }
                 } catch {}
             }
@@ -551,21 +559,24 @@ export class Brain {
         // Priority 2: SOMA QuadBrain on Machine A (via SomaBridge over LAN)
         if (allowSomaFallback && this.max?.soma?.available) {
             try {
-                const somaResp = await this.max.soma.think(prompt, {
-                    systemPrompt,
-                    temperature,
-                    maxTokens,
-                    timeout: Math.min(this.codeTimeout, 25_000)
-                });
-                if (somaResp?.text) {
-                    return {
-                        text: somaResp.text,
-                        metadata: {
-                            model: somaResp.model || 'SOMA-LOGOS',
-                            latency: somaResp.latency || 0,
-                            backend: 'SOMA'
-                        }
-                    };
+                const { promptText, effectiveSystemPrompt } = this._flattenMessagesForPrompt(prompt, systemPrompt, messages);
+                if (promptText) {
+                    const somaResp = await this.max.soma.think(promptText, {
+                        systemPrompt: effectiveSystemPrompt,
+                        temperature,
+                        maxTokens,
+                        timeout: Math.min(this.codeTimeout, 25_000)
+                    });
+                    if (somaResp?.text) {
+                        return {
+                            text: somaResp.text,
+                            metadata: {
+                                model: somaResp.model || 'SOMA-LOGOS',
+                                latency: somaResp.latency || 0,
+                                backend: 'SOMA'
+                            }
+                        };
+                    }
                 }
             } catch (err) {
                 console.warn(`[Brain] Code tier SOMA bridge error: ${err.message} — falling back to local model`);
@@ -646,21 +657,24 @@ export class Brain {
         // SOMA QuadBrain on Machine A fallback
         if (this.max?.soma?.available) {
             try {
-                const somaResp = await this.max.soma.think(prompt, {
-                    systemPrompt,
-                    temperature,
-                    maxTokens,
-                    timeout: this.smartTimeout
-                });
-                if (somaResp?.text) {
-                    return {
-                        text: somaResp.text,
-                        metadata: {
-                            model: somaResp.model || 'SOMA-LOGOS',
-                            latency: somaResp.latency || 0,
-                            backend: 'SOMA'
-                        }
-                    };
+                const { promptText, effectiveSystemPrompt } = this._flattenMessagesForPrompt(prompt, systemPrompt, messages);
+                if (promptText) {
+                    const somaResp = await this.max.soma.think(promptText, {
+                        systemPrompt: effectiveSystemPrompt,
+                        temperature,
+                        maxTokens,
+                        timeout: this.smartTimeout
+                    });
+                    if (somaResp?.text) {
+                        return {
+                            text: somaResp.text,
+                            metadata: {
+                                model: somaResp.model || 'SOMA-LOGOS',
+                                latency: somaResp.latency || 0,
+                                backend: 'SOMA'
+                            }
+                        };
+                    }
                 }
             } catch (err) {
                 console.warn(`[Brain] Smart tier SOMA bridge error: ${err.message}`);
