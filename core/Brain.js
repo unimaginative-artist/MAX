@@ -143,6 +143,10 @@ export class Brain {
 
         const { promptText, effectiveSystemPrompt } = this._flattenMessagesForPrompt(prompt, systemPrompt, prebuiltMessages);
         if (!promptText) return null;
+        // Max Prime's ollama:chat reads params.prompt (not params.systemPrompt), so fold system instructions into prompt
+        const combinedPrompt = effectiveSystemPrompt
+            ? `${effectiveSystemPrompt}\n\n${promptText}`
+            : promptText;
 
         const models = tier === 'code'
             ? ['qwen2.5-coder:14b-instruct-q4_K_M', 'qwen2.5-coder:14b', 'qwen3.5:9b']
@@ -171,8 +175,7 @@ export class Brain {
                         action_name: 'chat',
                         params: {
                             model,
-                            prompt: promptText,
-                            ...(effectiveSystemPrompt ? { systemPrompt: effectiveSystemPrompt } : {}),
+                            prompt: combinedPrompt,
                             temperature: tempValue,
                             maxTokens: cappedMaxTokens
                         }
