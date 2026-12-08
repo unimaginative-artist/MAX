@@ -161,4 +161,29 @@ describe('MAX 4GB-VRAM Architecture & Discord Routing Overhaul', () => {
             await new Promise(resolve => srv.close(resolve));
         }
     });
+
+    test('GoalEngine.addGoal enforces 24h cooldown on permanently failed autonomous goals while allowing explicit user goals', async () => {
+        const os = await import('node:os');
+        const fs = await import('node:fs');
+        const path = await import('node:path');
+        const { GoalEngine } = await import('../../../core/GoalEngine.js');
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'max-goal-cooldown-'));
+        try {
+            const ge = new GoalEngine(null, null, null, { storageDir: tmpDir, maxRetries: 1, failedCooldownMs: 24 * 3600_000 });
+            const id1 = ge.addGoal({ title: 'Improve test coverage: Create unit test for core/CIWatcher.js', source: 'test_scanner' });
+            expect(id1).toBeTruthy();
+            ge.fail(id1, 'STALLED');
+            expect(ge._failed).toHaveLength(1);
+
+            // Autonomous re-queue within 24h is blocked
+            const dupAuto = ge.addGoal({ title: 'Improve test coverage: Create unit test for core/CIWatcher.js', source: 'test_scanner' });
+            expect(dupAuto).toBeNull();
+
+            // Explicit user goal still bypasses cooldown
+            const userRetry = ge.addGoal({ title: 'Improve test coverage: Create unit test for core/CIWatcher.js', source: 'user' });
+            expect(userRetry).toBeTruthy();
+        } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
 });

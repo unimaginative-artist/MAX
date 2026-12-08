@@ -61,6 +61,20 @@ export class GoalEngine {
             }
         }
 
+        // Failed-goal cooldown: stop autonomous scanners/bridges from re-queuing the exact same
+        // permanently failed goal over and over (explicit user goals bypass this cooldown).
+        if (goal.source !== 'user' && !goal.force) {
+            const failedCooldownMs = this.config.failedCooldownMs ?? (24 * 3600_000);
+            const nowMs = Date.now();
+            const recentFail = this._failed.find(fg =>
+                (fg.title || '').toLowerCase().trim() === titleLower
+                && (nowMs - (fg.updatedAt || fg.createdAt || 0)) < failedCooldownMs
+            );
+            if (recentFail) {
+                return null;
+            }
+        }
+
         const id  = `goal_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
         const now = Date.now();
 

@@ -561,13 +561,16 @@ export class Brain {
             if (rtxRes) return rtxRes;
         }
         // A local-first worker must use its selected coder before asking a peer.
+        // Skip heavy local coders (>3B, e.g. max-coder:v3) when RTX burst is enabled on 4GB VRAM hosts.
         const boundedCodeTimeout = Math.min(this.codeTimeout, 35_000);
+        const selectedLocalCodeModel = this._smart.ollamaCodeModel || this._smart.ollamaModel || this._fast.ollamaModel;
+        const isCompactLocalCodeModel = /(?:^|[:\-_])(?:0\.5b|1b|1\.5b|2b|3b)\b/i.test(String(selectedLocalCodeModel || ''));
+        const allowHeavyLocalCode = !this.rtxBurstEnabled || isCompactLocalCodeModel;
         let localAttempted = false;
-        if (this.localFirst && this._smart.backend === 'ollama' && Date.now() >= this._localCodeCooldownUntil) {
+        if (this.localFirst && this._smart.backend === 'ollama' && allowHeavyLocalCode && Date.now() >= this._localCodeCooldownUntil) {
             localAttempted = true;
-            const model = this._smart.ollamaCodeModel || this._smart.ollamaModel || this._fast.ollamaModel;
             try {
-                const res = await this._ollama(model, prompt, systemPrompt, temperature, maxTokens, boundedCodeTimeout, onToken, messages, signal);
+                const res = await this._ollama(selectedLocalCodeModel, prompt, systemPrompt, temperature, maxTokens, boundedCodeTimeout, onToken, messages, signal);
                 this._localCodeCooldownUntil = 0;
                 return res;
             } catch (err) {
@@ -602,14 +605,18 @@ export class Brain {
                         timeout: Math.min(this.codeTimeout, 25_000)
                     });
                     if (somaResp?.text) {
-                        return {
-                            text: somaResp.text,
-                            metadata: {
-                                model: somaResp.model || 'SOMA-LOGOS',
-                                latency: somaResp.latency || 0,
-                                backend: 'SOMA'
-                            }
-                        };
+                        const somaModelName = String(somaResp.model || somaResp.metadata?.model || '');
+                        // Never accept a tiny 1B general chat model for code/tool-calling turns
+                        if (!/(?:^|[:\-_])(?:0\.5b|1b)\b/i.test(somaModelName)) {
+                            return {
+                                text: somaResp.text,
+                                metadata: {
+                                    model: somaModelName || 'SOMA-LOGOS',
+                                    latency: somaResp.latency || 0,
+                                    backend: 'SOMA'
+                                }
+                            };
+                        }
                     }
                 }
             } catch (err) {
@@ -618,7 +625,7 @@ export class Brain {
         }
 
         // Priority 3: Local Ollama code model (active if configured or if cloud/SOMA unavailable)
-        if (!localAttempted && Date.now() >= this._localCodeCooldownUntil && (this._smart.backend === 'ollama' || this._fast.ready || this._fast.backend === 'ollama' || (this._deepseek402Until && Date.now() <= this._deepseek402Until))) {
+        if (!localAttempted && allowHeavyLocalCode && Date.now() >= this._localCodeCooldownUntil && (this._smart.backend === 'ollama' || this._fast.ready || this._fast.backend === 'ollama' || (this._deepseek402Until && Date.now() <= this._deepseek402Until))) {
             const model = this._smart.ollamaCodeModel || this._smart.ollamaModel || this._fast.ollamaModel;
             try {
                 const res = await this._ollama(model, prompt, systemPrompt, temperature, maxTokens, boundedCodeTimeout, onToken, messages, signal);
@@ -700,14 +707,18 @@ export class Brain {
                         timeout: this.smartTimeout
                     });
                     if (somaResp?.text) {
-                        return {
-                            text: somaResp.text,
-                            metadata: {
-                                model: somaResp.model || 'SOMA-LOGOS',
-                                latency: somaResp.latency || 0,
-                                backend: 'SOMA'
-                            }
-                        };
+                        const somaModelName = String(somaResp.model || somaResp.metadata?.model || '');
+                        // Never accept a tiny 1B general chat model for code/tool-calling turns
+                        if (!/(?:^|[:\-_])(?:0\.5b|1b)\b/i.test(somaModelName)) {
+                            return {
+                                text: somaResp.text,
+                                metadata: {
+                                    model: somaModelName || 'SOMA-LOGOS',
+                                    latency: somaResp.latency || 0,
+                                    backend: 'SOMA'
+                                }
+                            };
+                        }
                     }
                 }
             } catch (err) {

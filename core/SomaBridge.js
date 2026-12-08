@@ -957,18 +957,23 @@ export class SomaBridge {
                 // Do not import blocked goals into MAX's active queue once grounded
                 if (status && !['pending', 'active', 'proposed', 'queued'].includes(status)) continue;
 
+                // Skip vague abstract SOMA meta-missions that have no concrete target file or directory
+                if (verifiedPaths.length === 0 && /\b(optimize autonomous mission success rate|improve overall|phase\s+\d+)\b/i.test(g.title)) {
+                    continue;
+                }
+
                 const crossMachineNote = verifiedPaths.length > 0
                     ? ` [Verified Machine A SOMA target: ${verifiedPaths.join(', ')} — inspect via sandbox:inspect_soma and repair via soma_rsi, NOT local Machine B disk.]`
                     : ' [SOMA Machine A mission — use sandbox:inspect_soma for any SOMA code inspection.]';
 
-                maxGoals.addGoal({
+                const addedId = maxGoals.addGoal({
                     title:       `[SOMA] ${g.title}`.slice(0, 120),
                     description: (`${g.description || ''}${crossMachineNote}`).trim().slice(0, 500),
                     type:        g.type || 'research',
                     source:      'soma_curiosity',
                     priority:    Math.min(0.7, g.priority || 0.4)
                 });
-                injected++;
+                if (addedId) injected++;
                 if (injected >= 3) break;
             }
             if (injected > 0) {
