@@ -148,7 +148,7 @@ export class Brain {
             ? `${effectiveSystemPrompt}\n\n${promptText}`
             : promptText;
 
-        const isLargeContext = combinedPrompt.length > 6_000;
+        const isLargeContext = combinedPrompt.length > 10_000;
         const models = (tier === 'code' && !isLargeContext)
             ? ['qwen2.5-coder:14b-instruct-q4_K_M', 'qwen2.5-coder:14b', 'qwen3.5:9b']
             : ['qwen3.5:9b', 'qwen2.5-coder:14b-instruct-q4_K_M'];
