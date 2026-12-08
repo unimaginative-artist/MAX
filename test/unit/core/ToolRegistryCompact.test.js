@@ -106,4 +106,59 @@ describe('MAX 4GB-VRAM Architecture & Discord Routing Overhaul', () => {
         expect(resolved.toolName).toBe('web');
         expect(resolved.action).toBe('fetch');
     });
+
+    test('parseToolCalls rescues fenced JSON tool blocks and spaced TOOL: prefixes without false positives', () => {
+        const registry = new ToolRegistry();
+        registry.register({ name: 'file', actions: { list: () => {}, grep: () => {}, read: () => {} } });
+
+        const fenced = 'Let me check.\n```json\n{\n  "tool": "file:list",\n  "dir": "./test/unit/core"\n}\n```';
+        const parsedFenced = registry.parseToolCalls(fenced);
+        expect(parsedFenced).toHaveLength(1);
+        expect(parsedFenced[0].toolName).toBe('file');
+        expect(parsedFenced[0].actionName).toBe('list');
+        expect(parsedFenced[0].params.dir).toBe('./test/unit/core');
+
+        const spaced = ' TOOL: file:grep:{"pattern":"architectural"}';
+        const parsedSpaced = registry.parseToolCalls(spaced);
+        expect(parsedSpaced).toHaveLength(1);
+        expect(parsedSpaced[0].toolName).toBe('file');
+        expect(parsedSpaced[0].actionName).toBe('grep');
+        expect(parsedSpaced[0].params.pattern).toBe('architectural');
+
+        // Unknown tool in prose JSON is ignored when registry is populated
+        const proseJson = '```json\n{"tool":"not_a_real_tool","foo":"bar"}\n```';
+        expect(registry.parseToolCalls(proseJson)).toHaveLength(0);
+    });
+
+    test('SomaBridge.think bounds prompt + systemPrompt below SOMA 12,000-char limit', async () => {
+        let receivedBody = null;
+        const http = await import('node:http');
+        const srv = http.createServer((req, res) => {
+            let body = '';
+            req.on('data', chunk => { body += chunk.toString('utf8'); });
+            req.on('end', () => {
+                receivedBody = JSON.parse(body || '{}');
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ success: true, text: 'ok' }));
+            });
+        });
+        await new Promise(resolve => srv.listen(0, '127.0.0.1', resolve));
+        const port = srv.address().port;
+
+        const bridge = new SomaBridge({ url: `http://127.0.0.1:${port}`, inferenceToken: 'tok' });
+        bridge._available = true;
+        try {
+            const res = await bridge.think('HEAD_' + 'a'.repeat(20_000) + '_TAIL', {
+                systemPrompt: 'SYS_' + 's'.repeat(5_000)
+            });
+            expect(res.text).toBe('ok');
+            const totalSent = String(receivedBody.query || '').length + String(receivedBody.context?.systemPrompt || '').length;
+            expect(totalSent).toBeLessThanOrEqual(12_000);
+            expect(receivedBody.query.startsWith('HEAD_')).toBe(true);
+            expect(receivedBody.query.endsWith('_TAIL')).toBe(true);
+        } finally {
+            srv.closeAllConnections?.();
+            await new Promise(resolve => srv.close(resolve));
+        }
+    });
 });

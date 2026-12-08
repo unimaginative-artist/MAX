@@ -183,9 +183,9 @@ export class ToolRegistry {
             const nextTool = text.indexOf('TOOL:', index);
             if (nextTool === -1) break;
             
-            // Extract the tool and action name (supports TOOL:tool:action, TOOL:tool:{...}, and TOOL:tool{...})
+            // Extract the tool and action name (supports TOOL:tool:action, TOOL: tool:action, TOOL:tool:{...}, and TOOL:tool{...})
             const sliced = text.slice(nextTool);
-            const match = sliced.match(/^TOOL:([a-zA-Z0-9_-]+)(?::([a-zA-Z0-9_-]+))?/);
+            const match = sliced.match(/^TOOL:\s*([a-zA-Z0-9_-]+)(?::([a-zA-Z0-9_-]+))?/);
             if (!match) {
                 index = nextTool + 5;
                 continue;
@@ -303,7 +303,65 @@ export class ToolRegistry {
                 params
             });
         }
-        
+
+        // Fallback: rescue fenced JSON tool calls emitted by local models (e.g. ```json {"tool":"file:list","dir":"."} ```)
+        if (results.length === 0) {
+            const fenceRe = /```(?:json)?\s*\n?([\s\S]*?)```/gi;
+            let fm;
+            while ((fm = fenceRe.exec(text)) !== null) {
+                const candidate = fm[1].trim();
+                if (!candidate.startsWith('{') || !candidate.endsWith('}')) continue;
+                let parsedObj;
+                try {
+                    parsedObj = JSON.parse(candidate);
+                } catch {
+                    continue;
+                }
+                if (!parsedObj || typeof parsedObj !== 'object' || typeof parsedObj.tool !== 'string') continue;
+
+                let toolName = parsedObj.tool.trim();
+                let actionName = parsedObj.action || parsedObj.action_name || parsedObj.actionName || null;
+                if (toolName.includes(':')) {
+                    const [t, a] = toolName.split(':', 2);
+                    toolName = t.trim();
+                    if (!actionName && a) actionName = a.trim();
+                } else if (toolName.includes('.')) {
+                    const [t, a] = toolName.split('.', 2);
+                    toolName = t.trim();
+                    if (!actionName && a) actionName = a.trim();
+                }
+                if (!/^[a-zA-Z0-9_-]+$/.test(toolName)) continue;
+                // Only accept recognized tools when registry is populated to avoid false positives on prose JSON
+                if (this._tools.size > 0 && !this._tools.has(toolName)) continue;
+
+                const nested = (parsedObj.params && typeof parsedObj.params === 'object')
+                    ? parsedObj.params
+                    : (parsedObj.args && typeof parsedObj.args === 'object' ? parsedObj.args : {});
+                const params = { ...parsedObj, ...nested };
+                delete params.tool;
+                delete params.action;
+                delete params.action_name;
+                delete params.actionName;
+                delete params.params;
+                delete params.args;
+
+                if (!actionName) {
+                    if (params.query) actionName = 'search';
+                    else if (params.url) actionName = 'fetch';
+                    else if (params.command) actionName = 'run';
+                    else if (params.path || params.filePath) actionName = 'read';
+                    else actionName = 'default';
+                }
+
+                results.push({
+                    raw: `TOOL:${toolName}:${actionName}:${JSON.stringify(params)}`,
+                    toolName,
+                    actionName,
+                    params
+                });
+            }
+        }
+
         return results;
     }
 

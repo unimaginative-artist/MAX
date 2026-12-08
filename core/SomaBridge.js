@@ -278,6 +278,24 @@ export class SomaBridge {
         this.stats.calls++;
         const timeoutMs = options.timeout || 25_000;
 
+        const rawPrompt = String(prompt || '').trim();
+        if (!rawPrompt) throw new Error('SOMA prompt is empty');
+
+        // SOMA's inference bridge enforces a 12,000 total character ceiling (prompt + systemPrompt).
+        // Preserve the head and tail of long prompts so the task header and latest tool feedback stay intact.
+        const MAX_SOMA_TOTAL_CHARS = 11_500;
+        let boundedSystemPrompt = options.systemPrompt ? String(options.systemPrompt) : '';
+        if (boundedSystemPrompt.length > 3_000) {
+            boundedSystemPrompt = boundedSystemPrompt.slice(0, 3_000);
+        }
+        const promptBudget = Math.max(1_000, MAX_SOMA_TOTAL_CHARS - boundedSystemPrompt.length);
+        let boundedPrompt = rawPrompt;
+        if (boundedPrompt.length > promptBudget) {
+            const headLen = Math.floor(promptBudget * 0.4);
+            const tailLen = promptBudget - headLen - 40;
+            boundedPrompt = `${boundedPrompt.slice(0, headLen)}\n\n[... middle truncated for SOMA 12k limit ...]\n\n${boundedPrompt.slice(-tailLen)}`;
+        }
+
         try {
             const { default: fetch } = await import('node-fetch');
             const headers = this._inferenceHeaders();
@@ -291,12 +309,12 @@ export class SomaBridge {
                     method:  'POST',
                     headers,
                     body:    JSON.stringify({
-                        query:          prompt,
+                        query:          boundedPrompt,
                         conversationId: options.sessionId || 'max-bridge',
                         temperature:    options.temperature,
                         maxTokens:      options.maxTokens,
                         context: {
-                            systemPrompt: options.systemPrompt,
+                            systemPrompt: boundedSystemPrompt || undefined,
                             persona:      options.persona,
                             deepThinking: options.deepThinking || false
                         }
@@ -317,8 +335,8 @@ export class SomaBridge {
                         method:  'POST',
                         headers,
                         body:    JSON.stringify({
-                            message:      prompt,
-                            systemPrompt: options.systemPrompt,
+                            message:      boundedPrompt,
+                            systemPrompt: boundedSystemPrompt || undefined,
                             temperature:  options.temperature,
                             maxTokens:    options.maxTokens,
                             persona:      options.persona,
