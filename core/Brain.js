@@ -410,7 +410,21 @@ export class Brain {
         return result;
     }
 
-    async thinkDiscord(prompt, messages, { signal, maxTokens = 192, quickReply = false } = {}) {
+    async thinkDiscord(prompt, messages, { signal, maxTokens = 384, quickReply = false } = {}) {
+        // Priority 0: Burst Discord chats straight onto Machine A's RTX 5070 (qwen3.5:9b) via structured messages
+        if (this.rtxBurstEnabled) {
+            const rtxRes = await this._burstMachineARtx(
+                prompt,
+                '',
+                0.45,
+                Math.max(maxTokens, 384),
+                messages,
+                signal,
+                { tier: 'smart' }
+            );
+            if (rtxRes?.text) return rtxRes;
+        }
+
         const primary = this._smart.backend === 'ollama' ? this._smart.ollamaModel : this._fast.ollamaModel;
         const quick = this._fast.ollamaModel;
         const localUrl = process.env.MAX_DISCORD_OLLAMA_URL || this.ollamaUrl;

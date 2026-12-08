@@ -76,6 +76,15 @@ describe('Level 98.0 — Brain RTX 5070 Burst, Action-Aware Planner & SOMA Goal 
         expect(localCalled).toBe(true);
         expect(fbRes.text).toBe('local fallback ok');
         expect(offlineBrain._machineARtxCooldownUntil).toBeGreaterThan(Date.now());
+
+        // Discord chat also bursts onto Machine A RTX 5070 (qwen3.5:9b) with structured messages
+        const discordRes = await brain.thinkDiscord('Hey MAX', [
+            { role: 'system', content: 'You are MAX.' },
+            { role: 'user', content: 'Hey MAX' }
+        ]);
+        expect(discordRes.metadata.backend).toBe('machine_a_rtx_ollama');
+        expect(capturedRequests[2].body.params.model).toBe('qwen3.5:9b');
+        expect(capturedRequests[2].body.params.messages).toHaveLength(2);
     });
 
     test('SomaBridge.think sends X-Soma-Inference-Token on /api/soma/reason and /api/soma/chat fallback', async () => {
