@@ -78,10 +78,25 @@ export const unresolvedFailure = receipt => receipt.success === false && receipt
 
 export function toolFeedback(receipt, limit = 16_000) {
     const feedback = { ...receipt, ...(receipt.result ? { result: { ...receipt.result } } : {}) };
+    const effectiveLimit = receipt?.tool === 'web' ? Math.min(limit, 7_500) : limit;
     for (const field of ['content', 'stdout', 'stderr']) {
-        if (typeof feedback.result?.[field] === 'string' && feedback.result[field].length > limit) {
+        if (typeof feedback.result?.[field] === 'string' && feedback.result[field].length > effectiveLimit) {
+            const fullText = feedback.result[field];
             feedback.result[`${field}TruncatedForContext`] = true;
-            feedback.result[field] = feedback.result[field].slice(0, limit);
+            if (receipt?.tool === 'web' && field === 'content') {
+                const head = fullText.slice(0, 6_000);
+                const remainder = fullText.slice(6_000);
+                const headings = remainder
+                    .split('\n')
+                    .filter(l => /^#{1,3}\s+\S/.test(l.trim()))
+                    .slice(0, 20)
+                    .join('\n');
+                feedback.result[field] = headings
+                    ? `${head}\n\n[... Remaining headings in document (${remainder.length} chars omitted):]\n${headings}`
+                    : head;
+            } else {
+                feedback.result[field] = fullText.slice(0, effectiveLimit);
+            }
             feedback.contextNotice = 'Tool output shortened for model context. Read the remaining source in line ranges; do not assume omitted code was inspected.';
         }
     }

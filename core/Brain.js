@@ -148,18 +148,20 @@ export class Brain {
             ? `${effectiveSystemPrompt}\n\n${promptText}`
             : promptText;
 
-        const models = tier === 'code'
+        const isLargeContext = combinedPrompt.length > 6_000;
+        const models = (tier === 'code' && !isLargeContext)
             ? ['qwen2.5-coder:14b-instruct-q4_K_M', 'qwen2.5-coder:14b', 'qwen3.5:9b']
             : ['qwen3.5:9b', 'qwen2.5-coder:14b-instruct-q4_K_M'];
 
         const startedAt = Date.now();
         const cappedMaxTokens = Math.max(128, Math.min(4096, Number(maxTokens) || 2048));
         const tempValue = Number.isFinite(temperature) ? temperature : 0.2;
+        const rtxTimeoutMs = isLargeContext ? 75_000 : 45_000;
 
         for (const model of models) {
             if (signal?.aborted) throw new Error('AbortError');
             try {
-                const timeoutSignal = AbortSignal.timeout(45_000);
+                const timeoutSignal = AbortSignal.timeout(rtxTimeoutMs);
                 const reqSignal = (signal && typeof AbortSignal.any === 'function')
                     ? AbortSignal.any([signal, timeoutSignal])
                     : (signal || timeoutSignal);
