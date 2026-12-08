@@ -34,7 +34,7 @@ describe('Level 98.0 — Brain RTX 5070 Burst, Action-Aware Planner & SOMA Goal 
         brain._smart.ready = true;
         brain._smart.backend = 'ollama';
 
-        const codeRes = await brain.think('Write a helper module', { tier: 'code' });
+        const codeRes = await brain.think('Write a helper module', { tier: 'code', systemPrompt: 'You are MAX.' });
         expect(codeRes.text).toBe('export const answer = 42;');
         expect(codeRes.metadata.backend).toBe('machine_a_rtx_ollama');
         expect(capturedRequests[0].url).toBe('http://192.168.1.254:3100/api/command');
@@ -42,6 +42,10 @@ describe('Level 98.0 — Brain RTX 5070 Burst, Action-Aware Planner & SOMA Goal 
         expect(capturedRequests[0].body.tool).toBe('ollama');
         expect(capturedRequests[0].body.action_name).toBe('chat');
         expect(capturedRequests[0].body.params.model).toBe('qwen2.5-coder:14b-instruct-q4_K_M');
+        expect(capturedRequests[0].body.params.messages).toEqual([
+            { role: 'system', content: 'You are MAX.' },
+            { role: 'user', content: 'Write a helper module' }
+        ]);
 
         // Heavy smart prompt (>= 900 chars) also bursts onto RTX 5070 with qwen3.5:9b
         const bigPrompt = 'Analyze architecture:\n' + 'x'.repeat(1000);

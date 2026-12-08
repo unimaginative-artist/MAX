@@ -141,14 +141,29 @@ export class Brain {
         const primeKey = String(this.primeApiKey || process.env.MAX_PRIME_API_KEY || '').trim();
         if (!primeKey) return null;
 
-        const { promptText, effectiveSystemPrompt } = this._flattenMessagesForPrompt(prompt, systemPrompt, prebuiltMessages);
-        if (!promptText) return null;
-        // Max Prime's ollama:chat reads params.prompt (not params.systemPrompt), so fold system instructions into prompt
-        const combinedPrompt = effectiveSystemPrompt
-            ? `${effectiveSystemPrompt}\n\n${promptText}`
-            : promptText;
+        let structuredMessages = [];
+        if (Array.isArray(prebuiltMessages) && prebuiltMessages.length > 0) {
+            structuredMessages = prebuiltMessages
+                .map(m => ({
+                    role: ['system', 'user', 'assistant'].includes(m?.role) ? m.role : 'user',
+                    content: String(m?.content || '').trim()
+                }))
+                .filter(m => m.content.length > 0);
+            const hasSystem = structuredMessages.some(m => m.role === 'system');
+            if (systemPrompt && String(systemPrompt).trim() && !hasSystem) {
+                structuredMessages.unshift({ role: 'system', content: String(systemPrompt).trim() });
+            }
+        } else {
+            if (systemPrompt && String(systemPrompt).trim()) {
+                structuredMessages.push({ role: 'system', content: String(systemPrompt).trim() });
+            }
+            const userText = String(prompt || '').trim();
+            if (userText) structuredMessages.push({ role: 'user', content: userText });
+        }
+        if (structuredMessages.length === 0) return null;
 
-        const isLargeContext = combinedPrompt.length > 10_000;
+        const totalChars = structuredMessages.reduce((sum, m) => sum + m.content.length, 0);
+        const isLargeContext = totalChars > 10_000;
         const models = (tier === 'code' && !isLargeContext)
             ? ['qwen2.5-coder:14b-instruct-q4_K_M', 'qwen2.5-coder:14b', 'qwen3.5:9b']
             : ['qwen3.5:9b', 'qwen2.5-coder:14b-instruct-q4_K_M'];
@@ -177,7 +192,7 @@ export class Brain {
                         action_name: 'chat',
                         params: {
                             model,
-                            prompt: combinedPrompt,
+                            messages: structuredMessages,
                             temperature: tempValue,
                             maxTokens: cappedMaxTokens
                         }
