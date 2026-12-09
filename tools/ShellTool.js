@@ -19,6 +19,7 @@ import { promisify }    from 'util';
 import fs               from 'fs/promises';
 import path             from 'path';
 import { VirtualShell } from '../core/VirtualShell.js';
+import { shellCwd, setShellCwd, resolveShellCwd } from '../core/ShellCwd.js';
 
 const execAsync = promisify(exec);
 
@@ -179,18 +180,19 @@ export const ShellTool = {
             const blocked = isBlocked(command);
             if (blocked) return { success: false, error: blocked };
 
-            let resolvedCwd = null;
-            if (cwd) {
-                resolvedCwd = path.resolve(cwd);
-                if (resolvedCwd.includes('"') || /[\r\n]/.test(resolvedCwd)) {
-                    return { success: false, error: 'Invalid working directory path.' };
-                }
-                try {
-                    const stat = await fs.stat(resolvedCwd);
-                    if (!stat.isDirectory()) return { success: false, error: `Working directory is not a directory: ${resolvedCwd}` };
-                } catch {
-                    return { success: false, error: `Working directory does not exist: ${resolvedCwd}` };
-                }
+            // Always run in an explicit directory: the given cwd, or the persistent
+            // shell directory (shell.cd). The policy check resolves scripts against
+            // the same directory (core/ShellCwd.js), and a shell restarted after a
+            // timeout no longer silently falls back to process.cwd().
+            const resolvedCwd = resolveShellCwd(cwd);
+            if (resolvedCwd.includes('"') || /[\r\n]/.test(resolvedCwd)) {
+                return { success: false, error: 'Invalid working directory path.' };
+            }
+            try {
+                const stat = await fs.stat(resolvedCwd);
+                if (!stat.isDirectory()) return { success: false, error: `Working directory is not a directory: ${resolvedCwd}` };
+            } catch {
+                return { success: false, error: `Working directory does not exist: ${resolvedCwd}` };
             }
 
             printShellHeader(command);
@@ -213,6 +215,7 @@ export const ShellTool = {
                 return {
                     success: res.success,
                     command,
+                    cwd: resolvedCwd,
                     code: res.code,
                     stdout: res.stdout.slice(0, 8000),
                     stderr: res.stderr.slice(0, 2000),
@@ -230,7 +233,7 @@ export const ShellTool = {
             if (blocked) return { success: false, error: blocked };
 
             const label   = name || command.split(' ')[0];
-            const runCwd  = cwd || process.cwd();
+            const runCwd  = resolveShellCwd(cwd);
 
             if (_procs.has(label)) {
                 const existing = _procs.get(label);
@@ -319,9 +322,23 @@ export const ShellTool = {
         },
 
         async cd({ path: targetPath }) {
-            // Because we use a Virtual Shell, we just pass the 'cd' command directly to it!
-            const res = await vShell.run(`cd "${targetPath}"`);
-            return { success: res.success, output: res.stdout, error: res.stderr };
+            // The directory is tracked here (core/ShellCwd.js) and passed to every run,
+            // instead of sending `cd "<path>"` into the shell: that text was not
+            // escaped (a `"` in the path ended the string and the rest ran as a
+            // command), cmd.exe's `cd` without /d did not change drives, and the
+            // policy check never knew the new directory.
+            if (!targetPath || typeof targetPath !== 'string' || /[\0\r\n"]/.test(targetPath)) {
+                return { success: false, error: 'Invalid directory path.' };
+            }
+            const target = path.resolve(shellCwd(), targetPath);
+            try {
+                const stat = await fs.stat(target);
+                if (!stat.isDirectory()) return { success: false, error: `Not a directory: ${target}` };
+            } catch {
+                return { success: false, error: `Directory does not exist: ${target}` };
+            }
+            setShellCwd(target);
+            return { success: true, cwd: target };
         },
 
         async which({ program }) {

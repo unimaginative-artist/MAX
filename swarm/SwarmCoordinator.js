@@ -10,6 +10,7 @@ import { Worker }      from 'worker_threads';
 import path            from 'path';
 import { fileURLToPath } from 'url';
 import { commandPolicy } from '../core/CommandPolicyEngine.js';
+import { resolveShellCwd } from '../core/ShellCwd.js';
 import { SwarmArbiter }    from './SwarmArbiter.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -194,7 +195,7 @@ Instruction: ${persona.instruction}`,
 
                     // Policy gate: validate shell commands before execution
                     if (tool === 'shell' && params?.command) {
-                        const policy = commandPolicy.validate(params.command, params.cwd || process.cwd());
+                        const policy = commandPolicy.validate(params.command, resolveShellCwd(params.cwd));
                         if (!policy.allowed) {
                             console.warn(`  [Swarm] 🚫 Command blocked by policy: ${policy.reason}`);
                             toolResults[`${tool}.${action}`] = { success: false, skipped: true, reason: policy.reason };

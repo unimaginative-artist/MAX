@@ -107,6 +107,9 @@ export class CommandPolicyEngine {
             if (!fs.existsSync(resolved)) {
                 return {
                     allowed: false,
+                    // Not a security refusal: the file is missing. Callers word it as
+                    // "not found" so the model fixes the path instead of giving up.
+                    missingScript: true,
                     reason:  `Script does not exist: ${scriptArg} (resolved: ${resolved})`
                 };
             }
