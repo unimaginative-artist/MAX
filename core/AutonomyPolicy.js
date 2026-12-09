@@ -1,5 +1,6 @@
 import path from 'path';
 import { commandPolicy } from './CommandPolicyEngine.js';
+import { resolveShellCwd } from './ShellCwd.js';
 
 const LEVELS = ['off', 'observe', 'suggest', 'act', 'self_edit'];
 const READ_ACTIONS = new Set(['read', 'list', 'grep', 'status', 'which', 'ps', 'search', 'fetch', 'quick']);
@@ -71,7 +72,13 @@ export class AutonomyPolicy {
         if (tool === 'shell') {
             const command = String(params?.command || '');
             if (command) {
-                const shellPolicy = commandPolicy.validate(command, params?.cwd || process.cwd());
+                // Check scripts in the directory the command will really run in
+                // (explicit cwd, else the persistent shell directory moved by shell.cd).
+                const shellPolicy = commandPolicy.validate(command, resolveShellCwd(params?.cwd));
+                if (!shellPolicy.allowed && shellPolicy.missingScript) {
+                    // A missing file is not a permission problem; say so plainly.
+                    return { ...this._block(`Not run: ${shellPolicy.reason}. Check the path or create the script first.`, 'low'), notFound: true };
+                }
                 if (!shellPolicy.allowed) {
                     return this._block(`Shell policy blocked command: ${shellPolicy.reason}`, 'high');
                 }
