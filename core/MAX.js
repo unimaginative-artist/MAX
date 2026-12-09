@@ -43,6 +43,7 @@ import { SwarmCoordinator }    from '../swarm/SwarmCoordinator.js';
 import { PersonaEngine }      from '../personas/PersonaEngine.js';
 import { MuseEngine }         from './MuseEngine.js';
 import { ToolRegistry, ObservationTool } from '../tools/ToolRegistry.js';
+import { ACCEPTED_FORMS_LINE } from '../tools/ToolCallDecoder.js';
 import { FileTools }          from '../tools/FileTools.js';
 import { ShellTool, getRunningProcesses } from '../tools/ShellTool.js';
 import { SomaTool }           from '../tools/SomaTool.js';
@@ -1392,6 +1393,7 @@ Actions:
 
         let formatErrors = 0;
         const maxFormatErrors = 3;
+        let formsShown = false; // the accepted call forms go into the first format correction of a job only
         const toolExecutionReceipts = [];
         const observedEvidence = [];
 
@@ -1412,11 +1414,17 @@ Actions:
             const response = result.text || result.response;
             fullHistory.push({ role: 'assistant', content: response });
 
-            // Look for TOOL: calls using the robust brace-balanced parser
-            let toolCalls = this.tools.parseToolCalls(response);
+            // TOOL: calls through the brace-balanced parser; only when there are none, the native
+            // forms some models write instead (<tool_call>, <function=..>, OpenAI tool_calls, fenced
+            // JSON; see tools/ToolCallDecoder.js). Decoded calls are plain call objects and go through
+            // the same approval gate and tools.execute() below as TOOL: lines.
+            const decoded = this.tools.decodeToolCalls(response);
+            let toolCalls = decoded.calls;
+            const decodeRefusals = decoded.refusals || [];
 
             // Fallback: If no TOOL: calls were found on iteration 1, extract files from markdown blocks
-            if (toolCalls.length === 0 && iteration === 1) {
+            // (not for a reply whose native tool call was refused: that reply is corrected, not reinterpreted)
+            if (toolCalls.length === 0 && iteration === 1 && decodeRefusals.length === 0) {
                 const codeBlocks = this._extractCodeBlocksWithPaths(response);
                 if (codeBlocks.length > 0) {
                     for (const block of codeBlocks) {
@@ -1431,8 +1439,12 @@ Actions:
             }
 
             if (toolCalls.length === 0) {
+                // A tool call in a native form that was refused (unknown name, malformed arguments) is
+                // neither a final answer nor a block: nothing ran, and the model is told why below.
+                const refusedCall = decodeRefusals.length > 0;
+
                 // If the model output BLOCKED: reason, respect it
-                if (/\bBLOCKED\b/i.test(response)) {
+                if (!refusedCall && /\bBLOCKED\b/i.test(response)) {
                     return {
                         response,
                         text: response,
@@ -1447,7 +1459,7 @@ Actions:
                 }
 
                 // If tools have already run in prior iterations, check if model declared completion
-                if (allToolCalls.length > 0) {
+                if (!refusedCall && allToolCalls.length > 0) {
                     return { 
                         response, 
                         text: response, 
@@ -1464,7 +1476,10 @@ Actions:
                 // Narrative-only on execution task without ANY tools executed: NOT success!
                 formatErrors++;
                 if (formatErrors <= maxFormatErrors) {
-                    const correctionPrompt = `Your previous response described an action or plan but did not execute it. In execution mode, narrative prose is not accepted as evidence.\n\nEmit exactly one valid TOOL: call now (e.g. TOOL:file:grep:{"pattern":"..."} or TOOL:observation:record:{"summary":"...","evidence":[...]}), or return BLOCKED with the exact reason.`;
+                    const refusal = refusedCall ? `${decodeRefusals.join('\n')}\n\n` : '';
+                    const forms = formsShown ? '' : `\n${ACCEPTED_FORMS_LINE}`;
+                    formsShown = true;
+                    const correctionPrompt = refusal + `Your previous response described an action or plan but did not execute it. In execution mode, narrative prose is not accepted as evidence.\n\nEmit exactly one valid TOOL: call now (e.g. TOOL:file:grep:{"pattern":"..."} or TOOL:observation:record:{"summary":"...","evidence":[...]}), or return BLOCKED with the exact reason.` + forms;
                     fullHistory.push({ role: 'user', content: correctionPrompt });
                     continue;
                 }
