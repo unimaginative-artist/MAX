@@ -19,6 +19,21 @@ export function assertSafeWorkspacePath(targetPath) {
     return resolved;
 }
 
+/**
+ * The directory argument of list/search/grep. The manifest shows only action
+ * names, so models often send {"directory": "src"} or {"path": "src"}; those
+ * were silently ignored and the workspace root was used instead. All three
+ * names are accepted now; two different values are an error.
+ */
+export function pickDirParam({ dir, directory, path: dirPath }) {
+    const given = [['dir', dir], ['directory', directory], ['path', dirPath]].filter(([, v]) => v !== undefined && v !== null && v !== '');
+    const values = [...new Set(given.map(([, v]) => v))];
+    if (values.length > 1) {
+        return { error: `Conflicting directory parameters: ${given.map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(', ')}. Give one ("dir").` };
+    }
+    return { dir: values.length ? values[0] : '.' };
+}
+
 export const FileTools = {
     name: 'file',
     description: 'Read, write, list, and search files on disk',
@@ -211,9 +226,11 @@ export const FileTools = {
             return { success: false, error: 'No blocks matched. Check your search context.' };
         },
 
-        async list({ dir = '.', pattern = null, recursive = false }) {
+        async list({ dir, directory, path: dirPath, pattern = null, recursive = false }) {
+            const picked = pickDirParam({ dir, directory, path: dirPath });
+            if (picked.error) return { success: false, error: picked.error };
             try {
-                dir = assertSafeWorkspacePath(dir);
+                dir = assertSafeWorkspacePath(picked.dir);
             } catch (err) {
                 return { success: false, error: err.message };
             }
@@ -223,6 +240,11 @@ export const FileTools = {
                 for (const e of entries) {
                     const fullPath = path.join(d, e.name);
                     if (e.isDirectory()) {
+                        // Subdirectories are listed too (with a trailing separator), so a
+                        // directory that holds only folders no longer looks empty.
+                        if (!pattern || e.name.includes(pattern)) {
+                            results.push(fullPath + path.sep);
+                        }
                         if (recursive && depth < 3) {
                             results.push(...await walk(fullPath, depth + 1));
                         }
@@ -238,9 +260,11 @@ export const FileTools = {
             return { success: true, dir, files: files.slice(0, 200), total: files.length };
         },
 
-        async search({ dir = '.', query, filePattern = null }) {
+        async search({ dir, directory, path: dirPath, query, filePattern = null }) {
+            const picked = pickDirParam({ dir, directory, path: dirPath });
+            if (picked.error) return { success: false, error: picked.error };
             try {
-                dir = assertSafeWorkspacePath(dir);
+                dir = assertSafeWorkspacePath(picked.dir);
             } catch (err) {
                 return { success: false, error: err.message };
             }
@@ -272,9 +296,11 @@ export const FileTools = {
             return { success: true, query, matches: results.slice(0, 100), total: results.length };
         },
 
-        async grep({ dir = '.', pattern, filePattern = null, maxResults = 150, ignoreCase = false }) {
+        async grep({ dir, directory, path: dirPath, pattern, filePattern = null, maxResults = 150, ignoreCase = false }) {
+            const picked = pickDirParam({ dir, directory, path: dirPath });
+            if (picked.error) return { success: false, error: picked.error };
             try {
-                dir = assertSafeWorkspacePath(dir);
+                dir = assertSafeWorkspacePath(picked.dir);
             } catch (err) {
                 return { success: false, error: err.message };
             }
