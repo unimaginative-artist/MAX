@@ -104,4 +104,72 @@ describe('ExecutionEngine & Security Contracts', () => {
             expect(result.toolsUsed).toHaveLength(0);
         });
     });
+
+    describe('agentic loop results', () => {
+        // A MAX whose model replies with the given texts in order, and a fake shell
+        // tool whose run() answers from `runs` in order (ShellTool's result shape).
+        function scriptedMax(replies, runs) {
+            const max = new MAX({ mode: 'chat' });
+            let turn = 0;
+            max.brain = {
+                _ready: true,
+                getStatus: () => ({ backend: 'mock', smart: { ready: true } }),
+                think: jest.fn(async () => ({ text: replies[Math.min(turn++, replies.length - 1)] }))
+            };
+            max.agentBrain = max.brain;
+            let run = 0;
+            max.tools.register({ name: 'shell', actions: { run: async ({ command }) => ({ command, ...runs[Math.min(run++, runs.length - 1)] }) } });
+            max._ready = true;
+            return max;
+        }
+        const FAIL = { success: false, code: 1, stdout: '1 failing', stderr: 'AssertionError: expected 2 to equal 3' };
+        const PASS = { success: true, code: 0, stdout: '3 passing', stderr: '' };
+
+        it('a failed shell step keeps its exit code, stdout and stderr in the receipt and the feedback', async () => {
+            const max = scriptedMax(['TOOL:shell:run:{"command":"node test.js"}', 'DONE: tests ran'], [FAIL]);
+            const result = await max.executeAgenticThink('Run the tests', {});
+            const receipt = result.toolResults[0];
+            expect(receipt.success).toBe(false);
+            expect(receipt.code).toBe(1);
+            expect(receipt.stderr).toMatch(/AssertionError/);
+            expect(receipt.error).toBe('Exit code 1');
+            const secondCall = max.brain.think.mock.calls[1][1];
+            expect(JSON.stringify(secondCall.messages)).toMatch(/AssertionError/);
+        });
+
+        it('a failed step that was never redone ends incomplete, not completed', async () => {
+            const max = scriptedMax(['TOOL:shell:run:{"command":"node test.js"}', 'DONE: fixed it'], [FAIL]);
+            const result = await max.executeAgenticThink('Fix the tests', {});
+            expect(result.success).toBe(false);
+            expect(result.state).toBe('incomplete');
+            expect(result.failedSteps).toHaveLength(1);
+        });
+
+        it('a failed step redone successfully later still completes', async () => {
+            const max = scriptedMax([
+                'TOOL:shell:run:{"command":"node test.js"}',
+                'TOOL:shell:run:{"command":"node test.js"}',
+                'DONE: tests pass now'
+            ], [FAIL, PASS]);
+            const result = await max.executeAgenticThink('Fix the tests', {});
+            expect(result.success).toBe(true);
+            expect(result.state).toBe('completed');
+        });
+
+        it('the word "blocked" in prose does not end the run as blocked', async () => {
+            const max = scriptedMax([
+                'TOOL:shell:run:{"command":"node test.js"}',
+                'The first request was blocked by a typo; it runs now. DONE: all good'
+            ], [PASS]);
+            const result = await max.executeAgenticThink('Run the tests', {});
+            expect(result.state).toBe('completed');
+        });
+
+        it('a "BLOCKED:" line ends the run as blocked with its reason', async () => {
+            const max = scriptedMax(['Checked the task.\nBLOCKED: the input file data.csv is not in the workspace'], [PASS]);
+            const result = await max.executeAgenticThink('Summarise data.csv', {});
+            expect(result.state).toBe('blocked');
+            expect(result.summary).toBe('the input file data.csv is not in the workspace');
+        });
+    });
 });
