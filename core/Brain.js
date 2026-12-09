@@ -22,6 +22,7 @@ import { readFileSync, existsSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { EconomicsEngine } from './EconomicsEngine.js';
+import { fitMessages } from './ContextFit.js';
 
 // Load config/api-keys.env directly so Brain works regardless of how MAX is launched
 const _brainDir = dirname(fileURLToPath(import.meta.url));
@@ -39,6 +40,10 @@ if (existsSync(_envPath)) {
         }
     }
 }
+
+// Context window requested from Ollama (was a literal 8192). MAX_OLLAMA_NUM_CTX
+// overrides it for models/GPUs that can hold more.
+const OLLAMA_NUM_CTX = Math.max(2048, Number.parseInt(process.env.MAX_OLLAMA_NUM_CTX, 10) || 8192);
 
 function isAbortError(err) {
     const msg = String(err?.message || err || '').toLowerCase();
@@ -519,6 +524,17 @@ export class Brain {
                 else if (turn.trim()) messages.push({ role: 'user', content: turn.trim() });
             }
         }
+        // Ollama cuts an over-long prompt from the FRONT (system prompt and task first).
+        // Fit the history to num_ctx minus the answer budget instead; see ContextFit.js.
+        const promptBudget = OLLAMA_NUM_CTX - (Number(maxTokens) || 0) - 256;
+        const fit = fitMessages(messages, promptBudget);
+        if (fit.fitted) {
+            messages = fit.messages;
+            console.warn(`[Brain] Ollama prompt fitted to num_ctx ${OLLAMA_NUM_CTX} (estimate ${fit.estimate} of ${promptBudget} tokens)`);
+        }
+        if (fit.estimate > promptBudget) {
+            console.warn(`[Brain] Ollama prompt (~${fit.estimate} tokens) may still exceed num_ctx ${OLLAMA_NUM_CTX}; Ollama will drop its first tokens`);
+        }
         const useStream = !!onToken;
         const body = {
             model,
@@ -527,7 +543,7 @@ export class Brain {
             options: {
                 temperature,
                 num_predict: maxTokens,
-                num_ctx: 8192,
+                num_ctx: OLLAMA_NUM_CTX,
                 repeat_penalty: 1.15,
                 top_p: 0.9
             }
