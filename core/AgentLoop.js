@@ -352,7 +352,11 @@ export class AgentLoop extends EventEmitter {
                             18_000,
                             'verify'
                         );
-                        const passed = verifyResult?.exitCode === 0 || verifyResult?.success !== false;
+                        // Pass only on an explicit success with exit code 0. ShellTool reports
+                        // the exit code as `code`; a result without success:true (a policy
+                        // block, an unknown shape) is not a pass.
+                        const exitCode = verifyResult?.code ?? verifyResult?.exitCode;
+                        const passed = verifyResult?.success === true && exitCode === 0;
                         if (!passed) {
                             const errOut = (verifyResult?.stderr || verifyResult?.stdout || 'non-zero exit').slice(0, 200);
                             failed      = true;
@@ -363,8 +367,10 @@ export class AgentLoop extends EventEmitter {
                             console.log(`  [AgentLoop] âœ… Verification passed`);
                         }
                     } catch (verifyErr) {
-                        console.warn(`  [AgentLoop] âš ï¸  Verify error (non-fatal): ${verifyErr.message}`);
-                        // Don't fail the goal on verify timeout/error â€” treat as passed
+                        console.warn(`  [AgentLoop] âš ï¸  Verify error: ${verifyErr.message}`);
+                        // A verify that could not run (timeout, error) proves nothing: not a pass.
+                        failed     = true;
+                        failReason = `verifyCommand did not complete: ${verifyErr.message}`;
                     }
                 }
 
