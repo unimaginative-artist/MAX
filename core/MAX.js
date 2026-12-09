@@ -141,6 +141,39 @@ class ChatQueue {
 
     get size() { return this._queue.length; }
 }
+
+// ── Agentic loop helpers ────────────────────────────────────────────────────
+
+// A BLOCKED report is a line that starts with "BLOCKED:" (markdown markers such as
+// "**" or "- " allowed in front). The word "blocked" inside prose is not a report.
+const BLOCKED_LINE = /^[ \t]*(?:[*_#>`-]+[ \t]*)?BLOCKED:[ \t]*(.*)$/im;
+
+function clipTail(text, n) {
+    const s = String(text ?? '');
+    return s.length > n ? `[...${s.length - n} chars cut]\n${s.slice(-n)}` : s;
+}
+
+// What the model needs to fix a failed step. A failed shell run has no `error`
+// field, only code/stdout/stderr; keeping just `error` turned it into
+// "Execution failed" and the model never saw why the test failed.
+function failureReceiptDetails(toolResult) {
+    const r = (toolResult && typeof toolResult === 'object') ? toolResult : {};
+    const details = {
+        error: r.error || (r.code !== undefined && r.code !== null ? `Exit code ${r.code}` : 'Execution failed')
+    };
+    if (r.code !== undefined && r.code !== null) details.code = r.code;
+    if (typeof r.stdout === 'string' && r.stdout.trim()) details.stdout = clipTail(r.stdout, 1500);
+    if (typeof r.stderr === 'string' && r.stderr.trim()) details.stderr = clipTail(r.stderr, 1500);
+    if (r.blocked === true) details.blocked = true;
+    return details;
+}
+
+// Failed or denied steps that no later call of the same tool.action fixed.
+function unrecoveredSteps(receipts) {
+    return receipts.filter((r, i) => r.success === false
+        && !receipts.slice(i + 1).some(later => later.success === true && later.tool === r.tool && later.action === r.action));
+}
+
 export class MAX extends EventEmitter {
     constructor(config = {}) {
         super();
@@ -1431,14 +1464,17 @@ Actions:
             }
 
             if (toolCalls.length === 0) {
-                // If the model output BLOCKED: reason, respect it
-                if (/\bBLOCKED\b/i.test(response)) {
+                // If the model reported "BLOCKED: <reason>" on its own line, respect it.
+                // (Before, the word "blocked" anywhere in the reply, e.g. "the request was
+                // blocked by a typo, fixed it", ended the run as blocked.)
+                const blockedReport = response.match(BLOCKED_LINE);
+                if (blockedReport) {
                     return {
                         response,
                         text: response,
                         success: false,
                         state: 'blocked',
-                        summary: response.replace(/.*BLOCKED:?/i, '').trim() || response,
+                        summary: blockedReport[1].trim() || response,
                         iterations: iteration,
                         toolCallsMade: allToolCalls,
                         toolResults: toolExecutionReceipts,
@@ -1446,15 +1482,23 @@ Actions:
                     };
                 }
 
-                // If tools have already run in prior iterations, check if model declared completion
+                // If tools have already run in prior iterations, check if model declared completion.
+                // A step that failed or was denied and was never redone successfully means the
+                // work is not done, whatever the final reply says.
                 if (allToolCalls.length > 0) {
-                    return { 
-                        response, 
-                        text: response, 
-                        success: true, 
-                        state: 'completed',
+                    const failedSteps = unrecoveredSteps(toolExecutionReceipts);
+                    const done = failedSteps.length === 0;
+                    return {
+                        response,
+                        text: response,
+                        success: done,
+                        state: done ? 'completed' : 'incomplete',
                         summary: response.replace(/^DONE:?\s*/i, '').trim(),
-                        iterations: iteration, 
+                        ...(done ? {} : {
+                            error: `${failedSteps.length} failed or denied step(s) not redone successfully: ${failedSteps.map(s => `${s.tool}.${s.action}`).join(', ')}`,
+                            failedSteps
+                        }),
+                        iterations: iteration,
                         toolCallsMade: allToolCalls,
                         toolResults: toolExecutionReceipts,
                         evidence: observedEvidence
@@ -1513,7 +1557,7 @@ Actions:
                         tool,
                         action,
                         success: isSuccess,
-                        ...(isSuccess ? { result: toolResult } : { error: toolResult?.error || 'Execution failed' })
+                        ...(isSuccess ? { result: toolResult } : failureReceiptDetails(toolResult))
                     };
                     toolExecutionReceipts.push(receipt);
 
