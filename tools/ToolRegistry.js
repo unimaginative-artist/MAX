@@ -15,6 +15,22 @@ const ACTION_ALIASES = new Map([
     ['system.audit', 'diagnostics'],
 ]);
 
+/**
+ * Keys starting with "__" (__source, __approvedExternal, __applyProposal, ...)
+ * carry provenance and approvals that only MAX's own code may set when it calls
+ * tools.execute() directly. A tool call parsed from model text must never carry
+ * them, otherwise the model can write "__source":"ui" and pass AutonomyPolicy as
+ * if a human had clicked in the UI.
+ */
+export function stripInternalParams(params) {
+    if (!params || typeof params !== 'object' || Array.isArray(params)) return params;
+    const clean = {};
+    for (const [key, value] of Object.entries(params)) {
+        if (!key.startsWith('__')) clean[key] = value;
+    }
+    return clean;
+}
+
 export class ToolRegistry {
     constructor() {
         this._tools = new Map();
@@ -232,7 +248,7 @@ export class ToolRegistry {
                         paramString = text.slice(paramStart, jsonEnd + 1);
                         rawCall = text.slice(nextTool, jsonEnd + 1);
                         try {
-                            params = JSON.parse(paramString.trim());
+                            params = stripInternalParams(JSON.parse(paramString.trim()));
                         } catch (err) {
                             params = { __parseError: err.message, rawParams: paramString };
                         }
