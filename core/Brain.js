@@ -24,6 +24,7 @@ import { readFileSync, existsSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { EconomicsEngine } from './EconomicsEngine.js';
+import { fitMessages } from './ContextFit.js';
 
 // Load config/api-keys.env and .env directly so Brain works regardless of how MAX is launched
 const _brainDir = dirname(fileURLToPath(import.meta.url));
@@ -881,7 +882,20 @@ export class Brain {
         }
         const useStream = !!onToken;
         const isCompactLocalModel = /(?:^|[:\-_])(?:0\.5b|1b|1\.5b|2b|3b)\b/i.test(String(model || ''));
-        const effectiveCtx = Math.min(contextTokens, 4096);
+        const configuredCtx = Number.parseInt(process.env.MAX_OLLAMA_NUM_CTX, 10);
+        const effectiveCtx = Number.isFinite(configuredCtx) && configuredCtx >= 2048
+            ? configuredCtx
+            : Math.min(contextTokens, 4096);
+        const answerReserve = Math.min(Number(maxTokens) || 0, Math.floor(effectiveCtx * 0.4));
+        const promptBudget = Math.max(1024, effectiveCtx - answerReserve - 256);
+        const fit = fitMessages(messages, promptBudget);
+        if (fit.fitted) {
+            messages = fit.messages;
+            console.warn(`[Brain] Ollama prompt fitted to num_ctx ${effectiveCtx} (estimate ${fit.estimate} of ${promptBudget} tokens)`);
+        }
+        if (fit.estimate > promptBudget) {
+            console.warn(`[Brain] Ollama prompt (~${fit.estimate} tokens) may still exceed num_ctx ${effectiveCtx}; Ollama will drop its first tokens`);
+        }
         const body = {
             model,
             messages,

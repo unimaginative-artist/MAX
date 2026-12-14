@@ -24,6 +24,20 @@ export function assertSafeWorkspacePath(targetPath) {
     return resolved;
 }
 
+/**
+ * Resolve the directory parameter of list/search/grep across common aliases
+ * ("dir", "directory", "path", "folder"). Reject conflicting values.
+ */
+export function pickDirParam({ dir, directory, path: dirPath, folder } = {}) {
+    const given = [['dir', dir], ['directory', directory], ['path', dirPath], ['folder', folder]]
+        .filter(([, v]) => v !== undefined && v !== null && v !== '');
+    const values = [...new Set(given.map(([, v]) => v))];
+    if (values.length > 1) {
+        return { error: `Conflicting directory parameters: ${given.map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(', ')}. Give one ("dir").` };
+    }
+    return { dir: values.length ? values[0] : '.' };
+}
+
 export const FileTools = {
     name: 'file',
     description: 'Read, write, list, and search files on disk',
@@ -207,7 +221,9 @@ export const FileTools = {
 
         async list(params = {}) {
             const { pattern = null, recursive = false } = params;
-            let dir = params.dir || params.path || params.folder || params.directory || '.';
+            const picked = pickDirParam(params);
+            if (picked.error) return { success: false, error: picked.error };
+            let dir = picked.dir;
             try {
                 dir = assertSafeWorkspacePath(dir);
             } catch (err) {
@@ -219,6 +235,9 @@ export const FileTools = {
                 for (const e of entries) {
                     const fullPath = path.join(d, e.name);
                     if (e.isDirectory()) {
+                        if (!pattern || e.name.includes(pattern)) {
+                            results.push(fullPath + path.sep);
+                        }
                         if (recursive && depth < 3) {
                             results.push(...await walk(fullPath, depth + 1));
                         }
@@ -236,7 +255,9 @@ export const FileTools = {
 
         async search(params = {}) {
             const { query, filePattern = null } = params;
-            let dir = params.dir || params.path || params.folder || params.directory || '.';
+            const picked = pickDirParam(params);
+            if (picked.error) return { success: false, error: picked.error };
+            let dir = picked.dir;
             try {
                 dir = assertSafeWorkspacePath(dir);
             } catch (err) {
@@ -270,7 +291,10 @@ export const FileTools = {
             return { success: true, query, matches: results.slice(0, 100), total: results.length };
         },
 
-        async grep({ dir = '.', pattern, filePattern = null, maxResults = 150, ignoreCase = false }) {
+        async grep({ dir, directory, path: dirPath, folder, pattern, filePattern = null, maxResults = 150, ignoreCase = false }) {
+            const picked = pickDirParam({ dir, directory, path: dirPath, folder });
+            if (picked.error) return { success: false, error: picked.error };
+            dir = picked.dir;
             try {
                 dir = assertSafeWorkspacePath(dir);
             } catch (err) {
