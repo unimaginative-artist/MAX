@@ -2,6 +2,7 @@
 // FileTools.js — read, write, list, search files
 // ═══════════════════════════════════════════════════════════════════════════
 
+import { candidatePath, engineering } from '../core/EngineeringWorkspace.js';
 import fs   from 'fs/promises';
 import path  from 'path';
 import { execFileSync } from 'child_process';
@@ -13,6 +14,7 @@ export function assertSafeWorkspacePath(targetPath) {
     if (!raw || typeof raw !== 'string') {
         throw new Error('Invalid path: path must be a non-empty string');
     }
+    if (engineering.getStore()) return candidatePath(raw);
     const root = path.resolve(process.cwd());
     const resolved = path.resolve(root, raw);
     const rel = path.relative(root, resolved);
@@ -539,7 +541,7 @@ const JS_METHOD_SKIP_KEYWORDS = new Set([
 ]);
 
 function _isMisplacedTestFilePath(filePath) {
-    const rel = path.relative(path.resolve(process.cwd()), filePath).replace(/\\/g, '/');
+    const rel = path.relative(engineering.getStore()?.dir || path.resolve(process.cwd()), filePath).replace(/\\/g, '/');
     if (TEST_FILE_SUFFIX_RE.test(rel) && NON_TEST_SOURCE_ROOT_RE.test(rel)) {
         return `[AEGIS] Misplaced test file blocked (${rel}): place unit tests under test/unit/... instead of production directories.`;
     }

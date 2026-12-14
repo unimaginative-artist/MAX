@@ -1,0 +1,200 @@
+{
+  "version": 1,
+  "binding": {
+    "coordinatorId": "max-prime",
+    "workerId": "machine_b",
+    "idempotencyKey": "foreman-v1-vector-001",
+    "requestHash": "04d918682a9ef227c4cc4ffd7fbd1d3ce3d713b980a573de80fc9dda00a9df51",
+    "leaseEpoch": 1
+  },
+  "lookup": {
+    "method": "GET",
+    "path": "/api/swarm/tasks/lookup",
+    "cache": "no-store",
+    "headers": {
+      "X-Max-Node-Id": "max-prime",
+      "X-Foreman-Worker-Id": "machine_b",
+      "Idempotency-Key": "foreman-v1-vector-001",
+      "X-Foreman-Request-Hash": "04d918682a9ef227c4cc4ffd7fbd1d3ce3d713b980a573de80fc9dda00a9df51",
+      "X-Foreman-Lease-Epoch": "1"
+    }
+  },
+  "cases": [
+    {
+      "name": "before_commit",
+      "prior": null,
+      "reply": {
+        "authenticatedPeer": "machine_b",
+        "status": 404,
+        "body": null
+      },
+      "expected": {
+        "state": "outcome_unknown",
+        "reason": "lookup_inconclusive",
+        "completions": 0
+      }
+    },
+    {
+      "name": "lost_reply_after_commit",
+      "prior": null,
+      "reply": {
+        "authenticatedPeer": "machine_b",
+        "status": 200,
+        "body": {
+          "coordinatorId": "max-prime",
+          "workerId": "machine_b",
+          "idempotencyKey": "foreman-v1-vector-001",
+          "requestHash": "04d918682a9ef227c4cc4ffd7fbd1d3ce3d713b980a573de80fc9dda00a9df51",
+          "leaseEpoch": 1,
+          "taskId": "fm-fixture-b-001",
+          "workerStatus": "queued",
+          "sourceSequence": 1,
+          "leaseExpiresAt": "2026-01-01T00:00:29.000Z"
+        }
+      },
+      "expected": {
+        "state": "acknowledged",
+        "reason": null,
+        "completions": 0
+      }
+    },
+    {
+      "name": "restart_after_expiry",
+      "prior": null,
+      "reply": {
+        "authenticatedPeer": "machine_b",
+        "status": 200,
+        "body": {
+          "coordinatorId": "max-prime",
+          "workerId": "machine_b",
+          "idempotencyKey": "foreman-v1-vector-001",
+          "requestHash": "04d918682a9ef227c4cc4ffd7fbd1d3ce3d713b980a573de80fc9dda00a9df51",
+          "leaseEpoch": 1,
+          "taskId": "fm-fixture-b-001",
+          "workerStatus": "failed",
+          "sourceSequence": 2,
+          "leaseExpiresAt": "2026-01-01T00:00:29.000Z"
+        }
+      },
+      "expected": {
+        "state": "acknowledged",
+        "reason": null,
+        "completions": 0
+      }
+    },
+    {
+      "name": "digest_conflict",
+      "prior": null,
+      "reply": {
+        "authenticatedPeer": "machine_b",
+        "status": 409,
+        "body": null
+      },
+      "expected": {
+        "state": "quarantined",
+        "reason": "binding_conflict",
+        "completions": 0
+      }
+    },
+    {
+      "name": "epoch_conflict",
+      "prior": null,
+      "reply": {
+        "authenticatedPeer": "machine_b",
+        "status": 409,
+        "body": null
+      },
+      "expected": {
+        "state": "quarantined",
+        "reason": "binding_conflict",
+        "completions": 0
+      }
+    },
+    {
+      "name": "unavailable",
+      "prior": null,
+      "reply": {
+        "authenticatedPeer": "machine_b",
+        "status": 503,
+        "body": null
+      },
+      "expected": {
+        "state": "outcome_unknown",
+        "reason": "lookup_inconclusive",
+        "completions": 0
+      }
+    },
+    {
+      "name": "changed_id",
+      "prior": "lost_reply_after_commit",
+      "reply": {
+        "authenticatedPeer": "machine_b",
+        "status": 200,
+        "body": {
+          "coordinatorId": "max-prime",
+          "workerId": "machine_b",
+          "idempotencyKey": "foreman-v1-vector-001",
+          "requestHash": "04d918682a9ef227c4cc4ffd7fbd1d3ce3d713b980a573de80fc9dda00a9df51",
+          "leaseEpoch": 1,
+          "taskId": "other",
+          "workerStatus": "queued",
+          "sourceSequence": 1,
+          "leaseExpiresAt": "2026-01-01T00:00:29.000Z"
+        }
+      },
+      "expected": {
+        "state": "quarantined",
+        "reason": "binding_conflict",
+        "completions": 0
+      }
+    },
+    {
+      "name": "changed_expiry",
+      "prior": "lost_reply_after_commit",
+      "reply": {
+        "authenticatedPeer": "machine_b",
+        "status": 200,
+        "body": {
+          "coordinatorId": "max-prime",
+          "workerId": "machine_b",
+          "idempotencyKey": "foreman-v1-vector-001",
+          "requestHash": "04d918682a9ef227c4cc4ffd7fbd1d3ce3d713b980a573de80fc9dda00a9df51",
+          "leaseEpoch": 1,
+          "taskId": "fm-fixture-b-001",
+          "workerStatus": "queued",
+          "sourceSequence": 1,
+          "leaseExpiresAt": "2026-01-01T00:00:30.000Z"
+        }
+      },
+      "expected": {
+        "state": "quarantined",
+        "reason": "binding_conflict",
+        "completions": 0
+      }
+    },
+    {
+      "name": "changed_same_sequence",
+      "prior": "lost_reply_after_commit",
+      "reply": {
+        "authenticatedPeer": "machine_b",
+        "status": 200,
+        "body": {
+          "coordinatorId": "max-prime",
+          "workerId": "machine_b",
+          "idempotencyKey": "foreman-v1-vector-001",
+          "requestHash": "04d918682a9ef227c4cc4ffd7fbd1d3ce3d713b980a573de80fc9dda00a9df51",
+          "leaseEpoch": 1,
+          "taskId": "fm-fixture-b-001",
+          "workerStatus": "running",
+          "sourceSequence": 1,
+          "leaseExpiresAt": "2026-01-01T00:00:29.000Z"
+        }
+      },
+      "expected": {
+        "state": "quarantined",
+        "reason": "sequence_conflict",
+        "completions": 0
+      }
+    }
+  ]
+}

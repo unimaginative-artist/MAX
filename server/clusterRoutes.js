@@ -1,3 +1,4 @@
+import { marked, lookupBinding } from '../core/foreman/lookup.js';
 import express from 'express';
 import { timingSafeEqual } from 'crypto';
 
@@ -46,6 +47,32 @@ export function createClusterRoutes(max, options = {}) {
         if (isAuthorizedSecret || isCoordinator) return next();
         return res.status(401).json({ error: 'Unauthorized cluster request' });
 
+    });
+
+    // This review-only dependency is deliberately absent from production wiring.
+    async function reviewRead(req,res,taskId){
+        res.set('Cache-Control','no-store');
+        const adapter=options.foremanReview;
+        if (!adapter || max.clusterRole!=='worker') return res.status(404).json({error:'outcome_unknown'});
+        if (req.originalUrl.includes('?') || req.headers['x-foreman-authority']!==undefined)
+            return res.status(400).json({error:'INVALID_LOOKUP'});
+        try {
+            const peer=await adapter.authenticateRead(req);
+            const b=lookupBinding(req.headers,peer);
+            if (taskId && !adapter.records.detail) return res.status(404).json({error:'outcome_unknown'});
+            const reply=taskId ? adapter.records.detail(b,taskId) : adapter.records.reply(b);
+            return res.status(reply.status).json(reply.body ?? {error:reply.status===409?'binding_conflict':'outcome_unknown'});
+        } catch(err) {
+            const status=err.code==='PEER_DENIED'?403:['INVALID_EPOCH','INVALID_BINDING','INVALID_FIELDS'].includes(err.code)?400:503;
+            return res.status(status).json({error:'outcome_unknown'});
+        }
+    }
+    router.get('/tasks/lookup', (req,res)=>reviewRead(req,res));
+
+    router.use((req,res,next)=>{
+        if (req.method!=='GET' && (marked(req.body,req.headers) || /^\/tasks\/fm-/i.test(req.path)))
+            return res.status(409).json({error:'FOREMAN_DISABLED'});
+        next();
     });
 
     router.get('/status', (_req, res) => {
@@ -121,6 +148,8 @@ export function createClusterRoutes(max, options = {}) {
     });
 
     router.get('/tasks/:id', (req, res) => {
+        if (/^fm-/i.test(req.params.id) || marked(null,req.headers))
+            return reviewRead(req,res,req.params.id);
         const task = max.clusterTasks?.getTask?.(req.params.id);
         if (!task) return res.status(404).json({ error: 'Task not found' });
         res.json({ task });

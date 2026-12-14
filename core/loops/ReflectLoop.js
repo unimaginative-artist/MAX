@@ -76,7 +76,9 @@ export class ReflectLoop {
             reward:  0.5
         });
 
-        return { goal: goal.title, success: true, summary };
+        return { goal: goal.title, success: true, summary, toolResults: findings.map(result=>({
+            tool:'reflect', action:'observe', success: !/failed:|skipped:/i.test(String(result)), result
+        })) };
     }
 
     // ── Analyze outcome failures → add targeted improvement goals ─────────

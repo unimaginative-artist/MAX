@@ -1,0 +1,101 @@
+[
+  {
+    "op": "replace",
+    "path": "/definitions/admission/properties/coordinatorId",
+    "value": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+    }
+  },
+  {
+    "op": "replace",
+    "path": "/definitions/admission/properties/workerId",
+    "value": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+    }
+  },
+  {
+    "op": "replace",
+    "path": "/definitions/admission/properties/authenticatedCoordinator",
+    "value": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+    }
+  },
+  {
+    "op": "replace",
+    "path": "/definitions/admission/properties/authenticatedWorker",
+    "value": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+    }
+  },
+  {
+    "op": "replace",
+    "path": "/definitions/admission/properties/coordinatorRole",
+    "value": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+    }
+  },
+  {
+    "op": "replace",
+    "path": "/definitions/admission/properties/workerRole",
+    "value": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+    }
+  },
+  {
+    "op": "replace",
+    "path": "/definitions/admission/properties/policyDigest",
+    "value": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+    }
+  },
+  {
+    "op": "replace",
+    "path": "/definitions/admission/properties/offerId",
+    "value": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+    }
+  },
+  {
+    "op": "replace",
+    "path": "/definitions/admission/properties/offerWorkerId",
+    "value": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+    }
+  },
+  {
+    "op": "replace",
+    "path": "/definitions/admission/properties/clockSource",
+    "value": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+    }
+  },
+  {
+    "op": "replace",
+    "path": "/definitions/admission/properties/leadershipOwner",
+    "value": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+    }
+  },
+  {
+    "op": "replace",
+    "path": "/definitions/admission/properties/features",
+    "value": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+      }
+    }
+  }
+]

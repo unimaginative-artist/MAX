@@ -1,0 +1,32 @@
+{
+  "scope": "local test only",
+  "evidence": {
+    "commit": "17680fd2a49cad800ca937bedde73481b3c8b5fc",
+    "artifactHash": "60efeb1c489e9762e7d6b11af882bd353509d4612b4b616b8db6280de3146524",
+    "tests": 1,
+    "passed": 1,
+    "exitCode": 0
+  },
+  "receipt": {
+    "protocolVersion": 2,
+    "taskId": "e9874da1-52ee-47ce-a837-4f550fc3afeb",
+    "idempotencyKey": "fixture-1",
+    "coordinatorId": "fixture-a",
+    "workerId": "fixture-b",
+    "kind": "verify",
+    "result": {
+      "command": "node --test --test-reporter=tap foreman-fixture.cjs",
+      "cwd": "<fixture-root>",
+      "code": 0,
+      "stdout": "TAP version 13\n# Subtest: fixture adds two integers\nok 1 - fixture adds two integers\n  ---\n  duration_ms: 3.3239\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 289.2169\n",
+      "stderr": ""
+    },
+    "resultHash": "312aac268ac8153e8950e497f8ec2677f82950f5da6d4b67572091b6bdafda2b",
+    "promotionBundle": null,
+    "verifiedAt": "2026-12-12T22:31:11.763Z",
+    "governance": null,
+    "signatureAlgorithm": "hmac-sha256",
+    "signature": "<redacted>"
+  },
+  "note": "Original signature and result hash verified before redaction. Display only. Evidence is measured by the test harness and is not signed by v2."
+}

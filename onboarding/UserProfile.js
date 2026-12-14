@@ -98,9 +98,14 @@ export class UserProfile {
     get styleName() { return (COMMUNICATION_STYLES[this._styleKey] || COMMUNICATION_STYLES.chill).label; }
 
     // ─── Get just the active task list as an array ────────────────────────
-    getActiveTasks() {
+    getActiveTasks({ autonomous = false } = {}) {
         if (!this._tasks) return [];
+        let eligible = true;
         return this._tasks.split('\n')
+            .filter(line => {
+                if (autonomous && /^##\s+/.test(line)) eligible = /^##\s+Active\s*$/i.test(line);
+                return eligible;
+            })
             .filter(l => l.includes('- [ ]') || l.includes('- [~]'))
             .map(l => l.replace(/- \[.\]\s*/, '').trim())
             .filter(Boolean);

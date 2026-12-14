@@ -108,6 +108,8 @@ Be specific, technical, and slightly "Max Headroom" in style.`;
             result: dreamInsight
         });
 
-        return { goal: 'Dreaming', success: true, summary };
+        return { goal: 'Dreaming', success: true, summary, toolResults: findings.map(result=>({
+            tool:'dream', action:'observe', success: !/failed:|skipped:/i.test(String(result)), result
+        })) };
     }
 }

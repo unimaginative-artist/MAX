@@ -1,0 +1,1073 @@
+{
+  "version": 1,
+  "base": {
+    "coordinatorId": "max-prime",
+    "workerId": "machine_b",
+    "authenticatedCoordinator": "max-prime",
+    "authenticatedWorker": "machine_b",
+    "coordinatorRole": "coordinator",
+    "workerRole": "worker",
+    "protocolVersion": 2,
+    "schemaVersion": 1,
+    "features": [
+      "requestBinding",
+      "leaseEpoch",
+      "localOnly",
+      "evidenceV1"
+    ],
+    "policyDigest": "adb66d76030490945cbb6be71fc31b1a5a56022da680e5ec8fef15db18fbe19a",
+    "verifiedPins": true,
+    "revoked": false,
+    "keyFromMs": 0,
+    "keyUntilMs": 60000,
+    "rotationOverlapMs": 0,
+    "offerId": "simulated-offer-001",
+    "offerWorkerId": "machine_b",
+    "offerConsumed": false,
+    "nowMs": 10000,
+    "observedMs": 9000,
+    "offerIssuedMs": 9000,
+    "offerExpiresMs": 14000,
+    "cpuWindowMs": 1000,
+    "availableCpuBasisPoints": 4000,
+    "availableRamBytes": 1073741824,
+    "diskHeadroomBytes": 536870912,
+    "freeSlots": 1,
+    "gpuRequired": 0,
+    "clockSource": "simulated-pinned",
+    "clockObservedMs": 9000,
+    "uncertaintyMs": 500,
+    "reliable": true,
+    "leadershipOwner": "max-prime",
+    "leadershipStartMs": 9000,
+    "leadershipExpiresMs": 39000,
+    "isolated": true,
+    "readOnly": true,
+    "externalState": true,
+    "fixedRunner": true,
+    "networkDenied": true,
+    "noCredentials": true,
+    "modelToolsAbsent": true,
+    "providerCounters": true,
+    "treeControl": true
+  },
+  "cases": [
+    {
+      "id": "A001",
+      "set": {},
+      "omit": [],
+      "expected": "pass",
+      "reason": "ELIGIBLE_SIMULATION"
+    },
+    {
+      "id": "A002",
+      "set": {
+        "authenticatedWorker": "unknown"
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "IDENTITY"
+    },
+    {
+      "id": "A003",
+      "set": {
+        "authenticatedCoordinator": "other"
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "IDENTITY"
+    },
+    {
+      "id": "A004",
+      "set": {
+        "workerRole": "coordinator"
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "IDENTITY"
+    },
+    {
+      "id": "A005",
+      "set": {
+        "coordinatorRole": "worker"
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "IDENTITY"
+    },
+    {
+      "id": "A006",
+      "set": {
+        "verifiedPins": false
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "IDENTITY"
+    },
+    {
+      "id": "A007",
+      "set": {
+        "revoked": true
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "IDENTITY"
+    },
+    {
+      "id": "A008",
+      "set": {
+        "keyUntilMs": 10000
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "IDENTITY"
+    },
+    {
+      "id": "A009",
+      "set": {
+        "keyFromMs": 10001
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "IDENTITY"
+    },
+    {
+      "id": "A010",
+      "set": {
+        "rotationOverlapMs": 300001
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "IDENTITY"
+    },
+    {
+      "id": "A011",
+      "set": {
+        "protocolVersion": 1
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "CAPABILITY"
+    },
+    {
+      "id": "A012",
+      "set": {
+        "schemaVersion": 2
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "CAPABILITY"
+    },
+    {
+      "id": "A013",
+      "set": {
+        "features": [
+          "localOnly"
+        ]
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "CAPABILITY"
+    },
+    {
+      "id": "A014",
+      "set": {
+        "policyDigest": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "CAPABILITY"
+    },
+    {
+      "id": "A015",
+      "set": {
+        "offerWorkerId": "other"
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "OFFER"
+    },
+    {
+      "id": "A016",
+      "set": {
+        "offerConsumed": true
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "OFFER"
+    },
+    {
+      "id": "A017",
+      "set": {
+        "offerExpiresMs": 10000
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "OFFER"
+    },
+    {
+      "id": "A018",
+      "set": {
+        "offerIssuedMs": 10001
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "OFFER"
+    },
+    {
+      "id": "A019",
+      "set": {
+        "observedMs": 7999
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "OFFER"
+    },
+    {
+      "id": "A020",
+      "set": {
+        "cpuWindowMs": 999
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "OFFER"
+    },
+    {
+      "id": "A021",
+      "set": {
+        "observedMs": 10001
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "OFFER"
+    },
+    {
+      "id": "A022",
+      "set": {
+        "offerExpiresMs": 14001
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "OFFER"
+    },
+    {
+      "id": "A023",
+      "set": {
+        "availableCpuBasisPoints": 1999
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "CAPACITY"
+    },
+    {
+      "id": "A024",
+      "set": {
+        "availableRamBytes": 536870911
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "CAPACITY"
+    },
+    {
+      "id": "A025",
+      "set": {
+        "diskHeadroomBytes": 268435455
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "CAPACITY"
+    },
+    {
+      "id": "A026",
+      "set": {
+        "freeSlots": 0
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "CAPACITY"
+    },
+    {
+      "id": "A027",
+      "set": {
+        "gpuRequired": 1
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "CAPACITY"
+    },
+    {
+      "id": "A028",
+      "set": {
+        "availableCpuBasisPoints": 10001
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "CAPACITY"
+    },
+    {
+      "id": "A029",
+      "set": {
+        "clockSource": "unknown"
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "CLOCK"
+    },
+    {
+      "id": "A030",
+      "set": {
+        "clockObservedMs": 4999
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "CLOCK"
+    },
+    {
+      "id": "A031",
+      "set": {
+        "uncertaintyMs": 1001
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "CLOCK"
+    },
+    {
+      "id": "A032",
+      "set": {
+        "reliable": false
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "CLOCK"
+    },
+    {
+      "id": "A033",
+      "set": {
+        "leadershipOwner": "machine_b"
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "LEADERSHIP"
+    },
+    {
+      "id": "A034",
+      "set": {
+        "leadershipExpiresMs": 39001
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "LEADERSHIP"
+    },
+    {
+      "id": "A035",
+      "set": {
+        "leadershipStartMs": 10001
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "LEADERSHIP"
+    },
+    {
+      "id": "A036",
+      "set": {
+        "isolated": false
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "ISOLATION"
+    },
+    {
+      "id": "A037",
+      "set": {
+        "readOnly": false
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "ISOLATION"
+    },
+    {
+      "id": "A038",
+      "set": {
+        "externalState": false
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "ISOLATION"
+    },
+    {
+      "id": "A039",
+      "set": {
+        "fixedRunner": false
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "ISOLATION"
+    },
+    {
+      "id": "A040",
+      "set": {
+        "networkDenied": false
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "ISOLATION"
+    },
+    {
+      "id": "A041",
+      "set": {
+        "noCredentials": false
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "ISOLATION"
+    },
+    {
+      "id": "A042",
+      "set": {
+        "modelToolsAbsent": false
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "ISOLATION"
+    },
+    {
+      "id": "A043",
+      "set": {
+        "providerCounters": false
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "ISOLATION"
+    },
+    {
+      "id": "A044",
+      "set": {
+        "treeControl": false
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "ISOLATION"
+    },
+    {
+      "id": "A045",
+      "set": {
+        "availableCpuBasisPoints": 2000
+      },
+      "omit": [],
+      "expected": "pass",
+      "reason": "ELIGIBLE_SIMULATION"
+    },
+    {
+      "id": "A046",
+      "set": {
+        "availableCpuBasisPoints": 2001
+      },
+      "omit": [],
+      "expected": "pass",
+      "reason": "ELIGIBLE_SIMULATION"
+    },
+    {
+      "id": "A047",
+      "set": {
+        "availableRamBytes": 536870912
+      },
+      "omit": [],
+      "expected": "pass",
+      "reason": "ELIGIBLE_SIMULATION"
+    },
+    {
+      "id": "A048",
+      "set": {
+        "availableRamBytes": 536870913
+      },
+      "omit": [],
+      "expected": "pass",
+      "reason": "ELIGIBLE_SIMULATION"
+    },
+    {
+      "id": "A049",
+      "set": {
+        "diskHeadroomBytes": 268435456
+      },
+      "omit": [],
+      "expected": "pass",
+      "reason": "ELIGIBLE_SIMULATION"
+    },
+    {
+      "id": "A050",
+      "set": {
+        "diskHeadroomBytes": 268435457
+      },
+      "omit": [],
+      "expected": "pass",
+      "reason": "ELIGIBLE_SIMULATION"
+    },
+    {
+      "id": "A051",
+      "set": {
+        "clockObservedMs": 5000
+      },
+      "omit": [],
+      "expected": "pass",
+      "reason": "ELIGIBLE_SIMULATION"
+    },
+    {
+      "id": "A052",
+      "set": {
+        "clockObservedMs": 5001
+      },
+      "omit": [],
+      "expected": "pass",
+      "reason": "ELIGIBLE_SIMULATION"
+    },
+    {
+      "id": "A053",
+      "set": {
+        "observedMs": 8000
+      },
+      "omit": [],
+      "expected": "pass",
+      "reason": "ELIGIBLE_SIMULATION"
+    },
+    {
+      "id": "A054",
+      "set": {
+        "observedMs": 8001
+      },
+      "omit": [],
+      "expected": "pass",
+      "reason": "ELIGIBLE_SIMULATION"
+    },
+    {
+      "id": "A055",
+      "set": {
+        "offerExpiresMs": 10001
+      },
+      "omit": [],
+      "expected": "pass",
+      "reason": "ELIGIBLE_SIMULATION"
+    },
+    {
+      "id": "A056",
+      "set": {
+        "offerExpiresMs": 10002
+      },
+      "omit": [],
+      "expected": "pass",
+      "reason": "ELIGIBLE_SIMULATION"
+    },
+    {
+      "id": "A057",
+      "set": {
+        "uncertaintyMs": 0
+      },
+      "omit": [],
+      "expected": "pass",
+      "reason": "ELIGIBLE_SIMULATION"
+    },
+    {
+      "id": "A058",
+      "set": {
+        "uncertaintyMs": 1
+      },
+      "omit": [],
+      "expected": "pass",
+      "reason": "ELIGIBLE_SIMULATION"
+    },
+    {
+      "id": "A059",
+      "set": {
+        "uncertaintyMs": 999
+      },
+      "omit": [],
+      "expected": "pass",
+      "reason": "ELIGIBLE_SIMULATION"
+    },
+    {
+      "id": "A060",
+      "set": {
+        "uncertaintyMs": 1000
+      },
+      "omit": [],
+      "expected": "pass",
+      "reason": "ELIGIBLE_SIMULATION"
+    },
+    {
+      "id": "A061",
+      "set": {
+        "rotationOverlapMs": 0
+      },
+      "omit": [],
+      "expected": "pass",
+      "reason": "ELIGIBLE_SIMULATION"
+    },
+    {
+      "id": "A062",
+      "set": {
+        "rotationOverlapMs": 1
+      },
+      "omit": [],
+      "expected": "pass",
+      "reason": "ELIGIBLE_SIMULATION"
+    },
+    {
+      "id": "A063",
+      "set": {
+        "rotationOverlapMs": 299999
+      },
+      "omit": [],
+      "expected": "pass",
+      "reason": "ELIGIBLE_SIMULATION"
+    },
+    {
+      "id": "A064",
+      "set": {
+        "rotationOverlapMs": 300000
+      },
+      "omit": [],
+      "expected": "pass",
+      "reason": "ELIGIBLE_SIMULATION"
+    },
+    {
+      "id": "A065",
+      "set": {},
+      "omit": [
+        "coordinatorId"
+      ],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A066",
+      "set": {},
+      "omit": [
+        "workerId"
+      ],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A067",
+      "set": {},
+      "omit": [
+        "authenticatedCoordinator"
+      ],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A068",
+      "set": {},
+      "omit": [
+        "authenticatedWorker"
+      ],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A069",
+      "set": {},
+      "omit": [
+        "coordinatorRole"
+      ],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A070",
+      "set": {},
+      "omit": [
+        "workerRole"
+      ],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A071",
+      "set": {},
+      "omit": [
+        "protocolVersion"
+      ],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A072",
+      "set": {},
+      "omit": [
+        "schemaVersion"
+      ],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A073",
+      "set": {},
+      "omit": [
+        "features"
+      ],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A074",
+      "set": {},
+      "omit": [
+        "policyDigest"
+      ],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A075",
+      "set": {},
+      "omit": [
+        "verifiedPins"
+      ],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A076",
+      "set": {},
+      "omit": [
+        "revoked"
+      ],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A077",
+      "set": {},
+      "omit": [
+        "keyFromMs"
+      ],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A078",
+      "set": {},
+      "omit": [
+        "keyUntilMs"
+      ],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A079",
+      "set": {},
+      "omit": [
+        "rotationOverlapMs"
+      ],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A080",
+      "set": {},
+      "omit": [
+        "offerId"
+      ],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A081",
+      "set": {},
+      "omit": [
+        "offerWorkerId"
+      ],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A082",
+      "set": {},
+      "omit": [
+        "offerConsumed"
+      ],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A083",
+      "set": {},
+      "omit": [
+        "nowMs"
+      ],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A084",
+      "set": {},
+      "omit": [
+        "observedMs"
+      ],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A085",
+      "set": {},
+      "omit": [
+        "offerIssuedMs"
+      ],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A086",
+      "set": {},
+      "omit": [
+        "offerExpiresMs"
+      ],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A087",
+      "set": {},
+      "omit": [
+        "cpuWindowMs"
+      ],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A088",
+      "set": {},
+      "omit": [
+        "availableCpuBasisPoints"
+      ],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A089",
+      "set": {},
+      "omit": [
+        "availableRamBytes"
+      ],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A090",
+      "set": {},
+      "omit": [
+        "diskHeadroomBytes"
+      ],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A091",
+      "set": {},
+      "omit": [
+        "freeSlots"
+      ],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A092",
+      "set": {},
+      "omit": [
+        "gpuRequired"
+      ],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A093",
+      "set": {},
+      "omit": [
+        "clockSource"
+      ],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A094",
+      "set": {},
+      "omit": [
+        "clockObservedMs"
+      ],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A095",
+      "set": {},
+      "omit": [
+        "uncertaintyMs"
+      ],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A096",
+      "set": {},
+      "omit": [
+        "reliable"
+      ],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A097",
+      "set": {},
+      "omit": [
+        "leadershipOwner"
+      ],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A098",
+      "set": {},
+      "omit": [
+        "leadershipStartMs"
+      ],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A099",
+      "set": {},
+      "omit": [
+        "leadershipExpiresMs"
+      ],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A100",
+      "set": {},
+      "omit": [
+        "isolated"
+      ],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A101",
+      "set": {},
+      "omit": [
+        "readOnly"
+      ],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A102",
+      "set": {},
+      "omit": [
+        "externalState"
+      ],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A103",
+      "set": {},
+      "omit": [
+        "fixedRunner"
+      ],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A104",
+      "set": {},
+      "omit": [
+        "networkDenied"
+      ],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A105",
+      "set": {},
+      "omit": [
+        "noCredentials"
+      ],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A106",
+      "set": {},
+      "omit": [
+        "modelToolsAbsent"
+      ],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A107",
+      "set": {},
+      "omit": [
+        "providerCounters"
+      ],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A108",
+      "set": {},
+      "omit": [
+        "treeControl"
+      ],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A109",
+      "set": {
+        "availableRamBytes": "512MiB"
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A110",
+      "set": {
+        "availableCpuBasisPoints": 0.2
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A111",
+      "set": {
+        "clockObservedMs": -1
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A112",
+      "set": {
+        "unknownField": true
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "SCHEMA"
+    },
+    {
+      "id": "A113",
+      "set": {
+        "uncertaintyMs": null
+      },
+      "omit": [],
+      "expected": "block",
+      "reason": "SCHEMA"
+    }
+  ]
+}

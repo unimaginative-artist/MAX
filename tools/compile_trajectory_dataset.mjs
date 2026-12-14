@@ -61,7 +61,12 @@ export function extractTrajectoriesFromDb(dbPath = DB_PATH) {
         try { if (row.tool_results_json) toolResults = JSON.parse(row.tool_results_json); } catch {}
         try { if (row.verification_json) verification = JSON.parse(row.verification_json); } catch {}
 
-        const isPositive = row.status === 'completed' && verification.passed === true;
+        if (row.environment === 'test' || !Array.isArray(toolResults)) continue;
+        const isPositive = row.status === 'completed' && verification?.passed === true &&
+            toolResults.some(r=>r?.success === true && r.tool && !['brain','observation'].includes(r.tool)) &&
+            !toolResults.some(r=>r?.policyDenied || (r?.success === false && !r.resolved));
+        // An unsupported claim is neither a verified solution nor a known failed attempt.
+        if (row.status === 'completed' && !isPositive) continue;
 
         // Build clean step trajectory string
         const trajectoryLines = [];

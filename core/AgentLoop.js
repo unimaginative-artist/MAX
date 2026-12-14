@@ -13,6 +13,11 @@
 // Human approval gate: anything destructive pauses and waits for /approve
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
+const readOnlyStep = step => {
+    const [tool, action] = String(step.tool || '').split('.');
+    return tool === 'file' && ['list','grep','read','exists','search'].includes(step.action_name || action);
+};
+import { nextChecklistTask } from './TaskIntake.js';
 import { EventEmitter } from 'events';
 import { randomUUID } from 'node:crypto';
 import fs   from 'fs/promises';
@@ -120,6 +125,8 @@ export class AgentLoop extends EventEmitter {
             console.error('[AgentLoop] Cycle error:', err.message);
             return null;
         } finally {
+            clearInterval(this._heartbeatTimer);
+            clearInterval(this._progressTimer);
             this._busy = false;
             this._abortController = null;
             if (this._pendingCycle) {
@@ -140,11 +147,12 @@ export class AgentLoop extends EventEmitter {
 
         if (!goal) {
             // Fall back to tasks.md active tasks
-            const tasks = profile?.getActiveTasks() || [];
-            if (tasks.length > 0) {
-                const taskTitle = tasks[0];
+            const tasks = profile?.getActiveTasks({ autonomous: true }) || [];
+            const selected = nextChecklistTask(tasks, this.max.jobStore?.db);
+            if (selected) {
+                const taskTitle = selected.title;
                 goal = {
-                    id:          `task_${Date.now()}`,
+                    id:          selected.id,
                     title:       taskTitle,
                     description: taskTitle,
                     type:        'task',
@@ -184,6 +192,9 @@ export class AgentLoop extends EventEmitter {
                     jobId: goal.jobId || `job_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
                     goalId: goal.id || null,
                     task: goal.title || goal.description || 'Autonomous task',
+                    source: goal.source || 'agent',
+                    environment: 'production',
+                    visibility: ['tasks.md','auto','curiosity'].includes(goal.source) ? 'internal' : 'user',
                     status: 'running'
                 });
             } else {
@@ -193,7 +204,9 @@ export class AgentLoop extends EventEmitter {
         }
 
         // ── 1.5 Route to specialized loop if applicable ───────────────────
-        const { loop, confidence, rationale } = this._selector.classify(goal);
+        const { loop, confidence, rationale } = goal.tdd
+            ? {loop:'build',confidence:1,rationale:'structured reproduction'}
+            : this._selector.classify(goal);
 
         if (loop !== 'default') {
             console.log(`  [AgentLoop] ðŸ”€ Loop: ${loop} (confidence: ${(confidence * 100).toFixed(0)}% â€” ${rationale})`);
@@ -204,15 +217,15 @@ export class AgentLoop extends EventEmitter {
                     const result = await loopHandler.run(goal, this.max, this);
                     const goalSuccess = result?.success === true;
                     const goalSummary = result?.summary || goal.title;
-                    return await this._finalizeGoal(goal, goalSuccess, goalSummary, `agent_loop_${loop}`, result?.toolResults || [], result?.verification);
+                    return this._finalizeGoal(goal, goalSuccess, goalSummary, `agent_loop_${loop}`, result?.toolResults || [], result?.verification);
                 } catch (err) {
                     this.emit('insight', {
                         source: 'agent',
                         label:  `âš ï¸   ${loop} loop error: ${goal.title}`,
                         result: err.message
                     });
-                    console.warn(`  [AgentLoop] âš ï¸  ${loop} loop error â€” falling back to default: ${err.message}`);
-                    // fall through to default linear execution
+                    console.warn(`  [AgentLoop] âš ï¸  ${loop} loop error â€” stopped: ${err.message}`);
+                    return this._finalizeGoal(goal, false, err.message, `agent_loop_${loop}`);
                 }
             }
         }
@@ -295,12 +308,25 @@ export class AgentLoop extends EventEmitter {
 
         while (replans <= this.config.maxReplans) {
             stepResults.length = 0;
-            const stepResultMap = new Map();
+            const stepResultMap = new Map(replans ? [] : goal.resumeResults || []);
+            stepResults.push(...stepResultMap.values());
             let failed    = false;
             let failReason = '';
 
-            const allSteps = goal.steps.slice(0, this.config.maxStepsPerGoal);
-            const waves    = this._buildExecutionWaves(allSteps);
+            if (goal.steps.length > this.config.maxStepsPerGoal) {
+                goalSummary = 'Plan exceeds step budget. Split into smaller goals.';
+                break;
+            }
+            const allSteps = goal.steps;
+            let waves;
+            try { waves = this._buildExecutionWaves(allSteps).map(w=>w.filter(s=>!stepResultMap.has(s.step))).filter(w=>w.length); }
+            catch (err) { goalSummary = err.message; break; }
+            if (this.max._autonomyPolicyInstalled && allSteps.some(s=>/^file[.](write|patch|edit|replace)$/.test(String(s.tool).includes('.') ? s.tool : s.tool+'.'+s.action_name))) {
+                try {
+                    const built = await this._loops.build.run(goal,this.max,this);
+                    return this._finalizeGoal(goal,built.success,built.summary,'agent_loop_build',built.toolResults,built.verification);
+                } catch (err) { return this._finalizeGoal(goal,false,err.message,'agent_loop_build'); }
+            }
 
             for (const wave of waves) {
                 // ── Interrupt check — pause at wave boundary ────────────────
@@ -322,6 +348,8 @@ export class AgentLoop extends EventEmitter {
                     return { goal: goal.title, success: false, summary: 'Paused — use /resume', interrupted: true };
                 }
 
+                // Only read-only plans can be replayed automatically after a crash.
+                if (this._checkpointGoal && !wave.every(readOnlyStep)) await fs.unlink(this._interruptFile).catch(()=>{});
                 let waveResults;
                 if (wave.length > 1) {
                     console.log(`  [AgentLoop] ⚡ Parallel: steps ${wave.map(s => s.step).join(', ')}`);
@@ -344,6 +372,13 @@ export class AgentLoop extends EventEmitter {
 
                 drive?.onTaskExecuted();
                 this.stats.stepsExecuted += wave.length;
+                if (goal.jobId && this.max.jobStore?.db) {
+                    this.max.jobStore.updateJob(goal.jobId,{
+                        toolResults:stepResults,
+                        verification:{checkpoint:{done:[...stepResultMap.keys()],total:allSteps.length}}
+                    });
+                    if (allSteps.every(readOnlyStep) && !goal.verifyCommand) await this._saveInterruptState(goal,stepResultMap);
+                }
             }
 
             if (!failed) {
@@ -363,6 +398,7 @@ export class AgentLoop extends EventEmitter {
                             'verify'
                         );
                         const passed = commandSucceeded(verifyResult);
+                        stepResults.push({tool:'shell',action:'run',success:passed,params:{command:goal.verifyCommand},result:{exitCode:verifyResult?.exitCode ?? verifyResult?.code,success:passed}});
                         if (!passed) {
                             const errOut = (verifyResult?.stderr || verifyResult?.stdout || 'non-zero exit').slice(0, 200);
                             failed      = true;
@@ -383,7 +419,7 @@ export class AgentLoop extends EventEmitter {
                     goalSuccess = true;
                     goalSummary = stepResults.map(r => r.summary || '').filter(Boolean).join(' â†’ ');
                     // Encode the winning plan as a skill (fire-and-forget procedural memory)
-                    this.max.skills?.encodeFromRun(goal, goal.steps, this.max.brain).catch(() => {});
+                    // Learn once, after terminal verification.
                     // Leave committing to an explicit user-approved workflow.
                     break;
                 }
@@ -558,14 +594,6 @@ export class AgentLoop extends EventEmitter {
         if (!goalSuccess && checkpoint) await this._gitRestore(checkpoint);
 
         // â”€â”€ 4. Record outcome â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-        this.max.outcomes?.record({
-            agent:   'AgentLoop',
-            action:  `goal:${goal.type}`,
-            context: { title: goal.title, source: goal.source, steps: goal.steps.length },
-            result:  goalSummary,
-            success: goalSuccess,
-            reward:  goalSuccess ? 0.9 : -0.2
-        });
 
         return await this._finalizeGoal(goal, goalSuccess, goalSummary, 'agent_loop', stepResults);
     }
@@ -574,6 +602,21 @@ export class AgentLoop extends EventEmitter {
         const goals   = this.max.goals;
         const profile = this.max.profile;
         const drive   = this.max.drive;
+
+        if (this._checkpointGoal === goal.id && goal.id) {
+            await fs.unlink(this._interruptFile).catch(()=>{});
+            this._checkpointGoal = null;
+        }
+        if (goalSuccess && (verification?.passed === false || !stepResults.some(r => r.success === true && r.tool && !['brain','observation'].includes(r.tool)))) {
+            goalSuccess = false;
+            goalSummary = 'No verified execution evidence for this goal.';
+        }
+
+        this.max.outcomes?.record({
+            agent: 'AgentLoop', action: 'goal:' + goal.type,
+            context: {title:goal.title,source,steps:stepResults.length},
+            result:goalSummary, success:goalSuccess, reward:goalSuccess ? 0.9 : -0.2
+        });
 
         // ── 5. Consolidate outcome into knowledge base ────────────────────
         if (goalSummary && this.max.kb?._ready) {
@@ -603,7 +646,7 @@ export class AgentLoop extends EventEmitter {
             const curJob = rawJobId ? this.max.jobStore.getJob(rawJobId) : null;
             const jobId = (curJob && !TERMINAL_STATUSES.has(curJob.status)) ? rawJobId : null;
             if (jobId) {
-                const toolsUsed = [...new Set((stepResults || []).map(s => s.tool ? `${s.tool}.${s.action_name || s.action || 'run'}` : s.step).filter(Boolean))];
+                const toolsUsed = [...new Set((stepResults || []).map(s => s.tool ? `${s.tool}.${s.toolAction || s.action_name || s.action || 'run'}` : s.step).filter(Boolean))];
                 this.max.jobStore.updateJob(jobId, {
                     status: goalSuccess ? 'completed' : 'failed',
                     summary: goalSummary,
@@ -680,6 +723,7 @@ export class AgentLoop extends EventEmitter {
         if (this._heartbeatTimer) { clearInterval(this._heartbeatTimer); this._heartbeatTimer = null; }
 
         const finalJobId = jobId || goal?.jobId || (goal?.id ? `job_${goal.id}` : null);
+        if (finalJobId && this.max.jobStore?.getJob?.(finalJobId)?.visibility === 'internal') return;
         const event = goalSuccess ? 'execution_complete' : 'execution_failed';
 
         // Idempotency guard: prevent duplicate notifications for same outcome
@@ -749,6 +793,7 @@ export class AgentLoop extends EventEmitter {
         if (this._heartbeatTimer.unref) this._heartbeatTimer.unref();
 
         const startedAt = Date.now();
+        if (goal.jobId && this.max.jobStore?.getJob?.(goal.jobId)?.visibility === 'internal') return;
         this._progressTimer = setInterval(() => {
             const mins = Math.round((Date.now() - startedAt) / 60000);
             this.max?.notifier?.notify?.(
@@ -856,6 +901,7 @@ export class AgentLoop extends EventEmitter {
                     // ── Self-Healing Pipeline: Backup Original State ──
                     let originalContent = null;
                     const isFileMod = toolName === 'file' && ['write', 'replace', 'edit', 'patch'].includes(action);
+                    if (isFileMod && this.max._autonomyPolicyInstalled) return {step:step.step,success:false,error:'File edits require BuildLoop'};
                     if (isFileMod && toolParams.filePath) {
                         try {
                             const fs = await import('fs/promises');
@@ -949,8 +995,8 @@ export class AgentLoop extends EventEmitter {
 
                     // Propagate tool failures as thrown errors so search-and-retry
                     // kicks in rather than silently reporting success on a broken step.
-                    if (toolResult?.success === false) {
-                        throw new Error(toolResult.error || `${toolName}.${action} returned failure`);
+                    if (toolResult?.success !== true || (toolName === 'shell' && action === 'run' && !commandSucceeded(toolResult))) {
+                        throw new Error(toolResult?.error || `${toolName}.${action} returned failure`);
                     }
 
                     result = JSON.stringify(toolResult).slice(0, 500);
@@ -996,7 +1042,7 @@ export class AgentLoop extends EventEmitter {
             }
 
             this.emit('stepDone', { step: step.step, success: true, summary, tool: toolName, toolAction: action, params: step.params || {} });
-            return { step: step.step, success: true, result, summary };
+            return { step: step.step, tool:toolName, action, success: true, result, summary };
 
         } catch (err) {
             // ── Search-and-Retry ─────────────────────────────────────────
@@ -1025,6 +1071,7 @@ export class AgentLoop extends EventEmitter {
                     const retryToolCalls = this.max.tools.parseToolCalls(retryObj.text);
                     if (retryToolCalls.length > 0) {
                         const firstCall = retryToolCalls[0];
+                        if (!readOnlyStep(step) || firstCall.toolName !== toolName || firstCall.actionName !== action) throw Error('Retry changed tool or action');
                         console.log(`  [AgentLoop] 🔄 Executing retry tool call: ${firstCall.toolName}.${firstCall.actionName}`);
                         const retryResult = await withTimeout(
                             this.max.tools.execute(firstCall.toolName, firstCall.actionName, { ...(firstCall.params || {}), signal }),
@@ -1033,12 +1080,12 @@ export class AgentLoop extends EventEmitter {
                             signal
                         );
 
-                        if (retryResult?.success !== false) {
+                        if (retryResult?.success === true && (toolName !== 'shell' || commandSucceeded(retryResult))) {
                             const retrySummary = JSON.stringify(retryResult).slice(0, 200);
                             console.log(`  [AgentLoop] ✅ Search retry tool execution succeeded`);
                             this.stats.searches++;
                             this.emit('stepDone', { step: step.step, success: true, summary: retrySummary, tool: firstCall.toolName, toolAction: firstCall.actionName, params: firstCall.params || {} });
-                            return { step: step.step, success: true, result: JSON.stringify(retryResult), summary: retrySummary };
+                            return { step: step.step, tool:toolName, action, success: true, result: JSON.stringify(retryResult), summary: retrySummary };
                         } else {
                             console.warn(`  [AgentLoop] ❌ Retry tool call failed:`, retryResult?.error);
                         }
@@ -1052,7 +1099,7 @@ export class AgentLoop extends EventEmitter {
 
             console.error(`  [AgentLoop] Step ${step.step} failed:`, err.message);
             this.emit('stepDone', { step: step.step, success: false, summary: '', tool: toolName, toolAction: action, params: step.params || {} });
-            return { step: step.step, success: false, error: err.message, summary: '' };
+            return { step: step.step, tool:toolName, action, success: false, error: err.message, summary: '' };
         }
     }
 
@@ -1199,11 +1246,16 @@ Synthesize into 3-5 actionable bullet points for how to succeed on this goal.`,
 
     async _resumeCycle(saved) {
         console.log(`[AgentLoop] â–¶ï¸  Resuming "${saved.goal.title}" (${saved.completedSteps.length} steps already done)`);
-        await fs.unlink(this._interruptFile).catch(() => {});
+        const previous = saved.goal.jobId && this.max.jobStore?.getJob?.(saved.goal.jobId);
+        if (previous?.verification?.restartReconciliation?.safeToRetry === false || (previous && TERMINAL_STATUSES.has(previous.status) && previous.status !== 'incomplete')) {
+            await fs.unlink(this._interruptFile).catch(()=>{});
+            return null;
+        }
 
         // Filter out already-completed steps so we pick up where we left off
-        const doneNums = new Set(saved.completedSteps.map(([k]) => k));
-        saved.goal.steps = (saved.goal.steps || []).filter(s => !doneNums.has(s.step));
+        this._checkpointGoal = saved.goal.id;
+        saved.goal.resumeResults = saved.completedSteps;
+        // Keep the complete graph so dependencies resolve against restored results.
 
         this.stats.cyclesRun--;  // avoid double-counting â€” runCycle already incremented
         return this._cycle(saved.goal);
@@ -1215,17 +1267,18 @@ Synthesize into 3-5 actionable bullet points for how to succeed on this goal.`,
     _buildExecutionWaves(steps) {
         const completed = new Set();
         const remaining = [...steps];
+        if (new Set(steps.map(s=>Number(s.step))).size !== steps.length) throw Error('Duplicate step ID');
         const waves     = [];
 
         while (remaining.length > 0) {
             const ready = remaining.filter(s =>
                 (s.dependsOn || []).every(d => completed.has(Number(d)))
             );
-            // Safety: if nothing is ready (circular dep), just run next step
-            const wave = ready.length > 0 ? ready : [remaining[0]];
+            if (!ready.length) throw Error('Cyclic or missing step dependency');
+            const wave = readOnlyStep(ready[0]) ? ready.filter(readOnlyStep).slice(0,3) : [ready[0]];
             waves.push(wave);
             wave.forEach(s => {
-                completed.add(s.step);
+                completed.add(Number(s.step));
                 remaining.splice(remaining.indexOf(s), 1);
             });
         }
@@ -1254,7 +1307,10 @@ Synthesize into 3-5 actionable bullet points for how to succeed on this goal.`,
                 timestamp:      Date.now()
             };
             await fs.mkdir(path.dirname(this._interruptFile), { recursive: true });
-            await fs.writeFile(this._interruptFile, JSON.stringify(state, null, 2));
+            const tmp = this._interruptFile + '.tmp';
+            await fs.writeFile(tmp, JSON.stringify(state),{mode:0o600});
+            await fs.rename(tmp,this._interruptFile);
+            this._checkpointGoal = goal.id;
             console.log(`[AgentLoop] ðŸ’¾ Interrupt state saved`);
         } catch (e) {
             console.warn('[AgentLoop] Could not save interrupt state:', e.message);

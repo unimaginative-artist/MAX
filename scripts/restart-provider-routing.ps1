@@ -1,6 +1,7 @@
 param(
     [ValidateSet('Verify', 'Restart')][string]$Mode = 'Verify',
-    [Parameter(Mandatory = $true)][int]$ExpectedListenerPid
+    [Parameter(Mandatory = $true)][int]$ExpectedListenerPid,
+    [ValidateRange(5,60)][int]$ProbeTimeoutSec = 10
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath 'C:\Users\barry\Desktop\MAX').Path
@@ -18,9 +19,9 @@ try {
     }
     $key = (Get-Content -LiteralPath (Join-Path $root '.max\api-key.txt') -Raw).Trim()
     $headers = @{ Authorization = "Bearer $key" }
-    $state = Invoke-RestMethod 'http://127.0.0.1:3100/api/status' -Headers $headers -TimeoutSec 10
-    $cluster = Invoke-RestMethod 'http://127.0.0.1:3100/api/swarm/status' -Headers $headers -TimeoutSec 10
-    $health = Invoke-RestMethod 'http://127.0.0.1:3100/health' -TimeoutSec 10
+    $state = Invoke-RestMethod 'http://127.0.0.1:3100/api/status' -Headers $headers -TimeoutSec $ProbeTimeoutSec
+    $cluster = Invoke-RestMethod 'http://127.0.0.1:3100/api/swarm/status' -Headers $headers -TimeoutSec $ProbeTimeoutSec
+    $health = Invoke-RestMethod 'http://127.0.0.1:3100/health' -TimeoutSec $ProbeTimeoutSec
     if ($state.cwd.Replace('\', '/') -ne 'C:/Users/barry/Desktop/MAX' -or $cluster.nodeId -ne 'machine_b' -or
         $cluster.role -ne 'worker' -or $cluster.running -ne 0 -or $state.agentLoop.busy -or
         $state.agents.activeCount -gt 0 -or $health.systems.memory.chatQueueDepth -gt 0) {

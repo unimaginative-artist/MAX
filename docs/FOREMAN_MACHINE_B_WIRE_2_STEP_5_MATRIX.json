@@ -1,0 +1,2910 @@
+{
+  "hostOpen": 62,
+  "layers": {
+    "D": 116,
+    "D+H": 5,
+    "H": 52,
+    "J": 47,
+    "J+H": 5
+  },
+  "linked": 86,
+  "matrixHash": "f25c42f9c061dcde522bae527047c259e2269e49a05be12f356df0202f5a17cc",
+  "rows": [
+    {
+      "expected": "AUTHORIZATION",
+      "id": "N01.01",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "P",
+      "profile": "I",
+      "relatedPassingTests": [],
+      "variation": "absent approval"
+    },
+    {
+      "expected": "AUTHORIZATION",
+      "id": "N01.02",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "P",
+      "profile": "I",
+      "relatedPassingTests": [],
+      "variation": "expired approval"
+    },
+    {
+      "expected": "AUTHORIZATION",
+      "id": "N01.03",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "P",
+      "profile": "I",
+      "relatedPassingTests": [],
+      "variation": "pair changed"
+    },
+    {
+      "expected": "AUTHORIZATION",
+      "id": "N01.04",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "P",
+      "profile": "I",
+      "relatedPassingTests": [],
+      "variation": "scope changed"
+    },
+    {
+      "expected": "AUTHORIZATION",
+      "id": "N01.05",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "P",
+      "profile": "I",
+      "relatedPassingTests": [],
+      "variation": "already spent"
+    },
+    {
+      "expected": "NEGOTIATION",
+      "id": "N02.01",
+      "layer": "D",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "P+B",
+      "profile": "I",
+      "relatedPassingTests": [
+        "inbox refuses N02 wire"
+      ],
+      "variation": "wire 1"
+    },
+    {
+      "expected": "NEGOTIATION",
+      "id": "N02.02",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "P+B",
+      "profile": "I",
+      "relatedPassingTests": [],
+      "variation": "missing historyV1"
+    },
+    {
+      "expected": "NEGOTIATION",
+      "id": "N02.03",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "P+B",
+      "profile": "I",
+      "relatedPassingTests": [],
+      "variation": "unknown extension"
+    },
+    {
+      "expected": "NEGOTIATION",
+      "id": "N02.04",
+      "layer": "D",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "P+B",
+      "profile": "I",
+      "relatedPassingTests": [
+        "claim blocks stale registration"
+      ],
+      "variation": "stale registration"
+    },
+    {
+      "expected": "NEGOTIATION",
+      "id": "N02.05",
+      "layer": "D",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "P+B",
+      "profile": "I",
+      "relatedPassingTests": [
+        "claim blocks missing verify"
+      ],
+      "variation": "verify missing from live intersection"
+    },
+    {
+      "expected": "BINDING",
+      "id": "N03.01",
+      "layer": "D",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "B",
+      "profile": "B",
+      "relatedPassingTests": [
+        "inbox refuses N03 manifest"
+      ],
+      "variation": "changed manifest"
+    },
+    {
+      "expected": "BINDING",
+      "id": "N03.02",
+      "layer": "D",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "B",
+      "profile": "B",
+      "relatedPassingTests": [
+        "inbox refuses N03 term"
+      ],
+      "variation": "term"
+    },
+    {
+      "expected": "BINDING",
+      "id": "N03.03",
+      "layer": "D",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "B",
+      "profile": "B",
+      "relatedPassingTests": [
+        "inbox refuses N03 offer"
+      ],
+      "variation": "offer"
+    },
+    {
+      "expected": "BINDING",
+      "id": "N03.04",
+      "layer": "D",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "B",
+      "profile": "B",
+      "relatedPassingTests": [
+        "inbox refuses N03 policy"
+      ],
+      "variation": "policy"
+    },
+    {
+      "expected": "BINDING",
+      "id": "N03.05",
+      "layer": "D",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "B",
+      "profile": "B",
+      "relatedPassingTests": [
+        "inbox refuses N03 feature order"
+      ],
+      "variation": "bound feature order"
+    },
+    {
+      "expected": "BINDING",
+      "id": "N03.06",
+      "layer": "D",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "B",
+      "profile": "B",
+      "relatedPassingTests": [
+        "inbox refuses N03 goal"
+      ],
+      "variation": "goal"
+    },
+    {
+      "expected": "BINDING",
+      "id": "N03.07",
+      "layer": "D",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "B",
+      "profile": "B",
+      "relatedPassingTests": [
+        "inbox refuses N03 digest"
+      ],
+      "variation": "request hash"
+    },
+    {
+      "expected": "ENCODING",
+      "id": "N04.01",
+      "layer": "D",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "B+S",
+      "profile": "B",
+      "relatedPassingTests": [
+        "N04.01 framing diagnostic only"
+      ],
+      "variation": "duplicate JSON key"
+    },
+    {
+      "expected": "ENCODING",
+      "id": "N04.02",
+      "layer": "D",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "B+S",
+      "profile": "B",
+      "relatedPassingTests": [
+        "N04.02 framing diagnostic only"
+      ],
+      "variation": "unknown field"
+    },
+    {
+      "expected": "ENCODING",
+      "id": "N04.03",
+      "layer": "D",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "B+S",
+      "profile": "B",
+      "relatedPassingTests": [
+        "N04.03 framing diagnostic only"
+      ],
+      "variation": "unsafe integer"
+    },
+    {
+      "expected": "ENCODING",
+      "id": "N04.04",
+      "layer": "D",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "B+S",
+      "profile": "B",
+      "relatedPassingTests": [
+        "N04.04 framing diagnostic only"
+      ],
+      "variation": "noncanonical envelope"
+    },
+    {
+      "expected": "ENCODING",
+      "id": "N04.05",
+      "layer": "D",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "B+S",
+      "profile": "B",
+      "relatedPassingTests": [
+        "N04.05 framing diagnostic only"
+      ],
+      "variation": "bad UTF-8"
+    },
+    {
+      "expected": "ENCODING",
+      "id": "N04.06",
+      "layer": "D",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "B+S",
+      "profile": "B",
+      "relatedPassingTests": [
+        "N04.06 framing diagnostic only"
+      ],
+      "variation": "oversize authority header"
+    },
+    {
+      "expected": "PEER",
+      "id": "N05.01",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "P+B",
+      "profile": "I",
+      "relatedPassingTests": [],
+      "variation": "wrong peer"
+    },
+    {
+      "expected": "PEER",
+      "id": "N05.02",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "P+B",
+      "profile": "I",
+      "relatedPassingTests": [],
+      "variation": "header-only identity"
+    },
+    {
+      "expected": "PEER",
+      "id": "N05.03",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "P+B",
+      "profile": "I",
+      "relatedPassingTests": [],
+      "variation": "plaintext"
+    },
+    {
+      "expected": "PEER",
+      "id": "N05.04",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "P+B",
+      "profile": "I",
+      "relatedPassingTests": [],
+      "variation": "unavailable independent authentication"
+    },
+    {
+      "expected": "PEER",
+      "id": "N05.05",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "P+B",
+      "profile": "I",
+      "relatedPassingTests": [],
+      "variation": "bad root"
+    },
+    {
+      "expected": "TRUST",
+      "id": "N06.01",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "B+S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "test pin"
+    },
+    {
+      "expected": "TRUST",
+      "id": "N06.02",
+      "layer": "D",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "B+S",
+      "profile": "V",
+      "relatedPassingTests": [
+        "inbox refuses N06 revoked"
+      ],
+      "variation": "revoked signer"
+    },
+    {
+      "expected": "TRUST",
+      "id": "N06.03",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "B+S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "wrong role"
+    },
+    {
+      "expected": "TRUST",
+      "id": "N06.04",
+      "layer": "D",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "B+S",
+      "profile": "V",
+      "relatedPassingTests": [
+        "inbox refuses N06 expiry equality"
+      ],
+      "variation": "expired at signing"
+    },
+    {
+      "expected": "TRUST",
+      "id": "N06.05",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "B+S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "unknown historical status of journal"
+    },
+    {
+      "expected": "TRUST",
+      "id": "N06.06",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "B+S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "unknown offer key status"
+    },
+    {
+      "expected": "TRUST",
+      "id": "N06.07",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "B+S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "unknown witness key status"
+    },
+    {
+      "expected": "TRUST",
+      "id": "N07.01",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "P+B",
+      "profile": "I",
+      "relatedPassingTests": [],
+      "variation": "excessive overlap"
+    },
+    {
+      "expected": "TRUST",
+      "id": "N07.02",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "P+B",
+      "profile": "I",
+      "relatedPassingTests": [],
+      "variation": "missing revocation history"
+    },
+    {
+      "expected": "TRUST",
+      "id": "N07.03",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "P+B",
+      "profile": "I",
+      "relatedPassingTests": [],
+      "variation": "retired key used for signing"
+    },
+    {
+      "expected": "TERM",
+      "id": "N08.01",
+      "layer": "D",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "P+B",
+      "profile": "I",
+      "relatedPassingTests": [
+        "inbox refuses N08 overlong term"
+      ],
+      "variation": "grant beyond term"
+    },
+    {
+      "expected": "TERM",
+      "id": "N08.02",
+      "layer": "D",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "P+B",
+      "profile": "I",
+      "relatedPassingTests": [
+        "inbox refuses N08 epoch"
+      ],
+      "variation": "stale epoch"
+    },
+    {
+      "expected": "TERM",
+      "id": "N08.03",
+      "layer": "D",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "P+B",
+      "profile": "I",
+      "relatedPassingTests": [
+        "inbox refuses N08 replacement lease"
+      ],
+      "variation": "longer replacement lease"
+    },
+    {
+      "expected": "TERM",
+      "id": "N08.04",
+      "layer": "D",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "P+B",
+      "profile": "I",
+      "relatedPassingTests": [
+        "inbox refuses N08 discontinuity"
+      ],
+      "variation": "continuity gap"
+    },
+    {
+      "expected": "TERM",
+      "id": "N08.05",
+      "layer": "D",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "P+B",
+      "profile": "I",
+      "relatedPassingTests": [
+        "inbox refuses N08 renewal"
+      ],
+      "variation": "renewal"
+    },
+    {
+      "expected": "CLOCK",
+      "id": "N09.01",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "P+B",
+      "profile": "I",
+      "relatedPassingTests": [],
+      "variation": "pairwise uncertainty 1001"
+    },
+    {
+      "expected": "CLOCK",
+      "id": "N09.02",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "P+B",
+      "profile": "I",
+      "relatedPassingTests": [],
+      "variation": "unknown drift"
+    },
+    {
+      "expected": "CLOCK",
+      "id": "N09.03",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "P+B",
+      "profile": "I",
+      "relatedPassingTests": [],
+      "variation": "sample age 5001"
+    },
+    {
+      "expected": "CLOCK",
+      "id": "N09.04",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "P+B",
+      "profile": "I",
+      "relatedPassingTests": [],
+      "variation": "discontinuity"
+    },
+    {
+      "expected": "WINDOW",
+      "id": "N10.01",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "P+B",
+      "profile": "I",
+      "relatedPassingTests": [],
+      "variation": "remaining equals 18000+R"
+    },
+    {
+      "expected": "WINDOW",
+      "id": "N10.02",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "P+B",
+      "profile": "I",
+      "relatedPassingTests": [],
+      "variation": "remaining equals 17999+R"
+    },
+    {
+      "expected": "RESERVE",
+      "id": "N11.01",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "P+B",
+      "profile": "I",
+      "relatedPassingTests": [],
+      "variation": "missing R"
+    },
+    {
+      "expected": "RESERVE",
+      "id": "N11.02",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "P+B",
+      "profile": "I",
+      "relatedPassingTests": [],
+      "variation": "zero R"
+    },
+    {
+      "expected": "RESERVE",
+      "id": "N11.03",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "P+B",
+      "profile": "I",
+      "relatedPassingTests": [],
+      "variation": "stale R"
+    },
+    {
+      "expected": "RESERVE",
+      "id": "N11.04",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "P+B",
+      "profile": "I",
+      "relatedPassingTests": [],
+      "variation": "guessed R"
+    },
+    {
+      "expected": "WINDOW",
+      "id": "N11.05",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "P+B",
+      "profile": "I",
+      "relatedPassingTests": [],
+      "variation": "T+11000 with C=T+29000"
+    },
+    {
+      "expected": "RESERVE",
+      "id": "N12.01",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "P+B",
+      "profile": "I",
+      "relatedPassingTests": [],
+      "variation": "flush omitted"
+    },
+    {
+      "expected": "RESERVE",
+      "id": "N12.02",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "P+B",
+      "profile": "I",
+      "relatedPassingTests": [],
+      "variation": "transfer omitted"
+    },
+    {
+      "expected": "RESERVE",
+      "id": "N12.03",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "P+B",
+      "profile": "I",
+      "relatedPassingTests": [],
+      "variation": "verification omitted"
+    },
+    {
+      "expected": "RESERVE",
+      "id": "N12.04",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "P+B",
+      "profile": "I",
+      "relatedPassingTests": [],
+      "variation": "proof persistence omitted"
+    },
+    {
+      "expected": "RESERVE",
+      "id": "N12.05",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "P+B",
+      "profile": "I",
+      "relatedPassingTests": [],
+      "variation": "incomplete trials"
+    },
+    {
+      "expected": "RESERVE",
+      "id": "N12.06",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "P+B",
+      "profile": "I",
+      "relatedPassingTests": [],
+      "variation": "load changed"
+    },
+    {
+      "expected": "OFFER",
+      "id": "N13.01",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "B",
+      "profile": "B",
+      "relatedPassingTests": [],
+      "variation": "offer age 5000"
+    },
+    {
+      "expected": "OFFER",
+      "id": "N13.02",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "B",
+      "profile": "B",
+      "relatedPassingTests": [],
+      "variation": "observation age 2001"
+    },
+    {
+      "expected": "OFFER",
+      "id": "N13.03",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "B",
+      "profile": "B",
+      "relatedPassingTests": [],
+      "variation": "replacement offer"
+    },
+    {
+      "expected": "OFFER",
+      "id": "N13.04",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "B",
+      "profile": "B",
+      "relatedPassingTests": [],
+      "variation": "timestamp refresh only"
+    },
+    {
+      "expected": "CAPACITY",
+      "id": "N14.01",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "B",
+      "profile": "B",
+      "relatedPassingTests": [],
+      "variation": "eligible CPU 1999"
+    },
+    {
+      "expected": "CAPACITY",
+      "id": "N14.02",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "B",
+      "profile": "B",
+      "relatedPassingTests": [],
+      "variation": "RAM 536870911"
+    },
+    {
+      "expected": "CAPACITY",
+      "id": "N14.03",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "B",
+      "profile": "B",
+      "relatedPassingTests": [],
+      "variation": "disk 268435455"
+    },
+    {
+      "expected": "CAPACITY",
+      "id": "N14.04",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "B",
+      "profile": "B",
+      "relatedPassingTests": [],
+      "variation": "no reserve definition"
+    },
+    {
+      "expected": "CAPACITY",
+      "id": "N14.05",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "B",
+      "profile": "B",
+      "relatedPassingTests": [],
+      "variation": "GPU required"
+    },
+    {
+      "expected": "CAPACITY",
+      "id": "N15.01",
+      "layer": "J",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "B",
+      "profile": "B",
+      "relatedPassingTests": [
+        "N15.01 SQLite contention, identical=false",
+        "N15.01 SQLite contention, identical=true"
+      ],
+      "variation": "rival claim after last slot taken"
+    },
+    {
+      "expected": "OWNED",
+      "id": "N15.02",
+      "layer": "J",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "B",
+      "profile": "L",
+      "relatedPassingTests": [
+        "N15.02 owned slot passes with zero unreserved slots"
+      ],
+      "variation": "own reservation rechecked once"
+    },
+    {
+      "expected": "SEND_UNKNOWN",
+      "id": "N16.01",
+      "layer": "J",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "P",
+      "profile": "U",
+      "relatedPassingTests": [],
+      "variation": "crash after spending before send"
+    },
+    {
+      "expected": "SEND_UNKNOWN",
+      "id": "N16.02",
+      "layer": "J",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "P",
+      "profile": "M",
+      "relatedPassingTests": [],
+      "variation": "uncertain submission"
+    },
+    {
+      "expected": "RETRY_ENABLED",
+      "id": "N17.01",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "P",
+      "profile": "I",
+      "relatedPassingTests": [],
+      "variation": "client retry"
+    },
+    {
+      "expected": "RETRY_ENABLED",
+      "id": "N17.02",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "P",
+      "profile": "I",
+      "relatedPassingTests": [],
+      "variation": "proxy retry"
+    },
+    {
+      "expected": "RETRY_ENABLED",
+      "id": "N17.03",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "P",
+      "profile": "I",
+      "relatedPassingTests": [],
+      "variation": "hidden intermediary replay"
+    },
+    {
+      "expected": "DUPLICATE",
+      "id": "N18.01",
+      "layer": "J",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "B",
+      "profile": "L",
+      "relatedPassingTests": [
+        "N18.01 N19.02 lost reply and lookup preserve timing and identity"
+      ],
+      "variation": "exact duplicate returns original"
+    },
+    {
+      "expected": "CONFLICT",
+      "id": "N18.02",
+      "layer": "J",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "B",
+      "profile": "F",
+      "relatedPassingTests": [
+        "N18.02 conflicting valid grant fences original without overwrite"
+      ],
+      "variation": "different binding with same key"
+    },
+    {
+      "expected": "ROLLBACK",
+      "id": "N19.01",
+      "layer": "J",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "B",
+      "profile": "B",
+      "relatedPassingTests": [
+        "N19.01 interrupted claim rolls back slot, event and identity allocation"
+      ],
+      "variation": "interrupted reservation before commit"
+    },
+    {
+      "expected": "LOOKUP_ONLY",
+      "id": "N19.02",
+      "layer": "J",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "B",
+      "profile": "L",
+      "relatedPassingTests": [
+        "N18.01 N19.02 lost reply and lookup preserve timing and identity"
+      ],
+      "variation": "lost first acknowledgement"
+    },
+    {
+      "expected": "LAUNCH_UNKNOWN",
+      "id": "N20.01",
+      "layer": "J",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "B",
+      "profile": "X",
+      "relatedPassingTests": [
+        "N20.01 crash after marker never permits a second creation"
+      ],
+      "variation": "crash after marker before observation"
+    },
+    {
+      "expected": "AUTHORITY_LOST",
+      "id": "N21.01",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "B",
+      "profile": "Y",
+      "relatedPassingTests": [],
+      "variation": "partition"
+    },
+    {
+      "expected": "AUTHORITY_LOST",
+      "id": "N21.02",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "B",
+      "profile": "Y",
+      "relatedPassingTests": [],
+      "variation": "supersession"
+    },
+    {
+      "expected": "WITNESS_LOST",
+      "id": "N21.03",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "B",
+      "profile": "Y",
+      "relatedPassingTests": [],
+      "variation": "supervisor interruption"
+    },
+    {
+      "expected": "RESTART_UNKNOWN",
+      "id": "N21.04",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "B",
+      "profile": "Y",
+      "relatedPassingTests": [],
+      "variation": "power loss"
+    },
+    {
+      "expected": "CANCELLED",
+      "id": "N21.05",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "B",
+      "profile": "K",
+      "relatedPassingTests": [],
+      "variation": "confirmed cancellation with stop"
+    },
+    {
+      "expected": "SCOPE",
+      "id": "N22.01",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "B",
+      "profile": "D",
+      "relatedPassingTests": [],
+      "variation": "wrong input"
+    },
+    {
+      "expected": "SCOPE",
+      "id": "N22.02",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "B",
+      "profile": "D",
+      "relatedPassingTests": [],
+      "variation": "CRLF"
+    },
+    {
+      "expected": "SCOPE",
+      "id": "N22.03",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "B",
+      "profile": "D",
+      "relatedPassingTests": [],
+      "variation": "extra file"
+    },
+    {
+      "expected": "SCOPE",
+      "id": "N22.04",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "B",
+      "profile": "D",
+      "relatedPassingTests": [],
+      "variation": "writable root"
+    },
+    {
+      "expected": "SCOPE",
+      "id": "N22.05",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "B",
+      "profile": "D",
+      "relatedPassingTests": [],
+      "variation": "changed executable"
+    },
+    {
+      "expected": "SCOPE",
+      "id": "N22.06",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "B",
+      "profile": "D",
+      "relatedPassingTests": [],
+      "variation": "state in root"
+    },
+    {
+      "expected": "ISOLATION",
+      "id": "N23.01",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "B",
+      "profile": "D",
+      "relatedPassingTests": [],
+      "variation": "inherited Node settings"
+    },
+    {
+      "expected": "ISOLATION",
+      "id": "N23.02",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "B",
+      "profile": "D",
+      "relatedPassingTests": [],
+      "variation": "credentials"
+    },
+    {
+      "expected": "ISOLATION",
+      "id": "N23.03",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "B",
+      "profile": "D",
+      "relatedPassingTests": [],
+      "variation": "network"
+    },
+    {
+      "expected": "ISOLATION",
+      "id": "N23.04",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "B",
+      "profile": "D",
+      "relatedPassingTests": [],
+      "variation": "model tool"
+    },
+    {
+      "expected": "ISOLATION",
+      "id": "N23.05",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "B",
+      "profile": "D",
+      "relatedPassingTests": [],
+      "variation": "general runner"
+    },
+    {
+      "expected": "ISOLATION",
+      "id": "N23.06",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "B",
+      "profile": "D",
+      "relatedPassingTests": [],
+      "variation": "scripted collection"
+    },
+    {
+      "expected": "WITNESS",
+      "id": "N24.01",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "B+S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "child signs"
+    },
+    {
+      "expected": "WITNESS",
+      "id": "N24.02",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "B+S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "shared supervisor key"
+    },
+    {
+      "expected": "WITNESS",
+      "id": "N24.03",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "B+S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "identity substitution"
+    },
+    {
+      "expected": "WITNESS",
+      "id": "N24.04",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "B+S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "prior attempt witness"
+    },
+    {
+      "expected": "WITNESS",
+      "id": "N24.05",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "B+S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "worker requests arbitrary signature"
+    },
+    {
+      "expected": "MEASUREMENT",
+      "id": "N25.01",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "B+S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "absent isolation flag"
+    },
+    {
+      "expected": "MEASUREMENT",
+      "id": "N25.02",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "B+S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "unknown counter"
+    },
+    {
+      "expected": "MEASUREMENT",
+      "id": "N25.03",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "B+S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "nonzero tokens"
+    },
+    {
+      "expected": "MEASUREMENT",
+      "id": "N25.04",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "B+S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "provider call"
+    },
+    {
+      "expected": "MEASUREMENT",
+      "id": "N25.05",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "B+S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "nonzero spend"
+    },
+    {
+      "expected": "MEASUREMENT",
+      "id": "N25.06",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "B+S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "negative CPU"
+    },
+    {
+      "expected": "MEASUREMENT",
+      "id": "N25.07",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "B+S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "RAM over manifest bound"
+    },
+    {
+      "expected": "MEASUREMENT",
+      "id": "N25.08",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "B+S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "elapsed mismatch"
+    },
+    {
+      "expected": "STOP_UNPROVEN",
+      "id": "N26.01",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "B",
+      "profile": "Y",
+      "relatedPassingTests": [],
+      "variation": "descendant still alive after 3000"
+    },
+    {
+      "expected": "STOP_UNPROVEN",
+      "id": "N26.02",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "B",
+      "profile": "Y",
+      "relatedPassingTests": [],
+      "variation": "missing stop proof"
+    },
+    {
+      "expected": "CUTOFF",
+      "id": "N26.03",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "B",
+      "profile": "Z",
+      "relatedPassingTests": [],
+      "variation": "stop at C"
+    },
+    {
+      "expected": "TIMEOUT",
+      "id": "N26.04",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "B",
+      "profile": "Z",
+      "relatedPassingTests": [],
+      "variation": "runtime 15001 with proved stop"
+    },
+    {
+      "expected": "SEMANTICS",
+      "id": "N27.01",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "missing exit"
+    },
+    {
+      "expected": "SEMANTICS",
+      "id": "N27.02",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "signal"
+    },
+    {
+      "expected": "SEMANTICS",
+      "id": "N27.03",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "timeout"
+    },
+    {
+      "expected": "SEMANTICS",
+      "id": "N27.04",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "duplicate plan"
+    },
+    {
+      "expected": "SEMANTICS",
+      "id": "N27.05",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "skip"
+    },
+    {
+      "expected": "SEMANTICS",
+      "id": "N27.06",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "hidden failure"
+    },
+    {
+      "expected": "SEMANTICS",
+      "id": "N27.07",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "contradictory summary"
+    },
+    {
+      "expected": "SEMANTICS",
+      "id": "N27.08",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "bailout"
+    },
+    {
+      "expected": "SEMANTICS",
+      "id": "N27.09",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "stderr"
+    },
+    {
+      "expected": "SEMANTICS",
+      "id": "N27.10",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "scope change"
+    },
+    {
+      "expected": "ARTIFACT",
+      "id": "N28.01",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "truncated stream"
+    },
+    {
+      "expected": "ARTIFACT",
+      "id": "N28.02",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "noncanonical base64"
+    },
+    {
+      "expected": "ARTIFACT",
+      "id": "N28.03",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "input 147"
+    },
+    {
+      "expected": "ARTIFACT",
+      "id": "N28.04",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "stdout 40001"
+    },
+    {
+      "expected": "ARTIFACT",
+      "id": "N28.05",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "stderr 8001"
+    },
+    {
+      "expected": "ARTIFACT",
+      "id": "N28.06",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "legacy mismatch"
+    },
+    {
+      "expected": "ARTIFACT",
+      "id": "N28.07",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "URL substitution"
+    },
+    {
+      "expected": "HISTORY",
+      "id": "N29.01",
+      "layer": "D",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "S",
+      "profile": "V",
+      "relatedPassingTests": [
+        "N29 gap"
+      ],
+      "variation": "gap"
+    },
+    {
+      "expected": "HISTORY",
+      "id": "N29.02",
+      "layer": "D",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "S",
+      "profile": "V",
+      "relatedPassingTests": [
+        "N29 repeated"
+      ],
+      "variation": "duplicate sequence"
+    },
+    {
+      "expected": "HISTORY",
+      "id": "N29.03",
+      "layer": "D",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "S",
+      "profile": "V",
+      "relatedPassingTests": [
+        "N29 reverse"
+      ],
+      "variation": "reordering"
+    },
+    {
+      "expected": "HISTORY",
+      "id": "N29.04",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "time reversal"
+    },
+    {
+      "expected": "HISTORY",
+      "id": "N29.05",
+      "layer": "D",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "S",
+      "profile": "V",
+      "relatedPassingTests": [
+        "N29 drift"
+      ],
+      "variation": "task drift"
+    },
+    {
+      "expected": "HISTORY",
+      "id": "N29.06",
+      "layer": "D",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "S",
+      "profile": "V",
+      "relatedPassingTests": [
+        "N29 impossible transition"
+      ],
+      "variation": "impossible transition"
+    },
+    {
+      "expected": "HISTORY",
+      "id": "N29.07",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "post-terminal append"
+    },
+    {
+      "expected": "HISTORY",
+      "id": "N30.01",
+      "layer": "D",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "S",
+      "profile": "V",
+      "relatedPassingTests": [
+        "N30 domain"
+      ],
+      "variation": "wrong digest domain"
+    },
+    {
+      "expected": "HISTORY",
+      "id": "N30.02",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "missing LF"
+    },
+    {
+      "expected": "HISTORY",
+      "id": "N30.03",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "sorted array"
+    },
+    {
+      "expected": "HISTORY",
+      "id": "N30.04",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "33 events"
+    },
+    {
+      "expected": "HISTORY",
+      "id": "N30.05",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "changed terminal reason"
+    },
+    {
+      "expected": "SEAL",
+      "id": "N31.01",
+      "layer": "D",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "S",
+      "profile": "V",
+      "relatedPassingTests": [
+        "N31 count"
+      ],
+      "variation": "wrong count"
+    },
+    {
+      "expected": "SEAL",
+      "id": "N31.02",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "first position"
+    },
+    {
+      "expected": "SEAL",
+      "id": "N31.03",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "last position"
+    },
+    {
+      "expected": "SEAL",
+      "id": "N31.04",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "prefix as success"
+    },
+    {
+      "expected": "SEAL",
+      "id": "N31.05",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "changed witness digest"
+    },
+    {
+      "expected": "DISPOSITION",
+      "id": "N32.01",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "failure domain substituted"
+    },
+    {
+      "expected": "DISPOSITION",
+      "id": "N32.02",
+      "layer": "D",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "S",
+      "profile": "V",
+      "relatedPassingTests": [
+        "N32 no receipt"
+      ],
+      "variation": "claimed completion without receipt"
+    },
+    {
+      "expected": "DISPOSITION",
+      "id": "N32.03",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "invented pre-admission task"
+    },
+    {
+      "expected": "ROLLBACK",
+      "id": "N33.01",
+      "layer": "J",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "S+B",
+      "profile": "V",
+      "relatedPassingTests": [
+        "N33.01 blocks corrupted durable bundle"
+      ],
+      "variation": "lower sequence"
+    },
+    {
+      "expected": "ROLLBACK",
+      "id": "N33.02",
+      "layer": "J",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "S+B",
+      "profile": "V",
+      "relatedPassingTests": [
+        "N33.02 blocks corrupted durable bundle"
+      ],
+      "variation": "high-water regression"
+    },
+    {
+      "expected": "ROLLBACK",
+      "id": "N33.03",
+      "layer": "J",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "S+B",
+      "profile": "V",
+      "relatedPassingTests": [
+        "N33.03 blocks corrupted durable bundle"
+      ],
+      "variation": "changed prefix"
+    },
+    {
+      "expected": "ROLLBACK",
+      "id": "N33.04",
+      "layer": "J",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "S+B",
+      "profile": "V",
+      "relatedPassingTests": [
+        "N33.04 blocks corrupted durable bundle"
+      ],
+      "variation": "incompatible seal"
+    },
+    {
+      "expected": "STORAGE_ERROR",
+      "id": "N34.01",
+      "layer": "J",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "B",
+      "profile": "Y",
+      "relatedPassingTests": [
+        "N34 truncated event journal"
+      ],
+      "variation": "journal truncation"
+    },
+    {
+      "expected": "STORAGE_ERROR",
+      "id": "N34.02",
+      "layer": "J",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "B",
+      "profile": "Y",
+      "relatedPassingTests": [],
+      "variation": "uncertain prefix persistence"
+    },
+    {
+      "expected": "RESULT_BINDING",
+      "id": "N35.01",
+      "layer": "D",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "S",
+      "profile": "V",
+      "relatedPassingTests": [
+        "N35 altered core"
+      ],
+      "variation": "recomputed MAC after evidence substitution"
+    },
+    {
+      "expected": "BINDING",
+      "id": "N35.02",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "different grant"
+    },
+    {
+      "expected": "TRUST",
+      "id": "N35.03",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "stale verifier"
+    },
+    {
+      "expected": "DECISION",
+      "id": "N35.04",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "decision digest mismatch"
+    },
+    {
+      "expected": "CUTOFF",
+      "id": "N36.01",
+      "layer": "J",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "seal at C"
+    },
+    {
+      "expected": "CUTOFF",
+      "id": "N36.02",
+      "layer": "J",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "seal after C"
+    },
+    {
+      "expected": "CUTOFF",
+      "id": "N36.03",
+      "layer": "J",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "S",
+      "profile": "C",
+      "relatedPassingTests": [
+        "N36.03"
+      ],
+      "variation": "commit at C"
+    },
+    {
+      "expected": "CUTOFF",
+      "id": "N36.04",
+      "layer": "J",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "S",
+      "profile": "C",
+      "relatedPassingTests": [
+        "N36.04"
+      ],
+      "variation": "commit after C"
+    },
+    {
+      "expected": "PROOF_MISSING",
+      "id": "N36.05",
+      "layer": "J",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "S",
+      "profile": "C",
+      "relatedPassingTests": [
+        "N36.05"
+      ],
+      "variation": "early signature without proof"
+    },
+    {
+      "expected": "COMMIT_UNKNOWN",
+      "id": "N37.01",
+      "layer": "J",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "S",
+      "profile": "S",
+      "relatedPassingTests": [],
+      "variation": "crash after signing intent"
+    },
+    {
+      "expected": "COMMIT_UNKNOWN",
+      "id": "N37.02",
+      "layer": "J",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "S",
+      "profile": "S",
+      "relatedPassingTests": [],
+      "variation": "interrupted commit before flush"
+    },
+    {
+      "expected": "COMMIT_UNKNOWN",
+      "id": "N37.03",
+      "layer": "J",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "S",
+      "profile": "C",
+      "relatedPassingTests": [],
+      "variation": "crash after flush before proof persistence"
+    },
+    {
+      "expected": "EXPIRED",
+      "id": "N38.01",
+      "layer": "J",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "S+B",
+      "profile": "V",
+      "relatedPassingTests": [
+        "N38.01 absent verdict after expiry"
+      ],
+      "variation": "no verdict after expiry"
+    },
+    {
+      "expected": "EXPIRED",
+      "id": "N38.02",
+      "layer": "J",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "S+B",
+      "profile": "V",
+      "relatedPassingTests": [
+        "N38.02"
+      ],
+      "variation": "attempted late acceptance"
+    },
+    {
+      "expected": "PEER",
+      "id": "N38.03",
+      "layer": "J",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "S+B",
+      "profile": "V",
+      "relatedPassingTests": [
+        "N38.03"
+      ],
+      "variation": "execution grant on read"
+    },
+    {
+      "expected": "REPLAY",
+      "id": "N39.01",
+      "layer": "J",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "B+S",
+      "profile": "A",
+      "relatedPassingTests": [
+        "N39.01 first delivery after expiry",
+        "N39.01 original proof recovered, nonregression survives restart"
+      ],
+      "variation": "pre-C verdict first delivered after expiry"
+    },
+    {
+      "expected": "REPLAY",
+      "id": "N39.02",
+      "layer": "J",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "B+S",
+      "profile": "A",
+      "relatedPassingTests": [
+        "N39.02 lost acknowledgement"
+      ],
+      "variation": "lost acknowledgement then identical replay"
+    },
+    {
+      "expected": "CONFLICT",
+      "id": "N40.01",
+      "layer": "J",
+      "open": [
+        "full profile and independent review outstanding",
+        "Q before insertion where applicable, retain P or A after insertion"
+      ],
+      "owner": "B+S",
+      "profile": "Q",
+      "relatedPassingTests": [
+        "N40.01 complete",
+        "N40.01 none",
+        "N40.01 pending",
+        "N40.01 retained mirror survives substitution of both peer record and delivery"
+      ],
+      "variation": "different verdict on same identity"
+    },
+    {
+      "expected": "CONFLICT",
+      "id": "N40.02",
+      "layer": "J",
+      "open": [
+        "full profile and independent review outstanding",
+        "Q before insertion where applicable, retain P or A after insertion"
+      ],
+      "owner": "B+S",
+      "profile": "P",
+      "relatedPassingTests": [
+        "N40.02 substituted acknowledgement cannot be returned",
+        "N40.02 wrong signed hash leaves the original acknowledgement pending"
+      ],
+      "variation": "acknowledgement for different hash"
+    },
+    {
+      "expected": "LOOKUP_ONLY",
+      "id": "N41.01",
+      "layer": "J",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "B",
+      "profile": "M",
+      "relatedPassingTests": [
+        "N41.01"
+      ],
+      "variation": "lost reply and lookup miss"
+    },
+    {
+      "expected": "CONFLICT",
+      "id": "N41.02",
+      "layer": "J",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "B",
+      "profile": "M",
+      "relatedPassingTests": [
+        "N41.02"
+      ],
+      "variation": "wrong binding"
+    },
+    {
+      "expected": "PEER",
+      "id": "N41.03",
+      "layer": "J",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "B",
+      "profile": "M",
+      "relatedPassingTests": [
+        "N41.03"
+      ],
+      "variation": "query credential"
+    },
+    {
+      "expected": "PEER",
+      "id": "N41.04",
+      "layer": "J",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "B",
+      "profile": "M",
+      "relatedPassingTests": [
+        "N41.04"
+      ],
+      "variation": "other worker"
+    },
+    {
+      "expected": "VIEW",
+      "id": "N42.01",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "V+S",
+      "profile": "A",
+      "relatedPassingTests": [],
+      "variation": "missing telemetry"
+    },
+    {
+      "expected": "VIEW",
+      "id": "N42.02",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "V+S",
+      "profile": "A",
+      "relatedPassingTests": [],
+      "variation": "stale telemetry"
+    },
+    {
+      "expected": "VIEW",
+      "id": "N42.03",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "V+S",
+      "profile": "P",
+      "relatedPassingTests": [],
+      "variation": "mirror stored with acknowledgement pending"
+    },
+    {
+      "expected": "VIEW",
+      "id": "N42.04",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "V+S",
+      "profile": "A",
+      "relatedPassingTests": [],
+      "variation": "repeat reload"
+    },
+    {
+      "expected": "PEER",
+      "id": "N42.05",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "V+S",
+      "profile": "A",
+      "relatedPassingTests": [],
+      "variation": "unauthorized user"
+    },
+    {
+      "expected": "CLOSED",
+      "id": "N43.01",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "P+B",
+      "profile": "I",
+      "relatedPassingTests": [],
+      "variation": "disabled proof missing before start"
+    },
+    {
+      "expected": "CLOSED",
+      "id": "N43.02",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "P+B",
+      "profile": "I",
+      "relatedPassingTests": [],
+      "variation": "stale build"
+    },
+    {
+      "expected": "CLOSED",
+      "id": "N43.03",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "P+B",
+      "profile": "I",
+      "relatedPassingTests": [],
+      "variation": "supervisor restart request"
+    },
+    {
+      "expected": "PROOF_MISSING",
+      "id": "N43.04",
+      "layer": "H",
+      "open": [
+        "host validation prohibited"
+      ],
+      "owner": "P+B",
+      "profile": "C",
+      "relatedPassingTests": [],
+      "variation": "failed closeout after flush"
+    },
+    {
+      "expected": "REJECTED",
+      "id": "N44.01",
+      "layer": "J",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "S+B",
+      "profile": "R",
+      "relatedPassingTests": [
+        "N44.01"
+      ],
+      "variation": "replay rejection before reload"
+    },
+    {
+      "expected": "REJECTED",
+      "id": "N44.02",
+      "layer": "J",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "S+B",
+      "profile": "R",
+      "relatedPassingTests": [
+        "N44.02"
+      ],
+      "variation": "replay rejection after reload"
+    },
+    {
+      "expected": "OBSERVATION",
+      "id": "N45.01",
+      "layer": "D",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "B+S",
+      "profile": "V",
+      "relatedPassingTests": [
+        "N45.01 changed TAP and new MAC"
+      ],
+      "variation": "change valid TAP duration and update text plus artifact digests and MAC with both signatures unchanged"
+    },
+    {
+      "expected": "RESULT_BINDING",
+      "id": "N45.02",
+      "layer": "D",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "B+S",
+      "profile": "V",
+      "relatedPassingTests": [
+        "N45.02 new witness with retained seal"
+      ],
+      "variation": "changed duration with matching replacement witness but unchanged seal"
+    },
+    {
+      "expected": "PUBLICATION_UNKNOWN",
+      "id": "N46.01",
+      "layer": "J",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "B",
+      "profile": "O",
+      "relatedPassingTests": [
+        "N46 competing seal forbidden after signed"
+      ],
+      "variation": "crash after signing"
+    },
+    {
+      "expected": "PUBLICATION_UNKNOWN",
+      "id": "N46.02",
+      "layer": "J",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "B",
+      "profile": "O",
+      "relatedPassingTests": [
+        "N46 competing seal forbidden after inside"
+      ],
+      "variation": "crash after external flush before atomic publication"
+    },
+    {
+      "expected": "PUBLICATION_UNKNOWN",
+      "id": "N46.03",
+      "layer": "J",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "B",
+      "profile": "O",
+      "relatedPassingTests": [
+        "N46 competing seal forbidden after orphan"
+      ],
+      "variation": "orphaned evidence"
+    },
+    {
+      "expected": "INCONSISTENT",
+      "id": "N46.04",
+      "layer": "J",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "B",
+      "profile": "O",
+      "relatedPassingTests": [
+        "N46.04 blocks corrupted durable bundle"
+      ],
+      "variation": "completed row missing bundle"
+    },
+    {
+      "expected": "RECOVER",
+      "id": "N46.05",
+      "layer": "J",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "B",
+      "profile": "W",
+      "relatedPassingTests": [],
+      "variation": "crash after confirmed atomic publication"
+    },
+    {
+      "expected": "LAUNCH_UNKNOWN",
+      "id": "N47.01",
+      "layer": "J",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "B+S",
+      "profile": "X",
+      "relatedPassingTests": [
+        "N47 cannot infer marker absence from a lost journal"
+      ],
+      "variation": "denial after lost marker history"
+    },
+    {
+      "expected": "CLOCK",
+      "id": "N47.02",
+      "layer": "J",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "B+S",
+      "profile": "X",
+      "relatedPassingTests": [
+        "N47 new clock cannot attest denial"
+      ],
+      "variation": "reboot with new monotonic origin"
+    },
+    {
+      "expected": "DURABILITY",
+      "id": "N48.01",
+      "layer": "J+H",
+      "open": [
+        "host validation prohibited",
+        "full profile and independent review outstanding"
+      ],
+      "owner": "S",
+      "profile": "C",
+      "relatedPassingTests": [
+        "N48.01"
+      ],
+      "variation": "timestamp before flush"
+    },
+    {
+      "expected": "CUTOFF",
+      "id": "N48.02",
+      "layer": "J+H",
+      "open": [
+        "host validation prohibited",
+        "full profile and independent review outstanding"
+      ],
+      "owner": "S",
+      "profile": "C",
+      "relatedPassingTests": [
+        "N48.02"
+      ],
+      "variation": "proof persistence at C"
+    },
+    {
+      "expected": "ROLLBACK",
+      "id": "N48.03",
+      "layer": "J+H",
+      "open": [
+        "host validation prohibited",
+        "full profile and independent review outstanding"
+      ],
+      "owner": "S",
+      "profile": "C",
+      "relatedPassingTests": [
+        "N48.03"
+      ],
+      "variation": "journal rollback"
+    },
+    {
+      "expected": "CONFLICT",
+      "id": "N48.04",
+      "layer": "J+H",
+      "open": [
+        "host validation prohibited",
+        "full profile and independent review outstanding"
+      ],
+      "owner": "S",
+      "profile": "C",
+      "relatedPassingTests": [
+        "N48.04"
+      ],
+      "variation": "reused transaction ID"
+    },
+    {
+      "expected": "PROOF_MISSING",
+      "id": "N48.05",
+      "layer": "J+H",
+      "open": [
+        "host validation prohibited",
+        "full profile and independent review outstanding"
+      ],
+      "owner": "S",
+      "profile": "C",
+      "relatedPassingTests": [
+        "N48.05"
+      ],
+      "variation": "missing retained high-water"
+    },
+    {
+      "expected": "ACK_PENDING",
+      "id": "N49.01",
+      "layer": "J",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "B+S",
+      "profile": "P",
+      "relatedPassingTests": [
+        "N49.01 abortAck",
+        "N49.01 afterSign",
+        "N49.01 beforeSign"
+      ],
+      "variation": "crash after mirror before signing"
+    },
+    {
+      "expected": "ACK_PENDING",
+      "id": "N49.02",
+      "layer": "J",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "B+S",
+      "profile": "P",
+      "relatedPassingTests": [
+        "N49.02 missing bytes after rotation"
+      ],
+      "variation": "rotation with missing exact bytes"
+    },
+    {
+      "expected": "REPLAY",
+      "id": "N49.03",
+      "layer": "J",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "B+S",
+      "profile": "A",
+      "relatedPassingTests": [
+        "N49.03 retained bytes after rotation and historical key expiry"
+      ],
+      "variation": "rotation with retained valid bytes"
+    },
+    {
+      "expected": "CONFLICT",
+      "id": "N49.04",
+      "layer": "J",
+      "open": [
+        "full profile and independent review outstanding",
+        "Q before insertion where applicable, retain P or A after insertion"
+      ],
+      "owner": "B+S",
+      "profile": "Q",
+      "relatedPassingTests": [
+        "N49.04 complete",
+        "N49.04 newly signed commit for the identical decision is quarantined",
+        "N49.04 none",
+        "N49.04 pending"
+      ],
+      "variation": "changed commitProofHash"
+    },
+    {
+      "expected": "SIZE",
+      "id": "N50.01",
+      "layer": "D",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "P+B",
+      "profile": "I",
+      "relatedPassingTests": [
+        "N50.01 framing diagnostic only"
+      ],
+      "variation": "valid envelope of 6145 bytes"
+    },
+    {
+      "expected": "ENCODING",
+      "id": "N50.02",
+      "layer": "D",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "P+B",
+      "profile": "I",
+      "relatedPassingTests": [
+        "N50.02 framing diagnostic only"
+      ],
+      "variation": "duplicate authority header"
+    },
+    {
+      "expected": "ENCODING",
+      "id": "N50.03",
+      "layer": "D",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "P+B",
+      "profile": "I",
+      "relatedPassingTests": [
+        "N50.03 framing diagnostic only"
+      ],
+      "variation": "duplicate binding header"
+    },
+    {
+      "expected": "SIZE",
+      "id": "N50.04",
+      "layer": "D",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "P+B",
+      "profile": "V",
+      "relatedPassingTests": [
+        "N50.04 framing diagnostic only"
+      ],
+      "variation": "oversize escaped detail"
+    },
+    {
+      "expected": "SIZE",
+      "id": "N50.05",
+      "layer": "D",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "P+B",
+      "profile": "V",
+      "relatedPassingTests": [
+        "N50.05 framing diagnostic only"
+      ],
+      "variation": "compressed expansion"
+    },
+    {
+      "expected": "WINDOW",
+      "id": "N51.01",
+      "layer": "D+H",
+      "open": [
+        "host validation prohibited",
+        "no exact local test linked"
+      ],
+      "owner": "P+B",
+      "profile": "I",
+      "relatedPassingTests": [],
+      "variation": "R=11000 at C=T+29000"
+    },
+    {
+      "expected": "CLOCK",
+      "id": "N51.02",
+      "layer": "D+H",
+      "open": [
+        "host validation prohibited",
+        "no exact local test linked"
+      ],
+      "owner": "P+B",
+      "profile": "F",
+      "relatedPassingTests": [],
+      "variation": "drift exceeds bound before launch"
+    },
+    {
+      "expected": "CAPACITY",
+      "id": "N51.03",
+      "layer": "D+H",
+      "open": [
+        "host validation prohibited",
+        "no exact local test linked"
+      ],
+      "owner": "P+B",
+      "profile": "D",
+      "relatedPassingTests": [],
+      "variation": "same slot charged twice"
+    },
+    {
+      "expected": "OFFER",
+      "id": "N51.04",
+      "layer": "D+H",
+      "open": [
+        "host validation prohibited",
+        "no exact local test linked"
+      ],
+      "owner": "P+B",
+      "profile": "D",
+      "relatedPassingTests": [],
+      "variation": "stale readings relabeled fresh"
+    },
+    {
+      "expected": "TERM",
+      "id": "N51.05",
+      "layer": "D+H",
+      "open": [
+        "host validation prohibited",
+        "no exact local test linked"
+      ],
+      "owner": "P+B",
+      "profile": "F",
+      "relatedPassingTests": [],
+      "variation": "term lost at recheck"
+    },
+    {
+      "expected": "DISPOSITION",
+      "id": "N52.01",
+      "layer": "D",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "B+S",
+      "profile": "V",
+      "relatedPassingTests": [
+        "N52.01 terminal failure cannot become a partial seal"
+      ],
+      "variation": "known terminal failure presented as prefix"
+    },
+    {
+      "expected": "PREFIX",
+      "id": "N52.02",
+      "layer": "D",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "B+S",
+      "profile": "X",
+      "relatedPassingTests": [
+        "N52.02 release with independent later proof preserves prefix"
+      ],
+      "variation": "valid prefix with distinct interruption reason"
+    },
+    {
+      "expected": "MEASUREMENT",
+      "id": "N52.03",
+      "layer": "D",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "B+S",
+      "profile": "V",
+      "relatedPassingTests": [
+        "N52 contradictory signed measurements policy"
+      ],
+      "variation": "null counter changed to zero"
+    },
+    {
+      "expected": "STOP_UNPROVEN",
+      "id": "N52.04",
+      "layer": "D",
+      "open": [
+        "full profile and independent review outstanding"
+      ],
+      "owner": "B+S",
+      "profile": "Y",
+      "relatedPassingTests": [
+        "N52 contradictory signed measurements interrupted"
+      ],
+      "variation": "unknown stop coerced to zero"
+    },
+    {
+      "expected": "MEASUREMENT",
+      "id": "N52.05",
+      "layer": "D",
+      "open": [
+        "no exact local test linked"
+      ],
+      "owner": "B+S",
+      "profile": "V",
+      "relatedPassingTests": [],
+      "variation": "adverse null in success"
+    }
+  ]
+}

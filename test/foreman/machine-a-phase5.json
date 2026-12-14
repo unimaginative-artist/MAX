@@ -1,0 +1,83 @@
+{
+  "documentType": "offline-only-never-submit",
+  "synthetic": true,
+  "dispatchAllowed": false,
+  "executionAllowed": false,
+  "deploymentAllowed": false,
+  "coordinatorId": "max-prime",
+  "workerId": "machine_b",
+  "checkpointHash": "6eff3156903934578fc435c3b68d8ebe1a9e3c92582f85a2650dd6fce3414050",
+  "eventsHash": "2804b1755c89dd0771db6766ed824200d4010c770658b8c74acfdaf5c409b911",
+  "positive": {
+    "envelope": {
+      "decision": {
+        "attemptId": "fixture-attempt-001",
+        "decidedAt": "2026-01-01T00:00:02.000Z",
+        "evidenceHash": "de3bc385f42e75626e3d3efd391059fffe85d3c6bd228a4b9dc21852b252ca1b",
+        "leaseEpoch": 1,
+        "missionId": "fixture-mission-001",
+        "nextStep": "keep_disabled",
+        "reason": "SYNTHETIC_EVIDENCE_VERIFIED",
+        "receiptHash": "b5a77fa01222538a33e05c28784bb72a878ff1023111172a4a5e2f16a3b8f37f",
+        "requestHash": "04d918682a9ef227c4cc4ffd7fbd1d3ce3d713b980a573de80fc9dda00a9df51",
+        "sourceSequence": 3,
+        "stepId": "fixture-check-001",
+        "taskId": "fm-synthetic-b-phase4-001",
+        "verdict": "accepted",
+        "verifierBuild": "soma-offline-0.2.1",
+        "verifierId": "soma-fixture-verifier-v1"
+      },
+      "keyId": "test-only.soma.decision.01",
+      "signature": "cZQwCW3bxs_RMSsKKPKNDiB-XI469NtSEQqm3zppmm_q38PeAloMLv98RAlm09-30ChQhRE9FlWj4vrVnwMLAA"
+    },
+    "envelopeHash": "83d249c3689b8c83ccad3c2c0c5439de610b30dc287a6b61f73a9e394f2537f7",
+    "decisionHash": "ae751763ad78907d8dc2a3b6486875916f0d160cbfdf6476309d4037848bac70",
+    "projection": {
+      "simulation": true,
+      "delivery": "acknowledged",
+      "worker": "completed",
+      "acceptance": "accepted",
+      "completions": 1,
+      "controlsEnabled": false,
+      "deploymentAllowed": false
+    },
+    "decisionEvents": 1,
+    "replay": "duplicate"
+  },
+  "inferenceViolation": {
+    "envelope": {
+      "decision": {
+        "attemptId": "fixture-attempt-001",
+        "decidedAt": "2026-01-01T00:00:02.000Z",
+        "evidenceHash": "3399fa612e780f7713b0b53a0044334590d1348eadfe6a9b5520bdcf996eb2ee",
+        "leaseEpoch": 1,
+        "missionId": "fixture-mission-001",
+        "nextStep": "review_violation",
+        "reason": "INFERENCE_POLICY_VIOLATION",
+        "receiptHash": "45b9d8620d12f9d893ce88c29095ea6820c6aa7de8b4feb39bc13fdd029dec3a",
+        "requestHash": "04d918682a9ef227c4cc4ffd7fbd1d3ce3d713b980a573de80fc9dda00a9df51",
+        "sourceSequence": 3,
+        "stepId": "fixture-check-001",
+        "taskId": "fm-synthetic-b-phase4-001",
+        "verdict": "rejected",
+        "verifierBuild": "soma-offline-0.2.1",
+        "verifierId": "soma-fixture-verifier-v1"
+      },
+      "keyId": "test-only.soma.decision.01",
+      "signature": "Cl-kfm-fvZpuCIbuMVW7Pb5gWTghSmZs4AMmi751_CgH24pJJRchgcqcFLpH-qNI1tMMrhJAZdwrXI6KHpymDw"
+    },
+    "envelopeHash": "6b3f2f7841593100de6a1d2756b13ba097cc9d4235c5b1392f23a39fbf534d49",
+    "decisionHash": "595ed972258d53328aaa5f052b8071dfabb1e27e46187457f658798bfa6553c9",
+    "projection": {
+      "simulation": true,
+      "delivery": "acknowledged",
+      "worker": "completed",
+      "acceptance": "rejected",
+      "completions": 0,
+      "controlsEnabled": false,
+      "deploymentAllowed": false
+    },
+    "decisionEvents": 1,
+    "replay": "duplicate"
+  }
+}

@@ -10,6 +10,8 @@
 //   6. Verify    — git diff evidence + optional verifyCommand
 // ═══════════════════════════════════════════════════════════════════════════
 
+import { runEngineering, reviewCandidate, engineering, candidatePath } from '../EngineeringWorkspace.js';
+import { DevinBuildLoop } from '../DevinBuildLoop.js';
 import fs   from 'fs/promises';
 import path from 'path';
 import { execFile } from 'child_process';
@@ -28,7 +30,7 @@ export class BuildLoop {
     }
 
     _resolveRoot(max) {
-        return path.resolve(this.workspaceRoot || max?.workspaceRoot || process.cwd());
+        return path.resolve(engineering.getStore()?.dir || this.workspaceRoot || max?.workspaceRoot || process.cwd());
     }
 
     _isTestOnlyGoal(goal) {
@@ -44,11 +46,31 @@ export class BuildLoop {
     }
 
     async run(goal, max) {
+        const root = this._resolveRoot(max);
+        if (!max._autonomyPolicyInstalled) {
+            if (max.jobStore?.db) throw Error('Engineering requires the tool policy');
+            return this._run(goal,max);
+        }
+        if (goal.tdd) {
+            if (goal.tdd.suites?.some(s=>s.kind !== 'jest' || !s.paths?.length ||
+                s.paths.some(p=>!/^test[\w./-]*\.js$/.test(p) && !/^[\w-]+\.test\.js$/.test(p))))
+                throw Error('Structured goals require named Jest test paths');
+            const review = (files,ctx)=>reviewCandidate(max,goal,files,ctx);
+            return new DevinBuildLoop(max,{repoRoot:root,review}).executeTddCycle({...goal.tdd,task:goal.title});
+        }
+        return runEngineering(max,root,goal,()=>this._run({...goal,promoteToSoma:false},max));
+    }
+
+    async _run(goal, max) {
         console.log(`\n[BuildLoop] 🏗️  "${goal.title}"`);
         const rootDir = this._resolveRoot(max);
 
         // ── Phase 1: Research ─────────────────────────────────────────────
         const research = await this._research(goal, max);
+        for (const name of this._extractFilePaths(goal.title).slice(0,3)) {
+            const impact = max.graph?.getImpact?.(name);
+            if (impact) research['Dependency impact for '+name] = JSON.stringify(impact).slice(0,1200);
+        }
         console.log(`  [BuildLoop] 📖 Research: ${Object.keys(research).length} files read`);
 
         // ── Phase 2: Draft implementation plan ───────────────────────────
@@ -96,7 +118,7 @@ export class BuildLoop {
         if (verdict) {
             if (verdict.recommendation === 'REJECT' && verdict.confidence >= 0.75) {
                 console.log(`  [BuildLoop] ❌ Plan rejected — ${verdict.reasoning?.slice(0, 80)}`);
-                max.outcomes?.record({
+                if (!engineering.getStore()) max.outcomes?.record({
                     agent: 'BuildLoop', action: 'build:rejected',
                     context: { title: goal.title },
                     result: verdict.reasoning, success: false, reward: -0.1
@@ -187,7 +209,7 @@ export class BuildLoop {
 
         console.log(`  [BuildLoop] ${verified ? '✅' : '⚠️ '} Verification: ${verified ? 'passed' : (rolledBack ? 'failed (rolled back cleanly)' : 'failed')}`);
 
-        max.outcomes?.record({
+        if (!engineering.getStore()) max.outcomes?.record({
             agent:   'BuildLoop',
             action:  `build:${goal.type}`,
             context: { title: goal.title, plan: finalPlan.slice(0, 120) },
@@ -197,7 +219,7 @@ export class BuildLoop {
         });
 
         // Push outcome to SOMA's memory so SOMA knows what MAX has been building
-        if (max.soma?.available) {
+        if (!engineering.getStore() && max.soma?.available) {
             const mem = `MAX build: "${goal.title}" — ${verified ? 'succeeded' : 'rolled back / failed'}. ` +
                         (execResult.summary || '').slice(0, 300);
             max.soma.remember(mem, { source: 'MAX_BuildLoop', success: verified }).catch(() => {});
@@ -415,7 +437,7 @@ export class BuildLoop {
 
         // Notify SOMA if we touched SOMA files and SOMA is online
         const somaFiles = modifiedFiles.filter(f => f.toLowerCase().includes('soma'));
-        if (somaFiles.length > 0 && max.soma?.available) {
+        if (!engineering.getStore() && somaFiles.length > 0 && max.soma?.available) {
             for (const f of somaFiles) {
                 console.log(`  [BuildLoop] 📡 Notifying SOMA: ${path.basename(f)} changed`);
                 await max.soma.notifyFileChanged(f).catch(() => {});
@@ -465,7 +487,7 @@ export class BuildLoop {
                 console.log(`  [BuildLoop] ✅ Tests passed on attempt ${attempt}`);
                 const postVerifyReceipts = [];
                 for (const rawFile of (lastExec.modifiedFiles || [])) {
-                    const fullPath = path.isAbsolute(rawFile) ? rawFile : path.join(rootDir, rawFile);
+                    const fullPath = candidatePath(rawFile) || (path.isAbsolute(rawFile) ? rawFile : path.join(rootDir, rawFile));
                     const diskContent = await fs.readFile(fullPath, 'utf8').catch(() => null);
                     if (typeof diskContent === 'string') {
                         postVerifyReceipts.push({
@@ -577,7 +599,7 @@ export class BuildLoop {
             if (pkg.scripts?.test && !pkg.scripts.test.includes('no test')) return 'npm test';
         } catch { /* ignore */ }
 
-        try { await fs.access(path.join(rootDir, 'jest.config.js')); return 'npx jest --passWithNoTests'; } catch { /* ignore */ }
+        try { await fs.access(path.join(rootDir, 'jest.config.js')); return 'npx jest'; } catch { /* ignore */ }
         try { await fs.access(path.join(rootDir, 'vitest.config.js')); return 'npx vitest run'; } catch { /* ignore */ }
         return null;
     }
@@ -804,6 +826,7 @@ export class BuildLoop {
     }
 
     async _rollbackWorkspaceSnapshot(snapshot, rootDir) {
+        if (engineering.getStore()) return; // Entire candidate is discarded on exit.
         if (!snapshot) return;
         const { createdFiles, touchedTracked, touchedDirty } = await this._computeWorkspaceDelta(snapshot, rootDir);
 

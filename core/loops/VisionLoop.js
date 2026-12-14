@@ -37,6 +37,7 @@ export class VisionLoop {
         agentLoop?.emit('progress', { goal: goal.title, step: 2, total: 3, action: 'Scanning for UI elements' });
         const scan = await max.tools.execute('soma_tools', 'vision_scan', { source: 'screen', threshold: 0.6 });
 
+        if (!scan.success) return {success:false,summary:'Vision scan failed'};
         const elements = scan.result?.elements || [];
         const elementSummary = elements.map(e => `${e.label} at [${e.x}, ${e.y}]`).join(', ');
 
@@ -75,6 +76,6 @@ Reply with a concise technical summary.`;
             success: true
         });
 
-        return { goal: goal.title, success: true, summary: visualInsight };
+        return { goal: goal.title, success: true, summary: visualInsight, toolResults:[{tool:'soma_tools',action:'vision_scan',success:true,result:{elements:elements.length}}] };
     }
 }

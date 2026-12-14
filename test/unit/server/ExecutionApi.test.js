@@ -68,12 +68,21 @@ describe('Execution API & Durable Lifecycle', () => {
     });
 
     afterAll(async () => {
+        clearTimeout(reporter?._curationTimer);
         if (server?.close) {
             await server.close();
         }
         if (jobStore) {
             jobStore.close();
         }
+    });
+
+    test('engineering metrics and dashboard require authentication', async () => {
+        const url = 'http://127.0.0.1:'+port+'/api/engineering';
+        expect((await fetch(url)).status).toBe(401);
+        const headers = {Authorization:'Bearer '+apiKey};
+        expect((await (await fetch(url,{headers})).json()).daily).toEqual([]);
+        expect(await (await fetch(url+'?view=dashboard',{headers})).text()).toContain('Repeated failures');
     });
 
     test('POST /api/execute returns immediately with { jobId, status: "queued" }', async () => {

@@ -1,0 +1,259 @@
+{
+  "documentType": "FOREMAN_0.2_OFFLINE_INTEROP_ONLY",
+  "designConsensus": true,
+  "implementationAllowed": false,
+  "dispatchAllowed": false,
+  "executionAllowed": false,
+  "inferenceAllowed": false,
+  "deploymentAllowed": false,
+  "controlsEnabled": false,
+  "warning": "Public test seeds. Never trust these keys, replay this header, or submit this expired example.",
+  "source": "FOREMAN_MACHINE_A_GOAL.json exampleBody",
+  "policyDigest": "adb66d76030490945cbb6be71fc31b1a5a56022da680e5ec8fef15db18fbe19a",
+  "requestHash": "04d918682a9ef227c4cc4ffd7fbd1d3ce3d713b980a573de80fc9dda00a9df51",
+  "manifest": {
+    "runner": "node",
+    "argv": [
+      "--test",
+      "--test-reporter=tap",
+      "foreman-fixture.cjs"
+    ],
+    "profile": "synthetic-offline-byte-vector-only"
+  },
+  "authority": {
+    "domain": "FOREMAN-authority-v1",
+    "publicTestSeedHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "publicKeyHex": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+    "canonicalPayload": "{\"grant\":{\"attemptId\":\"fixture-attempt-001\",\"authorityExpiresAt\":\"2026-01-01T00:00:30.000Z\",\"coordinatorId\":\"max-prime\",\"expectedVerifierId\":\"soma-fixture-verifier-v1\",\"grantSequence\":1,\"idempotencyKey\":\"foreman-v1-vector-001\",\"issuedAt\":\"2026-01-01T00:00:00.000Z\",\"leaseEpoch\":1,\"missionId\":\"fixture-mission-001\",\"requestHash\":\"04d918682a9ef227c4cc4ffd7fbd1d3ce3d713b980a573de80fc9dda00a9df51\",\"runnerManifestHash\":\"f1614f8cf8c36fe0aab55a5d694f5427153326cdcdff761d036a55474e7a9b3c\",\"stepId\":\"fixture-check-001\",\"taskId\":null,\"workerExpiresAt\":\"2026-01-01T00:01:00.000Z\",\"workerId\":\"machine_b\"},\"keyId\":\"test-only.max-prime.authority.01\"}",
+    "messageHex": "464f52454d414e2d617574686f726974792d76310a7b226772616e74223a7b22617474656d70744964223a22666978747572652d617474656d70742d303031222c22617574686f72697479457870697265734174223a22323032362d30312d30315430303a30303a33302e3030305a222c22636f6f7264696e61746f724964223a226d61782d7072696d65222c22657870656374656456657269666965724964223a22736f6d612d666978747572652d76657269666965722d7631222c226772616e7453657175656e6365223a312c226964656d706f74656e63794b6579223a22666f72656d616e2d76312d766563746f722d303031222c226973737565644174223a22323032362d30312d30315430303a30303a30302e3030305a222c226c6561736545706f6368223a312c226d697373696f6e4964223a22666978747572652d6d697373696f6e2d303031222c227265717565737448617368223a2230346439313836383261396566323237633463633466666437666264316433636533643731336239383061353733646538306663396464613030613964663531222c2272756e6e65724d616e696665737448617368223a2266313631346638636638633336666530616162353561356436393466353432373135333332366364636466663736316430333661353534373465376139623363222c22737465704964223a22666978747572652d636865636b2d303031222c227461736b4964223a6e756c6c2c22776f726b6572457870697265734174223a22323032362d30312d30315430303a30313a30302e3030305a222c22776f726b65724964223a226d616368696e655f62227d2c226b65794964223a22746573742d6f6e6c792e6d61782d7072696d652e617574686f726974792e3031227d",
+    "messageBytes": 659,
+    "signatureHex": "ea9cadacacb5aed288d6e35dfc8470701b650e740644ea513f88f164f55633dd7a0c4586348a6f34f8f2a6ba0d5b59c934a5898e55833e1455e48680a1be4c00",
+    "envelope": {
+      "keyId": "test-only.max-prime.authority.01",
+      "grant": {
+        "coordinatorId": "max-prime",
+        "workerId": "machine_b",
+        "missionId": "fixture-mission-001",
+        "stepId": "fixture-check-001",
+        "attemptId": "fixture-attempt-001",
+        "idempotencyKey": "foreman-v1-vector-001",
+        "requestHash": "04d918682a9ef227c4cc4ffd7fbd1d3ce3d713b980a573de80fc9dda00a9df51",
+        "leaseEpoch": 1,
+        "grantSequence": 1,
+        "issuedAt": "2026-01-01T00:00:00.000Z",
+        "authorityExpiresAt": "2026-01-01T00:00:30.000Z",
+        "workerExpiresAt": "2026-01-01T00:01:00.000Z",
+        "runnerManifestHash": "f1614f8cf8c36fe0aab55a5d694f5427153326cdcdff761d036a55474e7a9b3c",
+        "expectedVerifierId": "soma-fixture-verifier-v1",
+        "taskId": null
+      },
+      "signature": "6pytrKy1rtKI1uNd_IRwcBtlDnQGROpRP4jxZPVWM916DEWGNIpvNPjyproNW1nJNKWJjlWDPhRV5IaAob5MAA"
+    },
+    "canonicalEnvelope": "{\"grant\":{\"attemptId\":\"fixture-attempt-001\",\"authorityExpiresAt\":\"2026-01-01T00:00:30.000Z\",\"coordinatorId\":\"max-prime\",\"expectedVerifierId\":\"soma-fixture-verifier-v1\",\"grantSequence\":1,\"idempotencyKey\":\"foreman-v1-vector-001\",\"issuedAt\":\"2026-01-01T00:00:00.000Z\",\"leaseEpoch\":1,\"missionId\":\"fixture-mission-001\",\"requestHash\":\"04d918682a9ef227c4cc4ffd7fbd1d3ce3d713b980a573de80fc9dda00a9df51\",\"runnerManifestHash\":\"f1614f8cf8c36fe0aab55a5d694f5427153326cdcdff761d036a55474e7a9b3c\",\"stepId\":\"fixture-check-001\",\"taskId\":null,\"workerExpiresAt\":\"2026-01-01T00:01:00.000Z\",\"workerId\":\"machine_b\"},\"keyId\":\"test-only.max-prime.authority.01\",\"signature\":\"6pytrKy1rtKI1uNd_IRwcBtlDnQGROpRP4jxZPVWM916DEWGNIpvNPjyproNW1nJNKWJjlWDPhRV5IaAob5MAA\"}",
+    "envelopeSha256": "5ac309cef15687983ed77e4493e37e9df01664bd47f6de1f49a1bde8ab6584fd",
+    "grantHash": "5ac309cef15687983ed77e4493e37e9df01664bd47f6de1f49a1bde8ab6584fd",
+    "headerValue": "eyJncmFudCI6eyJhdHRlbXB0SWQiOiJmaXh0dXJlLWF0dGVtcHQtMDAxIiwiYXV0aG9yaXR5RXhwaXJlc0F0IjoiMjAyNi0wMS0wMVQwMDowMDozMC4wMDBaIiwiY29vcmRpbmF0b3JJZCI6Im1heC1wcmltZSIsImV4cGVjdGVkVmVyaWZpZXJJZCI6InNvbWEtZml4dHVyZS12ZXJpZmllci12MSIsImdyYW50U2VxdWVuY2UiOjEsImlkZW1wb3RlbmN5S2V5IjoiZm9yZW1hbi12MS12ZWN0b3ItMDAxIiwiaXNzdWVkQXQiOiIyMDI2LTAxLTAxVDAwOjAwOjAwLjAwMFoiLCJsZWFzZUVwb2NoIjoxLCJtaXNzaW9uSWQiOiJmaXh0dXJlLW1pc3Npb24tMDAxIiwicmVxdWVzdEhhc2giOiIwNGQ5MTg2ODJhOWVmMjI3YzRjYzRmZmQ3ZmJkMWQzY2UzZDcxM2I5ODBhNTczZGU4MGZjOWRkYTAwYTlkZjUxIiwicnVubmVyTWFuaWZlc3RIYXNoIjoiZjE2MTRmOGNmOGMzNmZlMGFhYjU1YTVkNjk0ZjU0MjcxNTMzMjZjZGNkZmY3NjFkMDM2YTU1NDc0ZTdhOWIzYyIsInN0ZXBJZCI6ImZpeHR1cmUtY2hlY2stMDAxIiwidGFza0lkIjpudWxsLCJ3b3JrZXJFeHBpcmVzQXQiOiIyMDI2LTAxLTAxVDAwOjAxOjAwLjAwMFoiLCJ3b3JrZXJJZCI6Im1hY2hpbmVfYiJ9LCJrZXlJZCI6InRlc3Qtb25seS5tYXgtcHJpbWUuYXV0aG9yaXR5LjAxIiwic2lnbmF0dXJlIjoiNnB5dHJLeTFydEtJMXVOZF9JUndjQnRsRG5RR1JPcFJQNGp4WlBWV005MTZERVdHTklwdk5Qanlwcm9OVzFuSk5LV0pqbFdEUGhSVjVJYUFvYjVNQUEifQ"
+  },
+  "syntheticReceiptPreimage": {
+    "synthetic": true,
+    "taskId": "fixture-task-b-001",
+    "result": {
+      "foremanEvidence": {
+        "synthetic": true,
+        "requestHash": "04d918682a9ef227c4cc4ffd7fbd1d3ce3d713b980a573de80fc9dda00a9df51",
+        "grantHash": "5ac309cef15687983ed77e4493e37e9df01664bd47f6de1f49a1bde8ab6584fd",
+        "sourceSequence": 4,
+        "leaseEpoch": 1
+      }
+    }
+  },
+  "soma": {
+    "domain": "FOREMAN-decision-v1",
+    "publicTestSeedHex": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+    "publicKeyHex": "29acbae141bccaf0b22e1a94d34d0bc7361e526d0bfe12c89794bc9322966dd7",
+    "canonicalPayload": "{\"decision\":{\"attemptId\":\"fixture-attempt-001\",\"decidedAt\":\"2026-01-01T00:00:27.000Z\",\"evidenceHash\":\"4bcef17a2558aa9bbc7b134efc6a9a03b89a1ae022d41d13da13619ee499234d\",\"leaseEpoch\":1,\"missionId\":\"fixture-mission-001\",\"nextStep\":\"keep_disabled\",\"reason\":\"SYNTHETIC_RECEIPT_NO_EXECUTION\",\"receiptHash\":\"a9755141a5991e681961231a24ab88be2a401236d626cb4db1d3defb106e8b17\",\"requestHash\":\"04d918682a9ef227c4cc4ffd7fbd1d3ce3d713b980a573de80fc9dda00a9df51\",\"sourceSequence\":4,\"stepId\":\"fixture-check-001\",\"taskId\":\"fixture-task-b-001\",\"verdict\":\"rejected\",\"verifierBuild\":\"fixture-verifier-0.2\",\"verifierId\":\"soma-fixture-verifier-v1\"},\"keyId\":\"test-only.soma.decision.01\"}",
+    "messageHex": "464f52454d414e2d6465636973696f6e2d76310a7b226465636973696f6e223a7b22617474656d70744964223a22666978747572652d617474656d70742d303031222c22646563696465644174223a22323032362d30312d30315430303a30303a32372e3030305a222c2265766964656e636548617368223a2234626365663137613235353861613962626337623133346566633661396130336238396131616530323264343164313364613133363139656534393932333464222c226c6561736545706f6368223a312c226d697373696f6e4964223a22666978747572652d6d697373696f6e2d303031222c226e65787453746570223a226b6565705f64697361626c6564222c22726561736f6e223a2253594e5448455449435f524543454950545f4e4f5f455845435554494f4e222c227265636569707448617368223a2261393735353134316135393931653638313936313233316132346162383862653261343031323336643632366362346462316433646566623130366538623137222c227265717565737448617368223a2230346439313836383261396566323237633463633466666437666264316433636533643731336239383061353733646538306663396464613030613964663531222c22736f7572636553657175656e6365223a342c22737465704964223a22666978747572652d636865636b2d303031222c227461736b4964223a22666978747572652d7461736b2d622d303031222c2276657264696374223a2272656a6563746564222c2276657269666965724275696c64223a22666978747572652d76657269666965722d302e32222c2276657269666965724964223a22736f6d612d666978747572652d76657269666965722d7631227d2c226b65794964223a22746573742d6f6e6c792e736f6d612e6465636973696f6e2e3031227d",
+    "messageBytes": 684,
+    "signatureHex": "ea9190a4877380e49baa04b7abef353a7f87397aab12989282e24ad5e0125b69a275c3dcc76725e124cdcea3d7a6de86554920c56515b2ea4647fd5f7f9b6b0e",
+    "envelope": {
+      "keyId": "test-only.soma.decision.01",
+      "decision": {
+        "missionId": "fixture-mission-001",
+        "stepId": "fixture-check-001",
+        "attemptId": "fixture-attempt-001",
+        "leaseEpoch": 1,
+        "requestHash": "04d918682a9ef227c4cc4ffd7fbd1d3ce3d713b980a573de80fc9dda00a9df51",
+        "taskId": "fixture-task-b-001",
+        "receiptHash": "a9755141a5991e681961231a24ab88be2a401236d626cb4db1d3defb106e8b17",
+        "evidenceHash": "4bcef17a2558aa9bbc7b134efc6a9a03b89a1ae022d41d13da13619ee499234d",
+        "sourceSequence": 4,
+        "verifierId": "soma-fixture-verifier-v1",
+        "verifierBuild": "fixture-verifier-0.2",
+        "decidedAt": "2026-01-01T00:00:27.000Z",
+        "verdict": "rejected",
+        "reason": "SYNTHETIC_RECEIPT_NO_EXECUTION",
+        "nextStep": "keep_disabled"
+      },
+      "signature": "6pGQpIdzgOSbqgS3q-81On-HOXqrEpiSguJK1eASW2midcPcx2cl4STNzqPXpt6GVUkgxWUVsupGR_1ff5trDg"
+    },
+    "canonicalEnvelope": "{\"decision\":{\"attemptId\":\"fixture-attempt-001\",\"decidedAt\":\"2026-01-01T00:00:27.000Z\",\"evidenceHash\":\"4bcef17a2558aa9bbc7b134efc6a9a03b89a1ae022d41d13da13619ee499234d\",\"leaseEpoch\":1,\"missionId\":\"fixture-mission-001\",\"nextStep\":\"keep_disabled\",\"reason\":\"SYNTHETIC_RECEIPT_NO_EXECUTION\",\"receiptHash\":\"a9755141a5991e681961231a24ab88be2a401236d626cb4db1d3defb106e8b17\",\"requestHash\":\"04d918682a9ef227c4cc4ffd7fbd1d3ce3d713b980a573de80fc9dda00a9df51\",\"sourceSequence\":4,\"stepId\":\"fixture-check-001\",\"taskId\":\"fixture-task-b-001\",\"verdict\":\"rejected\",\"verifierBuild\":\"fixture-verifier-0.2\",\"verifierId\":\"soma-fixture-verifier-v1\"},\"keyId\":\"test-only.soma.decision.01\",\"signature\":\"6pGQpIdzgOSbqgS3q-81On-HOXqrEpiSguJK1eASW2midcPcx2cl4STNzqPXpt6GVUkgxWUVsupGR_1ff5trDg\"}",
+    "envelopeSha256": "36fab9f553f96036edba8a9a38ea81218997afb08d6d59bd50249ffe38697d66",
+    "decisionHash": "8ff38178a06d9cb3d782ef9ab7a74a14ecce0b89cf9f16e71f878dfa269a5fb3"
+  },
+  "timing": {
+    "origin": "2026-01-01T00:00:00.000Z",
+    "unit": "ms",
+    "defaults": {
+      "leadership": 30000,
+      "authority": 30000,
+      "worker": 60000,
+      "local": 60000,
+      "deadline": 60000,
+      "uncertainty": 1000,
+      "reliable": true,
+      "start": 11000
+    },
+    "runtimeCap": 15000,
+    "terminationMargin": 3000,
+    "cases": [
+      {
+        "name": "exact minimum",
+        "override": {},
+        "safeCutoff": 29000,
+        "windowSufficient": true
+      },
+      {
+        "name": "one ms early",
+        "override": {
+          "start": 10999
+        },
+        "safeCutoff": 29000,
+        "windowSufficient": true
+      },
+      {
+        "name": "one ms late",
+        "override": {
+          "start": 11001
+        },
+        "safeCutoff": 29000,
+        "windowSufficient": false
+      },
+      {
+        "name": "zero uncertainty",
+        "override": {
+          "uncertainty": 0,
+          "start": 12000
+        },
+        "safeCutoff": 30000,
+        "windowSufficient": true
+      },
+      {
+        "name": "over bound",
+        "override": {
+          "uncertainty": 1001
+        },
+        "safeCutoff": null,
+        "windowSufficient": false
+      },
+      {
+        "name": "missing bound",
+        "override": {
+          "uncertainty": null
+        },
+        "safeCutoff": null,
+        "windowSufficient": false
+      },
+      {
+        "name": "unreliable",
+        "override": {
+          "reliable": false
+        },
+        "safeCutoff": null,
+        "windowSufficient": false
+      },
+      {
+        "name": "negative bound",
+        "override": {
+          "uncertainty": -1
+        },
+        "safeCutoff": null,
+        "windowSufficient": false
+      },
+      {
+        "name": "authority exceeds leadership",
+        "override": {
+          "authority": 30001
+        },
+        "safeCutoff": null,
+        "windowSufficient": false
+      },
+      {
+        "name": "authority earlier",
+        "override": {
+          "authority": 25000,
+          "start": 6000
+        },
+        "safeCutoff": 24000,
+        "windowSufficient": true
+      },
+      {
+        "name": "worker earlier",
+        "override": {
+          "worker": 24000,
+          "start": 5001
+        },
+        "safeCutoff": 23000,
+        "windowSufficient": false
+      },
+      {
+        "name": "local earlier",
+        "override": {
+          "local": 22000,
+          "start": 3000
+        },
+        "safeCutoff": 21000,
+        "windowSufficient": true
+      },
+      {
+        "name": "deadline earlier",
+        "override": {
+          "deadline": 19000,
+          "start": 0
+        },
+        "safeCutoff": 18000,
+        "windowSufficient": true
+      },
+      {
+        "name": "window too short",
+        "override": {
+          "deadline": 18999,
+          "start": 0
+        },
+        "safeCutoff": 17999,
+        "windowSufficient": false
+      },
+      {
+        "name": "at cutoff",
+        "override": {
+          "start": 29000
+        },
+        "safeCutoff": 29000,
+        "windowSufficient": false
+      }
+    ],
+    "terminationCases": [
+      {
+        "treeStopped": 29000,
+        "stoppedByCutoff": true
+      },
+      {
+        "treeStopped": 29001,
+        "stoppedByCutoff": false
+      },
+      {
+        "treeStopped": null,
+        "stoppedByCutoff": false
+      }
+    ]
+  }
+}

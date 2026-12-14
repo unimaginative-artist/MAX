@@ -1,3 +1,4 @@
+import { marked } from './foreman/lookup.js';
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'fs';
 import path from 'path';
@@ -97,6 +98,7 @@ export class RemoteSwarmWorker {
     }
 
     async dispatchTaskToWorker(workerId, taskPayload = {}, options = {}) {
+        if (marked(taskPayload,options.headers) || marked(options)) throw new Error('FOREMAN dispatch disabled');
         if (this.paused) throw new Error('Cluster dispatch is paused by the operator');
         const worker = this._requireWorker(workerId);
         const dispatchId = randomUUID();
@@ -251,6 +253,8 @@ export class RemoteSwarmWorker {
     }
 
     async _request(worker, method, requestPath, body = null, timeoutMs = 10_000, extraHeaders = {}) {
+        if (method!=='GET' && (marked(body,extraHeaders) || /^\/api\/swarm\/tasks\/fm-/i.test(requestPath)))
+            throw new Error('FOREMAN dispatch disabled');
         const response = await fetch(`${worker.url}${requestPath}`, {
             method,
             headers: this._headers(worker, extraHeaders),

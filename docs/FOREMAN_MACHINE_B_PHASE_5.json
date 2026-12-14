@@ -1,0 +1,105 @@
+{
+  "documentType": "offline-only-never-submit",
+  "synthetic": true,
+  "coordinatorId": "max-prime",
+  "workerId": "machine_b",
+  "executionAllowed": false,
+  "dispatchAllowed": false,
+  "deploymentAllowed": false,
+  "controlsEnabled": false,
+  "machineAPacketHash": "2a0dd1e90722af410e577c8434414ac2977f0de66e5bd7b55ab48b9e9a794764",
+  "sourceHash": "6eff3156903934578fc435c3b68d8ebe1a9e3c92582f85a2650dd6fce3414050",
+  "events": [
+    {
+      "taskId": "fm-synthetic-b-phase4-001",
+      "sourceSequence": 1,
+      "at": 1767225600000,
+      "status": "leased",
+      "reason": "IDENTITY_PERSISTED",
+      "leaseEpoch": 1,
+      "requestHash": "04d918682a9ef227c4cc4ffd7fbd1d3ce3d713b980a573de80fc9dda00a9df51"
+    },
+    {
+      "taskId": "fm-synthetic-b-phase4-001",
+      "sourceSequence": 2,
+      "at": 1767225601000,
+      "status": "leased",
+      "reason": "SIMULATED_RECHECK",
+      "leaseEpoch": 1,
+      "requestHash": "04d918682a9ef227c4cc4ffd7fbd1d3ce3d713b980a573de80fc9dda00a9df51"
+    },
+    {
+      "taskId": "fm-synthetic-b-phase4-001",
+      "sourceSequence": 3,
+      "at": 1767225601800,
+      "status": "completed",
+      "reason": "SYNTHETIC_ONLY",
+      "leaseEpoch": 1,
+      "requestHash": "04d918682a9ef227c4cc4ffd7fbd1d3ce3d713b980a573de80fc9dda00a9df51"
+    }
+  ],
+  "positive": {
+    "staged": "stored",
+    "beforeDecision": {
+      "simulation": true,
+      "delivery": "unconfirmed",
+      "worker": "completed",
+      "acceptance": "pending",
+      "completions": 0,
+      "controlsEnabled": false,
+      "deploymentAllowed": false
+    },
+    "initial": "stored",
+    "replay": "duplicate",
+    "projection": {
+      "simulation": true,
+      "delivery": "acknowledged",
+      "worker": "completed",
+      "acceptance": "accepted",
+      "completions": 1,
+      "controlsEnabled": false,
+      "deploymentAllowed": false
+    },
+    "unchangedAfterReplay": true,
+    "decisionsStored": 1,
+    "eventCount": 3,
+    "eventsHash": "2804b1755c89dd0771db6766ed824200d4010c770658b8c74acfdaf5c409b911",
+    "envelopeHash": "83d249c3689b8c83ccad3c2c0c5439de610b30dc287a6b61f73a9e394f2537f7",
+    "decisionHash": "ae751763ad78907d8dc2a3b6486875916f0d160cbfdf6476309d4037848bac70",
+    "receiptHash": "b5a77fa01222538a33e05c28784bb72a878ff1023111172a4a5e2f16a3b8f37f",
+    "evidenceHash": "de3bc385f42e75626e3d3efd391059fffe85d3c6bd228a4b9dc21852b252ca1b",
+    "resultHash": "ebfdec4b0ba0c04bc09b78a86b08a07237aab6d40fc83ecb5b95b0af24c6aeb2"
+  },
+  "inferenceViolation": {
+    "staged": "stored",
+    "beforeDecision": {
+      "simulation": true,
+      "delivery": "unconfirmed",
+      "worker": "completed",
+      "acceptance": "pending",
+      "completions": 0,
+      "controlsEnabled": false,
+      "deploymentAllowed": false
+    },
+    "initial": "stored",
+    "replay": "duplicate",
+    "projection": {
+      "simulation": true,
+      "delivery": "acknowledged",
+      "worker": "completed",
+      "acceptance": "rejected",
+      "completions": 0,
+      "controlsEnabled": false,
+      "deploymentAllowed": false
+    },
+    "unchangedAfterReplay": true,
+    "decisionsStored": 1,
+    "eventCount": 3,
+    "eventsHash": "2804b1755c89dd0771db6766ed824200d4010c770658b8c74acfdaf5c409b911",
+    "envelopeHash": "6b3f2f7841593100de6a1d2756b13ba097cc9d4235c5b1392f23a39fbf534d49",
+    "decisionHash": "595ed972258d53328aaa5f052b8071dfabb1e27e46187457f658798bfa6553c9",
+    "receiptHash": "45b9d8620d12f9d893ce88c29095ea6820c6aa7de8b4feb39bc13fdd029dec3a",
+    "evidenceHash": "3399fa612e780f7713b0b53a0044334590d1348eadfe6a9b5520bdcf996eb2ee",
+    "resultHash": "b1ea3bef33e0da5507225cfe31f01e2c5f5f4322edd01efca346d7cc87390d69"
+  }
+}

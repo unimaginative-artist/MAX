@@ -3,6 +3,7 @@
 // Start with: node launcher.mjs --mode api [--port 3100]
 // ═══════════════════════════════════════════════════════════════════════════
 
+import { engineeringMetrics, dashboard } from '../core/EngineeringMetrics.js';
 import express    from 'express';
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs';
 import { promises as fsp } from 'fs';
@@ -1206,6 +1207,13 @@ Reply ONLY with JSON: {"verdict":"approve"|"deny","confidence":0.0-1.0,"reason":
         } catch (error) {
             res.status(500).json({ error: error.message });
         }
+    });
+
+    app.get('/api/engineering', (req,res) => {
+        if (!max.jobStore?.db) return res.status(503).json({error:'Job history unavailable'});
+        res.set('Cache-Control','no-store');
+        const metrics = engineeringMetrics(max.jobStore.db);
+        return req.query.view === 'dashboard' ? res.type('html').send(dashboard(metrics)) : res.json(metrics);
     });
 
     app.get('/api/status', (req, res) => {

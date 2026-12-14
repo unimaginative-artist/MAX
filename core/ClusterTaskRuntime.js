@@ -1,3 +1,4 @@
+import { marked } from './foreman/lookup.js';
 import { createHash, createHmac, randomUUID } from 'crypto';
 import fs from 'fs';
 import { promises as fsp } from 'fs';
@@ -100,6 +101,9 @@ export class ClusterTaskRuntime {
     }
 
     async submit(payload = {}, context = {}) {
+        if (marked(payload,context.headers) || marked(context)) {
+            throw errorWithCode('FOREMAN execution disabled','FOREMAN_DISABLED');
+        }
         await this.initialize();
         if (this.role !== 'worker') throw errorWithCode('This MAX node is not configured as a worker', 'ROLE_CONFLICT');
         const kind = String(payload.kind || 'reason').toLowerCase();
@@ -248,6 +252,7 @@ export class ClusterTaskRuntime {
     }
 
     async _runPayload(payload, signal) {
+        if (marked(payload)) throw errorWithCode('FOREMAN execution disabled','FOREMAN_DISABLED');
         if (payload.kind === 'verify') return this._runVerification(payload);
         if (payload.kind === 'swarm') {
             if (!this.max?.swarm?.run) throw new Error('Worker swarm runtime is unavailable');
@@ -309,6 +314,7 @@ export class ClusterTaskRuntime {
     }
 
     async _runVerification(payload) {
+        if (marked(payload)) throw errorWithCode('FOREMAN execution disabled','FOREMAN_DISABLED');
         const command = payload.command.trim();
         if (!command) throw new Error('Verification command is required');
         if (/[;&|><`]/.test(command) || !/^(npm\s+(test|run\s+[\w:.-]+)|node\s+(--test|--check)\b|git\s+(status|diff)\b|npx\s+jest\b)/i.test(command)) {

@@ -22,7 +22,7 @@ export class ExploreLoop {
         // ── 1. Recall relevant memories ──────────────────────────────────
         try {
             const hits = await max.memory?.recall?.(goal.title, { topK: 5 }) || [];
-            const relevant = hits.filter(h => (h.score ?? 1) > 0.4).slice(0, 4);
+            const relevant = hits.filter(h => (h.content || h.text || '').trim() && (h.score ?? 1) > 0.4).slice(0, 4);
             if (relevant.length > 0) {
                 context.push(
                     `RECALLED MEMORIES:\n` +
@@ -36,7 +36,7 @@ export class ExploreLoop {
         for (const filePath of mentionedPaths.slice(0, 3)) {
             try {
                 const result = await max.tools.execute('file', 'read', { filePath });
-                if (result?.content) {
+                if (result?.success !== false && result?.content?.trim()) {
                     context.push(`FILE: ${filePath}\n${result.content.slice(0, 2000)}`);
                 }
             } catch { /* file might not exist — skip */ }
@@ -46,7 +46,7 @@ export class ExploreLoop {
         if (this._needsWebSearch(goal.title)) {
             try {
                 const webResult = await max.tools.execute('web', 'search', { query: goal.title });
-                if (webResult) {
+                if (webResult?.success !== false && (webResult?.results?.length || (typeof webResult === 'string' && webResult.trim()))) {
                     const text = typeof webResult === 'string'
                         ? webResult
                         : JSON.stringify(webResult);
@@ -60,6 +60,11 @@ export class ExploreLoop {
             ? `GATHERED CONTEXT:\n${context.join('\n\n')}\n\n`
             : '';
 
+        if (!context.length) return { success: false, summary: 'No research sources found.', toolResults: [] };
+        const toolResults = context.map(block => ({
+            tool: 'research', action: 'retrieve', success: true,
+            result: { source: block.split('\n')[0], characters: block.length }
+        }));
         const synthesis = await max.brain.think(
             `Exploration goal: "${goal.title}"\n` +
             (goal.description ? `Details: ${goal.description}\n\n` : '') +
@@ -73,7 +78,8 @@ export class ExploreLoop {
             }
         );
 
-        const summary = synthesis.text;
+        const summary = synthesis.text?.trim();
+        if (!summary) return { success: false, summary: 'Empty research response.', toolResults };
 
         // ── 5. Persist finding ────────────────────────────────────────────
         const meta = { source: 'explore_loop', goal: goal.title };
@@ -87,13 +93,13 @@ export class ExploreLoop {
 
         console.log(`[ExploreLoop] ✅ Exploration complete — ${summary.length} chars synthesized`);
 
-        return { goal: goal.title, success: true, summary };
+        return { goal: goal.title, success: true, summary, toolResults, verification: { passed: true, sources: context.length } };
     }
 
     // Extract file-path-like tokens from text (rough heuristic)
     _extractFilePaths(text) {
         const raw = text.match(
-            /(?:\.\/|\.\.\/|\/|[A-Za-z]:\\)(?:[\w\-. /\\]+\/)*[\w\-]+\.\w{1,6}/g
+            /(?:\.\/|\.\.\/|\/|[A-Za-z]:\\|\b)(?:[\w\-.\\]+\/)*[\w\-]+\.\w{1,6}/g
         ) || [];
         return [...new Set(raw)].filter(p => !p.startsWith('http'));
     }

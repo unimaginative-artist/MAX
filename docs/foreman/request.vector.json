@@ -1,0 +1,103 @@
+{
+  "kind": "verify",
+  "title": "Verify the pinned FOREMAN arithmetic fixture",
+  "prompt": "Run the single pinned fixture check only.",
+  "command": "node --test --test-reporter=tap foreman-fixture.cjs",
+  "cwd": "fixture-root",
+  "files": [
+    "foreman-fixture.cjs"
+  ],
+  "context": "",
+  "task": null,
+  "tier": "fast",
+  "maxTokens": 2048,
+  "coordinatorId": "max-prime",
+  "leaseOwner": "max-prime",
+  "leaseMs": 60000,
+  "idempotencyKey": "foreman-v1-vector-001",
+  "foreman": {
+    "schemaVersion": 1,
+    "missionId": "fixture-mission-001",
+    "somaGoalId": "fixture-goal-a-001",
+    "stepId": "fixture-check-001",
+    "attemptId": "fixture-attempt-001",
+    "coordinatorId": "max-prime",
+    "workerId": "machine_b",
+    "leaseEpoch": 1,
+    "idempotencyKey": "foreman-v1-vector-001",
+    "parentId": null,
+    "scope": {
+      "repositoryId": "foreman-arithmetic-fixture-v1",
+      "baseCommit": "17680fd2a49cad800ca937bedde73481b3c8b5fc",
+      "inputs": [
+        {
+          "path": "foreman-fixture.cjs",
+          "sha256": "60efeb1c489e9762e7d6b11af882bd353509d4612b4b616b8db6280de3146524"
+        }
+      ],
+      "allowedReads": [
+        "foreman-fixture.cjs"
+      ],
+      "allowedWrites": [],
+      "permittedTools": [
+        "verify.fixture.v1"
+      ],
+      "testPlan": {
+        "runner": "node",
+        "argv": [
+          "--test",
+          "--test-reporter=tap",
+          "foreman-fixture.cjs"
+        ],
+        "expectedTest": "fixture adds two integers",
+        "timeoutMs": 15000
+      },
+      "acceptanceChecks": {
+        "tests": 1,
+        "passed": 1,
+        "failed": 0,
+        "skipped": 0,
+        "cancelled": 0,
+        "todo": 0,
+        "exitCode": 0,
+        "executions": 1,
+        "noChange": true,
+        "originalSignedReceipt": true,
+        "reopenArtifacts": true,
+        "providerCalls": 0,
+        "paidCostMicrousd": 0,
+        "deploymentAllowed": false
+      },
+      "deadline": "2026-01-01T00:01:00.000Z",
+      "retryBudget": 0,
+      "resourceCeilings": {
+        "slots": 1,
+        "wallMs": 15000,
+        "stdoutBytes": 40000,
+        "stderrBytes": 8000,
+        "gpuCount": 0
+      },
+      "requiredFeatures": [
+        "requestBinding",
+        "leaseEpoch",
+        "localOnly",
+        "evidenceV1"
+      ]
+    },
+    "policy": {
+      "policyVersion": "foreman-readonly-no-inference-1",
+      "localOnly": true,
+      "allowedPeers": [
+        "max-prime",
+        "machine_b"
+      ],
+      "allowedModels": [],
+      "inferenceAllowed": false,
+      "externalNetworkAllowed": false,
+      "notificationsAllowed": false,
+      "deploymentAllowed": false,
+      "policyDigest": "adb66d76030490945cbb6be71fc31b1a5a56022da680e5ec8fef15db18fbe19a"
+    },
+    "requestHash": "04d918682a9ef227c4cc4ffd7fbd1d3ce3d713b980a573de80fc9dda00a9df51"
+  }
+}

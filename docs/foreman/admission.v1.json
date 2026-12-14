@@ -1,0 +1,27 @@
+{
+  "profile": "foreman-simulation-v1",
+  "operational": false,
+  "coordinatorId": "max-prime",
+  "workerId": "machine_b",
+  "requiredFeatures": [
+    "requestBinding",
+    "leaseEpoch",
+    "localOnly",
+    "evidenceV1"
+  ],
+  "policyDigest": "adb66d76030490945cbb6be71fc31b1a5a56022da680e5ec8fef15db18fbe19a",
+  "maxOfferMs": 5000,
+  "maxObservationAgeMs": 2000,
+  "maxClockAgeMs": 5000,
+  "maxUncertaintyMs": 1000,
+  "cpuWindowMs": 1000,
+  "minAvailableCpuBasisPoints": 2000,
+  "minAvailableRamBytes": 536870912,
+  "minDiskHeadroomBytes": 268435456,
+  "slots": 1,
+  "gpuCount": 0,
+  "leadershipMs": 30000,
+  "maxKeyOverlapMs": 300000,
+  "runtimeMs": 15000,
+  "terminationMarginMs": 3000
+}

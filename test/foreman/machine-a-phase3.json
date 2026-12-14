@@ -1,0 +1,137 @@
+{
+  "documentType": "offline-only-never-submit",
+  "schemaVersion": 1,
+  "protocolVersion": 2,
+  "dispatchAllowed": false,
+  "executionAllowed": false,
+  "snapshot": {
+    "mode": "offline",
+    "paused": false,
+    "connected": true,
+    "offer": {
+      "coordinatorId": "max-prime",
+      "workerId": "machine_b",
+      "authenticatedCoordinator": "max-prime",
+      "authenticatedWorker": "machine_b",
+      "coordinatorRole": "coordinator",
+      "workerRole": "worker",
+      "protocolVersion": 2,
+      "schemaVersion": 1,
+      "features": [
+        "requestBinding",
+        "leaseEpoch",
+        "localOnly",
+        "evidenceV1"
+      ],
+      "policyDigest": "adb66d76030490945cbb6be71fc31b1a5a56022da680e5ec8fef15db18fbe19a",
+      "verifiedPins": true,
+      "revoked": false,
+      "keyFromMs": 0,
+      "keyUntilMs": 60000,
+      "rotationOverlapMs": 0,
+      "offerId": "simulated-offer-001",
+      "offerWorkerId": "machine_b",
+      "offerConsumed": false,
+      "nowMs": 0,
+      "observedMs": 0,
+      "offerIssuedMs": 0,
+      "offerExpiresMs": 5000,
+      "cpuWindowMs": 1000,
+      "availableCpuBasisPoints": 4000,
+      "availableRamBytes": 1073741824,
+      "diskHeadroomBytes": 536870912,
+      "freeSlots": 1,
+      "gpuRequired": 0,
+      "clockSource": "simulated-pinned",
+      "clockObservedMs": 0,
+      "uncertaintyMs": 1000,
+      "reliable": true,
+      "leadershipOwner": "max-prime",
+      "leadershipStartMs": 0,
+      "leadershipExpiresMs": 30000,
+      "isolated": true,
+      "readOnly": true,
+      "externalState": true,
+      "fixedRunner": true,
+      "networkDenied": true,
+      "noCredentials": true,
+      "modelToolsAbsent": true,
+      "providerCounters": true,
+      "treeControl": true
+    },
+    "registration": {
+      "id": "machine_b",
+      "observedMs": 0,
+      "protocol": 2,
+      "schema": 1,
+      "kinds": [
+        "verify"
+      ],
+      "features": [
+        "requestBinding",
+        "leaseEpoch",
+        "localOnly",
+        "evidenceV1"
+      ],
+      "policyDigest": "adb66d76030490945cbb6be71fc31b1a5a56022da680e5ec8fef15db18fbe19a"
+    },
+    "live": {
+      "id": "machine_b",
+      "observedMs": 0,
+      "protocol": 2,
+      "schema": 1,
+      "kinds": [
+        "verify"
+      ],
+      "features": [
+        "requestBinding",
+        "leaseEpoch",
+        "localOnly",
+        "evidenceV1"
+      ],
+      "policyDigest": "adb66d76030490945cbb6be71fc31b1a5a56022da680e5ec8fef15db18fbe19a",
+      "ready": true,
+      "noInference": true,
+      "runnerManifestHash": "f1614f8cf8c36fe0aab55a5d694f5427153326cdcdff761d036a55474e7a9b3c"
+    }
+  },
+  "admissionHash": "9a22024b344464d87a8f318960442dbce30c800ca7a05cd8477034a2bb73265c",
+  "grantHash": "5ac309cef15687983ed77e4493e37e9df01664bd47f6de1f49a1bde8ab6584fd",
+  "requestHash": "04d918682a9ef227c4cc4ffd7fbd1d3ce3d713b980a573de80fc9dda00a9df51",
+  "effectiveExpiry": "2026-01-01T00:00:29.000Z",
+  "windows": [
+    {
+      "ms": 0,
+      "safeCutoff": 29000,
+      "dispatchAllowed": false,
+      "sufficient": true
+    },
+    {
+      "ms": 10999,
+      "safeCutoff": 29000,
+      "dispatchAllowed": false,
+      "sufficient": true
+    },
+    {
+      "ms": 11000,
+      "safeCutoff": 29000,
+      "dispatchAllowed": false,
+      "sufficient": true
+    },
+    {
+      "ms": 11001,
+      "sufficient": false,
+      "dispatchAllowed": false
+    },
+    {
+      "ms": 29000,
+      "sufficient": false,
+      "dispatchAllowed": false
+    },
+    {
+      "ms": 60000,
+      "sufficient": false,
+      "dispatchAllowed": false
+    }
+  ]
+}

@@ -5,6 +5,7 @@
 // Inspired by SOMA GoalPlannerArbiter — rewritten clean, no BaseArbiter.
 // ═══════════════════════════════════════════════════════════════════════════
 
+import { coolingGoal } from './TaskIntake.js';
 import fs   from 'fs';
 import path from 'path';
 
@@ -64,6 +65,7 @@ export class GoalEngine {
         // Failed-goal cooldown: stop autonomous scanners/bridges from re-queuing the exact same
         // permanently failed goal over and over (explicit user goals bypass this cooldown).
         if (goal.source !== 'user' && !goal.force) {
+            if (coolingGoal(this.jobStore?.db,goal)) return null;
             const failedCooldownMs = this.config.failedCooldownMs ?? (24 * 3600_000);
             const nowMs = Date.now();
             const recentFail = this._failed.find(fg =>
@@ -84,6 +86,12 @@ export class GoalEngine {
             description: goal.description || '',
             type:        goal.type || 'task',         // task | research | improvement | fix
             source:      goal.source || 'auto',
+            verifyCommand: goal.verifyCommand,
+            testCommand: goal.testCommand,
+            tdd: goal.tdd,
+            force: goal.force === true,
+            channelId: goal.channelId,
+            jobId: goal.jobId,
             steps:       goal.steps || [],            // decomposed steps
             currentStep: 0,
             status:      'pending',                   // pending | active | blocked | done | failed
@@ -128,7 +136,7 @@ export class GoalEngine {
         }
 
         const candidates = [...this._active.values()].filter(g => {
-            if (isLegacyDirectJob(g)) return false;
+            if (isLegacyDirectJob(g) || coolingGoal(this.jobStore?.db,g)) return false;
             if (g.status !== 'pending') return false;
             // Skip if any dependency is still active/pending
             if (g.blockedBy?.length > 0) {
@@ -571,7 +579,7 @@ Return JSON array ONLY:
             const ids   = [];
             for (const g of goals.slice(0, 3)) {
                 if (g.title && this._active.size < this.config.maxActive) {
-                    ids.push(this.addGoal({ ...g, source: 'auto' }));
+                    ids.push(this.addGoal({ title:g.title, description:g.description, type:g.type, priority:g.priority, source: 'auto' }));
                 }
             }
             return ids;
@@ -616,6 +624,7 @@ Return JSON array ONLY:
         const data = JSON.stringify({
             active:    [...this._active.values()],
             completed: this._completed.slice(0, 20),
+            failed: this._failed.slice(0,this.config.maxHistory),
             stats:     this.stats
         }, null, 2);
 
@@ -635,6 +644,7 @@ Return JSON array ONLY:
             const data = JSON.parse(fs.readFileSync(this.goalsPath, 'utf8'));
             for (const g of (data.active || [])) this._active.set(g.id, g);
             this._completed = data.completed || [];
+            this._failed = data.failed || [];
             if (data.stats) this.stats = data.stats;
         } catch { /* start fresh */ }
     }

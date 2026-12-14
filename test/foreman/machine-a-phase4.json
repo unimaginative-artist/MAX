@@ -1,0 +1,110 @@
+{
+  "documentType": "offline-only-never-submit",
+  "synthetic": true,
+  "executionAllowed": false,
+  "dispatchAllowed": false,
+  "acceptedMission": false,
+  "requestHash": "04d918682a9ef227c4cc4ffd7fbd1d3ce3d713b980a573de80fc9dda00a9df51",
+  "grantHash": "5ac309cef15687983ed77e4493e37e9df01664bd47f6de1f49a1bde8ab6584fd",
+  "resultHash": "98f3406396bfd680537e941dc73b39469e24508d7e4fa53d800387fc61ea6246",
+  "evidenceHash": "2b9846b8a6b97d0ef506b1c81298c0c5848cb15b4af55c5f597a0da531343732",
+  "result": {
+    "code": 0,
+    "command": "node --test --test-reporter=tap foreman-fixture.cjs",
+    "cwd": "fixture-root",
+    "foremanEvidence": {
+      "afterHash": "60efeb1c489e9762e7d6b11af882bd353509d4612b4b616b8db6280de3146524",
+      "argv": [
+        "--test",
+        "--test-reporter=tap",
+        "foreman-fixture.cjs"
+      ],
+      "artifacts": {
+        "input": {
+          "byteCount": 146,
+          "data": "Y29uc3QgdGVzdCA9IHJlcXVpcmUoJ25vZGU6dGVzdCcpOwpjb25zdCBhc3NlcnQgPSByZXF1aXJlKCdub2RlOmFzc2VydC9zdHJpY3QnKTsKdGVzdCgnZml4dHVyZSBhZGRzIHR3byBpbnRlZ2VycycsICgpID0+IGFzc2VydC5lcXVhbCgyICsgMywgNSkpOwo=",
+          "encoding": "base64",
+          "sha256": "60efeb1c489e9762e7d6b11af882bd353509d4612b4b616b8db6280de3146524"
+        },
+        "stderr": {
+          "byteCount": 0,
+          "data": "",
+          "encoding": "base64",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "stdout": {
+          "byteCount": 232,
+          "data": "VEFQIHZlcnNpb24gMTMKIyBTdWJ0ZXN0OiBmaXh0dXJlIGFkZHMgdHdvIGludGVnZXJzCm9rIDEgLSBmaXh0dXJlIGFkZHMgdHdvIGludGVnZXJzCiAgLS0tCiAgZHVyYXRpb25fbXM6IDEuMjM0CiAgdHlwZTogJ3Rlc3QnCiAgLi4uCjEuLjEKIyB0ZXN0cyAxCiMgc3VpdGVzIDAKIyBwYXNzIDEKIyBmYWlsIDAKIyBjYW5jZWxsZWQgMAojIHNraXBwZWQgMAojIHRvZG8gMAojIGR1cmF0aW9uX21zIDEyMC4wCg==",
+          "encoding": "base64",
+          "sha256": "0e2d77be709052c6b46d40f01fec02750b8d27b90e87ff521f813f771055ccb3"
+        }
+      },
+      "attemptId": "fixture-attempt-001",
+      "baseCommit": "17680fd2a49cad800ca937bedde73481b3c8b5fc",
+      "beforeHash": "60efeb1c489e9762e7d6b11af882bd353509d4612b4b616b8db6280de3146524",
+      "checks": {
+        "cancelled": 0,
+        "failed": 0,
+        "passed": 1,
+        "skipped": 0,
+        "tests": 1,
+        "todo": 0
+      },
+      "coordinatorId": "max-prime",
+      "cwd": "fixture-root",
+      "effectiveExpiry": "2026-01-01T00:00:29.000Z",
+      "environment": {
+        "executableHash": "7f8cc8103d1967a9de01ffd753c66d8e0b0bb05a41e56dcc89f4093de1c30c2a",
+        "nodeVersion": "synthetic-24",
+        "platform": "win32"
+      },
+      "executionWitnessId": "test-only.worker.witness",
+      "executions": 1,
+      "exitCode": 0,
+      "failures": [],
+      "finishedAt": "2026-01-01T00:00:01.500Z",
+      "grantHash": "5ac309cef15687983ed77e4493e37e9df01664bd47f6de1f49a1bde8ab6584fd",
+      "idempotencyKey": "foreman-v1-vector-001",
+      "isolation": {
+        "externalState": true,
+        "fixedRunner": true,
+        "isolated": true,
+        "modelToolsAbsent": true,
+        "networkDenied": true,
+        "noCredentials": true,
+        "providerCounters": true,
+        "readOnly": true,
+        "treeControl": true
+      },
+      "leaseEpoch": 1,
+      "missionId": "fixture-mission-001",
+      "noChange": true,
+      "paidCostMicrousd": 0,
+      "policyDigest": "adb66d76030490945cbb6be71fc31b1a5a56022da680e5ec8fef15db18fbe19a",
+      "policyVersion": "foreman-readonly-no-inference-1",
+      "providerCalls": 0,
+      "requestHash": "04d918682a9ef227c4cc4ffd7fbd1d3ce3d713b980a573de80fc9dda00a9df51",
+      "resources": {
+        "cpuMicros": 1234,
+        "elapsedMs": 500,
+        "peakRamBytes": 1048576
+      },
+      "runner": "node",
+      "runnerManifestHash": "f1614f8cf8c36fe0aab55a5d694f5427153326cdcdff761d036a55474e7a9b3c",
+      "scopeClean": true,
+      "signal": null,
+      "sourceSequence": 3,
+      "startedAt": "2026-01-01T00:00:01.000Z",
+      "stderrTruncated": false,
+      "stdoutTruncated": false,
+      "stepId": "fixture-check-001",
+      "taskId": "synthetic-b-001",
+      "timedOut": false,
+      "tokens": 0,
+      "treeStoppedAt": "2026-01-01T00:00:01.600Z",
+      "workerId": "machine_b"
+    },
+    "stderr": "",
+    "stdout": "TAP version 13\n# Subtest: fixture adds two integers\nok 1 - fixture adds two integers\n  ---\n  duration_ms: 1.234\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 120.0\n"
+  }
+}

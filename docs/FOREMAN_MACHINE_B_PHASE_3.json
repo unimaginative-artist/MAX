@@ -1,0 +1,273 @@
+{
+  "documentType": "offline-only-never-submit",
+  "protocolVersion": 2,
+  "schemaVersion": 1,
+  "coordinatorId": "max-prime",
+  "workerId": "machine_b",
+  "dispatchAllowed": false,
+  "executionAllowed": false,
+  "sourceReportHash": "d0858944df21d7f8ec9ddb71e4966316c9a206ead31125041558f274a49e0008",
+  "admissionHash": "9a22024b344464d87a8f318960442dbce30c800ca7a05cd8477034a2bb73265c",
+  "grantHash": "5ac309cef15687983ed77e4493e37e9df01664bd47f6de1f49a1bde8ab6584fd",
+  "requestHash": "04d918682a9ef227c4cc4ffd7fbd1d3ce3d713b980a573de80fc9dda00a9df51",
+  "profileHash": "c2d3e3e498d39514b54104f430df87cb193e0ccdaa76ad373ff40a16ee281300",
+  "effectiveExpiry": "2026-01-01T00:00:29.000Z",
+  "replay": {
+    "sameIdentity": true,
+    "duplicate": true,
+    "expiryUnchanged": true
+  },
+  "afterRestart": {
+    "status": "outcome_unknown",
+    "reason": "RESTART_RECONCILE",
+    "sourceSequence": 2
+  },
+  "windows": [
+    {
+      "ms": 0,
+      "safeCutoff": 29000,
+      "sufficient": true,
+      "originalSnapshotReason": "ELIGIBLE_SIMULATION",
+      "dispatchAllowed": false
+    },
+    {
+      "ms": 10999,
+      "safeCutoff": 29000,
+      "sufficient": true,
+      "originalSnapshotReason": "OFFER",
+      "dispatchAllowed": false
+    },
+    {
+      "ms": 11000,
+      "safeCutoff": 29000,
+      "sufficient": true,
+      "originalSnapshotReason": "OFFER",
+      "dispatchAllowed": false
+    },
+    {
+      "ms": 11001,
+      "safeCutoff": 29000,
+      "sufficient": false,
+      "originalSnapshotReason": "OFFER",
+      "dispatchAllowed": false
+    },
+    {
+      "ms": 29000,
+      "safeCutoff": 29000,
+      "sufficient": false,
+      "originalSnapshotReason": "OFFER",
+      "dispatchAllowed": false
+    },
+    {
+      "ms": 60000,
+      "safeCutoff": 29000,
+      "sufficient": false,
+      "originalSnapshotReason": "CLOCK",
+      "dispatchAllowed": false
+    }
+  ],
+  "negatives": [
+    {
+      "name": "peer.authentication",
+      "field": "peer.authenticated",
+      "value": false,
+      "reason": "PEER_DENIED"
+    },
+    {
+      "name": "wrong role",
+      "field": "peer.role",
+      "value": "worker",
+      "reason": "PEER_DENIED"
+    },
+    {
+      "name": "wrong worker",
+      "field": "peer.localId",
+      "value": "other",
+      "reason": "PEER_DENIED"
+    },
+    {
+      "name": "wrong owner",
+      "field": "peer.nodeId",
+      "value": "other",
+      "reason": "PEER_DENIED"
+    },
+    {
+      "name": "untrusted peer",
+      "field": "peer.trusted",
+      "value": false,
+      "reason": "PEER_DENIED"
+    },
+    {
+      "name": "changed header",
+      "field": "headers.X-Max-Node-Id",
+      "value": "other",
+      "reason": "HEADER_BINDING"
+    },
+    {
+      "name": "changed key",
+      "field": "headers.Idempotency-Key",
+      "value": "other",
+      "reason": "HEADER_BINDING"
+    },
+    {
+      "name": "key revoked",
+      "field": "pin.revoked",
+      "value": true,
+      "reason": "UNTRUSTED_KEY"
+    },
+    {
+      "name": "wrong role pin",
+      "field": "pin.role",
+      "value": "decision",
+      "reason": "UNTRUSTED_KEY"
+    },
+    {
+      "name": "stale key",
+      "field": "pin.until",
+      "value": 1767225600000,
+      "reason": "UNTRUSTED_KEY"
+    },
+    {
+      "name": "wrong key material",
+      "field": "pin.publicKeyHex",
+      "value": "29acbae141bccaf0b22e1a94d34d0bc7361e526d0bfe12c89794bc9322966dd7",
+      "reason": "SIGNATURE"
+    },
+    {
+      "name": "changed policy",
+      "field": "body.foreman.policy.inferenceAllowed",
+      "value": true,
+      "reason": "POLICY_HASH"
+    },
+    {
+      "name": "changed epoch",
+      "field": "body.foreman.leaseEpoch",
+      "value": 2,
+      "reason": "REQUEST_HASH"
+    },
+    {
+      "name": "changed runner",
+      "field": "manifest.runner",
+      "value": "other",
+      "reason": "GRANT_BINDING"
+    },
+    {
+      "name": "registration mismatch",
+      "field": "snapshot.registration.id",
+      "value": "not-b",
+      "reason": "IDENTITY"
+    },
+    {
+      "name": "registration downgrade",
+      "field": "snapshot.registration.protocol",
+      "value": 1,
+      "reason": "CAPABILITY"
+    },
+    {
+      "name": "missing advertised feature",
+      "field": "snapshot.registration.features",
+      "value": [],
+      "reason": "CAPABILITY"
+    },
+    {
+      "name": "missing live kind",
+      "field": "snapshot.live.kinds",
+      "value": [
+        "reason"
+      ],
+      "reason": "CAPABILITY"
+    },
+    {
+      "name": "missing live feature",
+      "field": "snapshot.live.features",
+      "value": [
+        "localOnly"
+      ],
+      "reason": "CAPABILITY"
+    },
+    {
+      "name": "live version",
+      "field": "snapshot.live.schema",
+      "value": 2,
+      "reason": "CAPABILITY"
+    },
+    {
+      "name": "changed policy digest",
+      "field": "snapshot.live.policyDigest",
+      "value": "other",
+      "reason": "CAPABILITY"
+    },
+    {
+      "name": "stale readiness",
+      "field": "snapshot.live.ready",
+      "value": false,
+      "reason": "RUNNER_UNAVAILABLE"
+    },
+    {
+      "name": "missing isolation",
+      "field": "snapshot.live.noInference",
+      "value": false,
+      "reason": "RUNNER_UNAVAILABLE"
+    },
+    {
+      "name": "future registration",
+      "field": "snapshot.registration.observedMs",
+      "value": 1,
+      "reason": "STALE_DISCOVERY"
+    },
+    {
+      "name": "consumed offer",
+      "field": "snapshot.offer.offerConsumed",
+      "value": true,
+      "reason": "OFFER"
+    },
+    {
+      "name": "slot exhausted",
+      "field": "snapshot.offer.freeSlots",
+      "value": 0,
+      "reason": "CAPACITY"
+    },
+    {
+      "name": "authority replaced",
+      "field": "snapshot.offer.leadershipOwner",
+      "value": "other",
+      "reason": "LEADERSHIP"
+    },
+    {
+      "name": "network permitted",
+      "field": "snapshot.offer.networkDenied",
+      "value": false,
+      "reason": "ISOLATION"
+    },
+    {
+      "name": "clock uncertainty",
+      "field": "snapshot.offer.uncertaintyMs",
+      "value": 1001,
+      "reason": "CLOCK"
+    },
+    {
+      "name": "paused",
+      "field": "snapshot.paused",
+      "value": true,
+      "reason": "PAUSED"
+    },
+    {
+      "name": "partition",
+      "field": "snapshot.connected",
+      "value": false,
+      "reason": "PARTITION"
+    },
+    {
+      "name": "live mode",
+      "field": "snapshot.mode",
+      "value": "live",
+      "reason": "OFFLINE_ONLY"
+    },
+    {
+      "name": "profile altered",
+      "field": "profile.operational",
+      "value": true,
+      "reason": "PROFILE"
+    }
+  ]
+}

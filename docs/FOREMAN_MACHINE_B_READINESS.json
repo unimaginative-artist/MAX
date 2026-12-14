@@ -1,0 +1,87 @@
+{
+  "documentType": "review_only_never_submit",
+  "contractCandidate": "0.2",
+  "source": "Authenticated GET /api/swarm/status on each node, observed by B. Historical snapshot only.",
+  "coordinator": {
+    "observedAt": "2026-12-12T23:14:24.335Z",
+    "nodeId": "max-prime",
+    "role": "coordinator",
+    "ready": true,
+    "protocolVersion": 2,
+    "capabilities": [
+      "reason",
+      "verify",
+      "swarm",
+      "soma_improvement"
+    ],
+    "running": 0,
+    "maxConcurrent": 1,
+    "cloudAllowed": true,
+    "foreman": null,
+    "leader": {
+      "nodeId": "max-prime",
+      "expiresAt": "2026-12-12T10:06:15.448Z"
+    },
+    "registered": [
+      "reason",
+      "verify",
+      "soma_improvement"
+    ]
+  },
+  "worker": {
+    "observedAt": "2026-12-12T23:14:24.332Z",
+    "nodeId": "machine_b",
+    "role": "worker",
+    "ready": true,
+    "protocolVersion": 2,
+    "capabilities": [
+      "reason",
+      "verify",
+      "swarm",
+      "soma_improvement"
+    ],
+    "running": 0,
+    "maxConcurrent": 1,
+    "cloudAllowed": true,
+    "foreman": null,
+    "leader": {
+      "nodeId": "max-BEAR",
+      "expiresAt": "2026-10-19T23:58:34.076Z"
+    },
+    "registered": null
+  },
+  "negotiation": {
+    "status": "blocked",
+    "schemaVersion": null,
+    "requiredFeatures": [
+      "requestBinding",
+      "leaseEpoch",
+      "localOnly",
+      "evidenceV1"
+    ],
+    "commonRegisteredKinds": [
+      "reason",
+      "verify",
+      "soma_improvement"
+    ],
+    "pilotKind": "verify",
+    "policyDigest": null,
+    "authorityExpiresAt": null,
+    "capacityOffer": null,
+    "noInferenceEnforced": null,
+    "providerCalls": null,
+    "paidCostMicrousd": null,
+    "dispatchAllowed": false,
+    "executionAllowed": false,
+    "deploymentAllowed": false,
+    "controlsEnabled": false,
+    "reasons": [
+      "FOREMAN_FEATURES_UNCONFIRMED",
+      "NO_INFERENCE_POLICY_UNVERIFIED",
+      "LEADERSHIP_EXPIRED",
+      "NO_FRESH_RESOURCE_OFFER",
+      "PEER_IDENTITY_BINDING_UNCONFIRMED",
+      "JOINT_AGREEMENT_PENDING"
+    ]
+  }
+}

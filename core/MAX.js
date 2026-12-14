@@ -116,6 +116,7 @@ import { stripLeakedPromptContext, stripStageDirections } from './TextSanitizer.
 import { sanitizeDiscordReply } from './DiscordReplySanitizer.js';
 import { transformProse } from './TextSanitizer.js';
 import { capabilitiesSummary } from './CapabilitiesSummary.js';
+import { scopedCall, runEngineering, engineering } from './EngineeringWorkspace.js';
 import { codingVerification, commandSucceeded, receiptInput, recordRecovery, unresolvedFailure, toolFeedback } from './CodingVerification.js';
 import { canRunInlineTool } from './ExecutionSafety.js';
 import { VerifiedKnowledge } from './VerifiedKnowledge.js';
@@ -412,6 +413,8 @@ export class MAX extends EventEmitter {
             const resolved = this.tools.resolveCall(toolName, action);
             if (!resolved.success) return { success: false, error: resolved.error };
 
+            try { params = scopedCall(resolved.toolName, resolved.action, params); }
+            catch (err) { return { success:false, blocked:true, error:err.message }; }
             const decision = this.autonomy?.can(resolved.toolName, resolved.action, params, {
                 mode: this.config.mode || this.config.runtimeMode || 'chat'
             });
@@ -950,6 +953,7 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
         if (!this.jobStore) {
             this.jobStore = new ExecutionJobStore();
         }
+        this.goals.jobStore = this.jobStore;
         if (!this.executionReporter) {
             this.executionReporter = new ExecutionReporter(this, this.jobStore);
         }
@@ -2378,9 +2382,12 @@ Actions:
         heartbeatTimer?.unref();
         let agenticRes;
         try {
-            agenticRes = await this.executeAgenticThink(task, {
+            const execute = () => this.executeAgenticThink(task, {
                 ...options, jobId, environment, visibility, source, origin, goal: goalId, mode
             });
+            agenticRes = mode === 'modify' && this._autonomyPolicyInstalled && !engineering.getStore()
+                ? await runEngineering(this,this.workspaceRoot || process.cwd(),{title:task},execute)
+                : await execute();
         } catch (err) {
             const partial = jobId ? this.jobStore?.getJob(jobId) : null;
             agenticRes = { success: false, state: 'failed', summary: err.message, error: err.message,
@@ -2492,6 +2499,7 @@ Actions:
                     toolResults,
                     verification: {
                         passed: passedVerification,
+                        promoted: agenticRes.verification?.promoted,
                         changedFiles: codingChecks.changedFiles,
                         checks: codingChecks.checks,
                         ...(verificationReason ? { reason: verificationReason } : {})

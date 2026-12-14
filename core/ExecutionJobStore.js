@@ -91,6 +91,7 @@ export class ExecutionJobStore {
             );
 
             CREATE INDEX IF NOT EXISTS idx_execution_jobs_status ON execution_jobs(status, updated_at);
+            CREATE INDEX IF NOT EXISTS idx_execution_task_history ON execution_jobs(task, updated_at);
             CREATE INDEX IF NOT EXISTS idx_execution_jobs_goal ON execution_jobs(goal_id);
 
             CREATE TABLE IF NOT EXISTS notification_outbox (

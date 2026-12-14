@@ -29,9 +29,10 @@ export class SentinelLoop {
         const findings = [];
         const filesToScan = await this._getChangedFiles(max);
 
+        if (!filesToScan) return {success:false,summary:'Unable to inspect files'};
         if (filesToScan.length === 0) {
             console.log(`[SentinelLoop] ✨ No new files to scan.`);
-            return { success: true, summary: 'No changes detected' };
+            return { success: true, summary: 'No changes detected', toolResults:[{tool:'sentinel',action:'scan',success:true,result:{files:0}}] };
         }
 
         agentLoop?.emit('progress', { goal: 'Sentinel', step: 1, total: 3, action: `Checking ${filesToScan.length} files for syntax/imports` });
@@ -81,20 +82,20 @@ export class SentinelLoop {
             result: summary + (findings.length > 0 ? `\n\n${findings.map(f => `• ${f.file}: ${f.smell}`).join('\n')}` : '')
         });
 
-        return { goal: 'Sentinel', success: true, summary };
+        return { goal: 'Sentinel', success: true, summary, toolResults:[{tool:'sentinel',action:'scan',success:true,result:{files:filesToScan.length,findings:findings.length}}] };
     }
 
     async _getChangedFiles(max) {
         try {
             // Use git to find files changed in the last 24h or since last commit
             const res = await max.tools.execute('shell', 'run', { command: 'git diff --name-only HEAD' });
-            if (res.success && res.stdout) {
+            if (res.success && typeof res.stdout === 'string') {
                 return res.stdout.split('\n').filter(f => f.trim() && f.endsWith('.js'));
             }
             // Fallback: list all js files in core and tools (limited)
             const list = await max.tools.execute('file', 'list', { dir: 'core', recursive: true });
-            return (list.files || []).slice(0, 10);
-        } catch { return []; }
+            return list.success === false ? null : list.files?.slice(0,10);
+        } catch { return null; }
     }
 
     async _checkSyntax(filePath, max) {

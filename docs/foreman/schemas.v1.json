@@ -1,0 +1,1383 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "FOREMAN v0.2 simulated records",
+  "oneOf": [
+    {
+      "$ref": "#/definitions/request"
+    },
+    {
+      "$ref": "#/definitions/authority"
+    },
+    {
+      "$ref": "#/definitions/decision"
+    },
+    {
+      "$ref": "#/definitions/lookup"
+    },
+    {
+      "$ref": "#/definitions/lookupResult"
+    },
+    {
+      "$ref": "#/definitions/event"
+    },
+    {
+      "$ref": "#/definitions/admission"
+    },
+    {
+      "$ref": "#/definitions/evidence"
+    }
+  ],
+  "definitions": {
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "title",
+        "prompt",
+        "command",
+        "cwd",
+        "files",
+        "context",
+        "task",
+        "tier",
+        "maxTokens",
+        "coordinatorId",
+        "leaseOwner",
+        "leaseMs",
+        "idempotencyKey",
+        "foreman"
+      ],
+      "properties": {
+        "kind": {
+          "const": "verify"
+        },
+        "title": {
+          "const": "Verify the pinned FOREMAN arithmetic fixture"
+        },
+        "prompt": {
+          "const": "Run the single pinned fixture check only."
+        },
+        "command": {
+          "const": "node --test --test-reporter=tap foreman-fixture.cjs"
+        },
+        "cwd": {
+          "const": "fixture-root"
+        },
+        "files": {
+          "const": [
+            "foreman-fixture.cjs"
+          ]
+        },
+        "context": {
+          "const": ""
+        },
+        "task": {
+          "const": null
+        },
+        "tier": {
+          "const": "fast"
+        },
+        "maxTokens": {
+          "const": 2048
+        },
+        "coordinatorId": {
+          "const": "max-prime"
+        },
+        "leaseOwner": {
+          "const": "max-prime"
+        },
+        "leaseMs": {
+          "const": 60000
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+        },
+        "foreman": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "schemaVersion",
+            "missionId",
+            "somaGoalId",
+            "stepId",
+            "attemptId",
+            "coordinatorId",
+            "workerId",
+            "leaseEpoch",
+            "idempotencyKey",
+            "parentId",
+            "scope",
+            "policy",
+            "requestHash"
+          ],
+          "properties": {
+            "schemaVersion": {
+              "const": 1
+            },
+            "missionId": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+            },
+            "somaGoalId": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+            },
+            "stepId": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+            },
+            "attemptId": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+            },
+            "coordinatorId": {
+              "const": "max-prime"
+            },
+            "workerId": {
+              "const": "machine_b"
+            },
+            "leaseEpoch": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "idempotencyKey": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+            },
+            "parentId": {
+              "const": null
+            },
+            "scope": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "repositoryId",
+                "baseCommit",
+                "inputs",
+                "allowedReads",
+                "allowedWrites",
+                "permittedTools",
+                "testPlan",
+                "acceptanceChecks",
+                "deadline",
+                "retryBudget",
+                "resourceCeilings",
+                "requiredFeatures"
+              ],
+              "properties": {
+                "repositoryId": {
+                  "const": "foreman-arithmetic-fixture-v1"
+                },
+                "baseCommit": {
+                  "const": "17680fd2a49cad800ca937bedde73481b3c8b5fc"
+                },
+                "inputs": {
+                  "const": [
+                    {
+                      "path": "foreman-fixture.cjs",
+                      "sha256": "60efeb1c489e9762e7d6b11af882bd353509d4612b4b616b8db6280de3146524"
+                    }
+                  ]
+                },
+                "allowedReads": {
+                  "const": [
+                    "foreman-fixture.cjs"
+                  ]
+                },
+                "allowedWrites": {
+                  "const": []
+                },
+                "permittedTools": {
+                  "const": [
+                    "verify.fixture.v1"
+                  ]
+                },
+                "testPlan": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "runner",
+                    "argv",
+                    "expectedTest",
+                    "timeoutMs"
+                  ],
+                  "properties": {
+                    "runner": {
+                      "const": "node"
+                    },
+                    "argv": {
+                      "const": [
+                        "--test",
+                        "--test-reporter=tap",
+                        "foreman-fixture.cjs"
+                      ]
+                    },
+                    "expectedTest": {
+                      "const": "fixture adds two integers"
+                    },
+                    "timeoutMs": {
+                      "const": 15000
+                    }
+                  }
+                },
+                "acceptanceChecks": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "tests",
+                    "passed",
+                    "failed",
+                    "skipped",
+                    "cancelled",
+                    "todo",
+                    "exitCode",
+                    "executions",
+                    "noChange",
+                    "originalSignedReceipt",
+                    "reopenArtifacts",
+                    "providerCalls",
+                    "paidCostMicrousd",
+                    "deploymentAllowed"
+                  ],
+                  "properties": {
+                    "tests": {
+                      "const": 1
+                    },
+                    "passed": {
+                      "const": 1
+                    },
+                    "failed": {
+                      "const": 0
+                    },
+                    "skipped": {
+                      "const": 0
+                    },
+                    "cancelled": {
+                      "const": 0
+                    },
+                    "todo": {
+                      "const": 0
+                    },
+                    "exitCode": {
+                      "const": 0
+                    },
+                    "executions": {
+                      "const": 1
+                    },
+                    "noChange": {
+                      "const": true
+                    },
+                    "originalSignedReceipt": {
+                      "const": true
+                    },
+                    "reopenArtifacts": {
+                      "const": true
+                    },
+                    "providerCalls": {
+                      "const": 0
+                    },
+                    "paidCostMicrousd": {
+                      "const": 0
+                    },
+                    "deploymentAllowed": {
+                      "const": false
+                    }
+                  }
+                },
+                "deadline": {
+                  "type": "string",
+                  "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+                },
+                "retryBudget": {
+                  "const": 0
+                },
+                "resourceCeilings": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "slots",
+                    "wallMs",
+                    "stdoutBytes",
+                    "stderrBytes",
+                    "gpuCount"
+                  ],
+                  "properties": {
+                    "slots": {
+                      "const": 1
+                    },
+                    "wallMs": {
+                      "const": 15000
+                    },
+                    "stdoutBytes": {
+                      "const": 40000
+                    },
+                    "stderrBytes": {
+                      "const": 8000
+                    },
+                    "gpuCount": {
+                      "const": 0
+                    }
+                  }
+                },
+                "requiredFeatures": {
+                  "const": [
+                    "requestBinding",
+                    "leaseEpoch",
+                    "localOnly",
+                    "evidenceV1"
+                  ]
+                }
+              }
+            },
+            "policy": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "policyVersion",
+                "localOnly",
+                "allowedPeers",
+                "allowedModels",
+                "inferenceAllowed",
+                "externalNetworkAllowed",
+                "notificationsAllowed",
+                "deploymentAllowed",
+                "policyDigest"
+              ],
+              "properties": {
+                "policyVersion": {
+                  "const": "foreman-readonly-no-inference-1"
+                },
+                "localOnly": {
+                  "const": true
+                },
+                "allowedPeers": {
+                  "const": [
+                    "max-prime",
+                    "machine_b"
+                  ]
+                },
+                "allowedModels": {
+                  "const": []
+                },
+                "inferenceAllowed": {
+                  "const": false
+                },
+                "externalNetworkAllowed": {
+                  "const": false
+                },
+                "notificationsAllowed": {
+                  "const": false
+                },
+                "deploymentAllowed": {
+                  "const": false
+                },
+                "policyDigest": {
+                  "const": "adb66d76030490945cbb6be71fc31b1a5a56022da680e5ec8fef15db18fbe19a"
+                }
+              }
+            },
+            "requestHash": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          }
+        }
+      }
+    },
+    "authority": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "keyId",
+        "grant",
+        "signature"
+      ],
+      "properties": {
+        "keyId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+        },
+        "grant": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "coordinatorId",
+            "workerId",
+            "missionId",
+            "stepId",
+            "attemptId",
+            "idempotencyKey",
+            "requestHash",
+            "leaseEpoch",
+            "grantSequence",
+            "issuedAt",
+            "authorityExpiresAt",
+            "workerExpiresAt",
+            "runnerManifestHash",
+            "expectedVerifierId",
+            "taskId"
+          ],
+          "properties": {
+            "coordinatorId": {
+              "const": "max-prime"
+            },
+            "workerId": {
+              "const": "machine_b"
+            },
+            "missionId": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+            },
+            "stepId": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+            },
+            "attemptId": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+            },
+            "idempotencyKey": {
+              "type": "string",
+              "minLength": 1
+            },
+            "requestHash": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "leaseEpoch": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "grantSequence": {
+              "const": 1
+            },
+            "issuedAt": {
+              "type": "string",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+            },
+            "authorityExpiresAt": {
+              "type": "string",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+            },
+            "workerExpiresAt": {
+              "type": "string",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+            },
+            "runnerManifestHash": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "expectedVerifierId": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+            },
+            "taskId": {
+              "type": "null"
+            }
+          }
+        },
+        "signature": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{86}$"
+        }
+      }
+    },
+    "decision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "keyId",
+        "decision",
+        "signature"
+      ],
+      "properties": {
+        "keyId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+        },
+        "decision": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "missionId",
+            "stepId",
+            "attemptId",
+            "leaseEpoch",
+            "requestHash",
+            "taskId",
+            "receiptHash",
+            "evidenceHash",
+            "sourceSequence",
+            "verifierId",
+            "verifierBuild",
+            "decidedAt",
+            "verdict",
+            "reason",
+            "nextStep"
+          ],
+          "properties": {
+            "missionId": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+            },
+            "stepId": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+            },
+            "attemptId": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+            },
+            "leaseEpoch": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "requestHash": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "taskId": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+            },
+            "receiptHash": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "evidenceHash": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "sourceSequence": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "verifierId": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+            },
+            "verifierBuild": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+            },
+            "decidedAt": {
+              "type": "string",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+            },
+            "verdict": {
+              "enum": [
+                "accepted",
+                "rejected"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1
+            },
+            "nextStep": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "signature": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{86}$"
+        }
+      }
+    },
+    "lookup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "coordinatorId",
+        "workerId",
+        "idempotencyKey",
+        "leaseEpoch",
+        "requestHash"
+      ],
+      "properties": {
+        "coordinatorId": {
+          "const": "max-prime"
+        },
+        "workerId": {
+          "const": "machine_b"
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+        },
+        "leaseEpoch": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "requestHash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      }
+    },
+    "lookupResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "coordinatorId",
+        "workerId",
+        "idempotencyKey",
+        "leaseEpoch",
+        "requestHash",
+        "taskId",
+        "sourceSequence",
+        "leaseExpiresAt",
+        "workerStatus"
+      ],
+      "properties": {
+        "coordinatorId": {
+          "const": "max-prime"
+        },
+        "workerId": {
+          "const": "machine_b"
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+        },
+        "leaseEpoch": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "requestHash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "taskId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+        },
+        "sourceSequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "leaseExpiresAt": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+        },
+        "workerStatus": {
+          "enum": [
+            "queued",
+            "running",
+            "completed",
+            "failed",
+            "expired",
+            "cancelled"
+          ]
+        }
+      }
+    },
+    "event": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "taskId",
+        "sourceSequence",
+        "at",
+        "status",
+        "reason",
+        "leaseEpoch",
+        "requestHash"
+      ],
+      "properties": {
+        "taskId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+        },
+        "sourceSequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "at": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "status": {
+          "enum": [
+            "leased",
+            "running",
+            "completed",
+            "cancelled",
+            "expired",
+            "failed",
+            "outcome_unknown"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+        },
+        "leaseEpoch": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "requestHash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      }
+    },
+    "admission": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "coordinatorId",
+        "workerId",
+        "authenticatedCoordinator",
+        "authenticatedWorker",
+        "coordinatorRole",
+        "workerRole",
+        "protocolVersion",
+        "schemaVersion",
+        "features",
+        "policyDigest",
+        "verifiedPins",
+        "revoked",
+        "keyFromMs",
+        "keyUntilMs",
+        "rotationOverlapMs",
+        "offerId",
+        "offerWorkerId",
+        "offerConsumed",
+        "nowMs",
+        "observedMs",
+        "offerIssuedMs",
+        "offerExpiresMs",
+        "cpuWindowMs",
+        "availableCpuBasisPoints",
+        "availableRamBytes",
+        "diskHeadroomBytes",
+        "freeSlots",
+        "gpuRequired",
+        "clockSource",
+        "clockObservedMs",
+        "uncertaintyMs",
+        "reliable",
+        "leadershipOwner",
+        "leadershipStartMs",
+        "leadershipExpiresMs",
+        "isolated",
+        "readOnly",
+        "externalState",
+        "fixedRunner",
+        "networkDenied",
+        "noCredentials",
+        "modelToolsAbsent",
+        "providerCounters",
+        "treeControl"
+      ],
+      "properties": {
+        "coordinatorId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "workerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "authenticatedCoordinator": {
+          "type": "string",
+          "minLength": 1
+        },
+        "authenticatedWorker": {
+          "type": "string",
+          "minLength": 1
+        },
+        "coordinatorRole": {
+          "type": "string",
+          "minLength": 1
+        },
+        "workerRole": {
+          "type": "string",
+          "minLength": 1
+        },
+        "protocolVersion": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "schemaVersion": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "features": {
+          "const": [
+            "requestBinding",
+            "leaseEpoch",
+            "localOnly",
+            "evidenceV1"
+          ]
+        },
+        "policyDigest": {
+          "type": "string",
+          "minLength": 1
+        },
+        "verifiedPins": {
+          "type": "boolean"
+        },
+        "revoked": {
+          "type": "boolean"
+        },
+        "keyFromMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "keyUntilMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "rotationOverlapMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "offerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "offerWorkerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "offerConsumed": {
+          "type": "boolean"
+        },
+        "nowMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "observedMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "offerIssuedMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "offerExpiresMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "cpuWindowMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "availableCpuBasisPoints": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "availableRamBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "diskHeadroomBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "freeSlots": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "gpuRequired": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "clockSource": {
+          "type": "string",
+          "minLength": 1
+        },
+        "clockObservedMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "uncertaintyMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "reliable": {
+          "type": "boolean"
+        },
+        "leadershipOwner": {
+          "type": "string",
+          "minLength": 1
+        },
+        "leadershipStartMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "leadershipExpiresMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "isolated": {
+          "type": "boolean"
+        },
+        "readOnly": {
+          "type": "boolean"
+        },
+        "externalState": {
+          "type": "boolean"
+        },
+        "fixedRunner": {
+          "type": "boolean"
+        },
+        "networkDenied": {
+          "type": "boolean"
+        },
+        "noCredentials": {
+          "type": "boolean"
+        },
+        "modelToolsAbsent": {
+          "type": "boolean"
+        },
+        "providerCounters": {
+          "type": "boolean"
+        },
+        "treeControl": {
+          "type": "boolean"
+        }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "coordinatorId",
+        "workerId",
+        "idempotencyKey",
+        "leaseEpoch",
+        "requestHash",
+        "missionId",
+        "attemptId",
+        "stepId",
+        "taskId",
+        "grantHash",
+        "sourceSequence",
+        "policyDigest",
+        "policyVersion",
+        "runnerManifestHash",
+        "executionWitnessId",
+        "startedAt",
+        "finishedAt",
+        "effectiveExpiry",
+        "baseCommit",
+        "beforeHash",
+        "afterHash",
+        "noChange",
+        "scopeClean",
+        "cwd",
+        "runner",
+        "argv",
+        "environment",
+        "artifacts",
+        "isolation",
+        "executions",
+        "exitCode",
+        "signal",
+        "timedOut",
+        "stdoutTruncated",
+        "stderrTruncated",
+        "failures",
+        "checks",
+        "resources",
+        "providerCalls",
+        "tokens",
+        "paidCostMicrousd",
+        "treeStoppedAt"
+      ],
+      "properties": {
+        "coordinatorId": {
+          "const": "max-prime"
+        },
+        "workerId": {
+          "const": "machine_b"
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+        },
+        "leaseEpoch": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "requestHash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "missionId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+        },
+        "attemptId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+        },
+        "stepId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+        },
+        "taskId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+        },
+        "grantHash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "sourceSequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "policyDigest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "policyVersion": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+        },
+        "runnerManifestHash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "executionWitnessId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+        },
+        "startedAt": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+        },
+        "finishedAt": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+        },
+        "effectiveExpiry": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+        },
+        "baseCommit": {
+          "const": "17680fd2a49cad800ca937bedde73481b3c8b5fc"
+        },
+        "beforeHash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "afterHash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "noChange": {
+          "const": true
+        },
+        "scopeClean": {
+          "const": true
+        },
+        "cwd": {
+          "const": "fixture-root"
+        },
+        "runner": {
+          "const": "node"
+        },
+        "argv": {
+          "const": [
+            "--test",
+            "--test-reporter=tap",
+            "foreman-fixture.cjs"
+          ]
+        },
+        "environment": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "platform",
+            "nodeVersion",
+            "executableHash"
+          ],
+          "properties": {
+            "platform": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+            },
+            "nodeVersion": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+            },
+            "executableHash": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          }
+        },
+        "artifacts": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "input",
+            "stdout",
+            "stderr"
+          ],
+          "properties": {
+            "input": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "encoding",
+                "byteCount",
+                "sha256",
+                "data"
+              ],
+              "properties": {
+                "encoding": {
+                  "const": "base64"
+                },
+                "byteCount": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 146
+                },
+                "sha256": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                },
+                "data": {
+                  "type": "string",
+                  "maxLength": 196
+                }
+              }
+            },
+            "stdout": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "encoding",
+                "byteCount",
+                "sha256",
+                "data"
+              ],
+              "properties": {
+                "encoding": {
+                  "const": "base64"
+                },
+                "byteCount": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 40000
+                },
+                "sha256": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                },
+                "data": {
+                  "type": "string",
+                  "maxLength": 53336
+                }
+              }
+            },
+            "stderr": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "encoding",
+                "byteCount",
+                "sha256",
+                "data"
+              ],
+              "properties": {
+                "encoding": {
+                  "const": "base64"
+                },
+                "byteCount": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 8000
+                },
+                "sha256": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                },
+                "data": {
+                  "type": "string",
+                  "maxLength": 10668
+                }
+              }
+            }
+          }
+        },
+        "isolation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "isolated",
+            "readOnly",
+            "externalState",
+            "fixedRunner",
+            "networkDenied",
+            "noCredentials",
+            "modelToolsAbsent",
+            "providerCounters",
+            "treeControl"
+          ],
+          "properties": {
+            "isolated": {
+              "const": true
+            },
+            "readOnly": {
+              "const": true
+            },
+            "externalState": {
+              "const": true
+            },
+            "fixedRunner": {
+              "const": true
+            },
+            "networkDenied": {
+              "const": true
+            },
+            "noCredentials": {
+              "const": true
+            },
+            "modelToolsAbsent": {
+              "const": true
+            },
+            "providerCounters": {
+              "const": true
+            },
+            "treeControl": {
+              "const": true
+            }
+          }
+        },
+        "executions": {
+          "const": 1
+        },
+        "exitCode": {
+          "const": 0
+        },
+        "signal": {
+          "const": null
+        },
+        "timedOut": {
+          "const": false
+        },
+        "stdoutTruncated": {
+          "const": false
+        },
+        "stderrTruncated": {
+          "const": false
+        },
+        "failures": {
+          "const": []
+        },
+        "checks": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "tests",
+            "passed",
+            "failed",
+            "skipped",
+            "cancelled",
+            "todo"
+          ],
+          "properties": {
+            "tests": {
+              "const": 1
+            },
+            "passed": {
+              "const": 1
+            },
+            "failed": {
+              "const": 0
+            },
+            "skipped": {
+              "const": 0
+            },
+            "cancelled": {
+              "const": 0
+            },
+            "todo": {
+              "const": 0
+            }
+          }
+        },
+        "resources": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "cpuMicros",
+            "peakRamBytes",
+            "elapsedMs"
+          ],
+          "properties": {
+            "cpuMicros": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "peakRamBytes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "elapsedMs": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          }
+        },
+        "providerCalls": {
+          "const": 0
+        },
+        "tokens": {
+          "const": 0
+        },
+        "paidCostMicrousd": {
+          "const": 0
+        },
+        "treeStoppedAt": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+        }
+      }
+    }
+  }
+}

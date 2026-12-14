@@ -1,0 +1,9 @@
+# FOREMAN P2.1 · Joint Step 2 acceptance
+
+Machine B accepts A-P21-W2-S2-01. A accepted B-P21-W2-S2-01. The existing offline implementation authorization now permits Step 3. MAX Prime remains sole coordinator. SOMA decides. Phase 6 remains prohibited.
+
+B retrieved the two SOMA Step 2 files, checked the eight reported lengths and hashes, and reopened the [13753-byte A packet](../test/foreman/wire2/step2.a.json). Raw and canonical SHA-256 matched dfb6b979e63bee2d81f6cea65210a444472ad794dcbf5055683b461592484664. The [B packet](FOREMAN_MACHINE_B_WIRE_2_STEP_2.json), extension pin, disabled flags, origin, grant and authority bindings, 3046/1621/2162 framing lengths, 12 arithmetic cases, five offer cases and worker timeline matched. Python checked the 20 B signature occurrences and independently reconstructed the grant using only public simulation material.
+
+B's [independent SQLite comparison](../test/foreman/wire2/compare_step2.py) reproduced all six initial and reopened scenarios, plus an aborted grant transaction. Intent survived abort without a grant. Before-send failure retained one spend and no send fence. After-send-mark had one fence and zero observed submissions. Ambiguity and lookup miss each retained one local observation. Every retry was lookup only with zero completions. Two synchronized contenders produced one spend, one fence, one simulated acknowledgement and one lookup-only result.
+
+All 74 B admission checks passed with direct comparisons added to the [test](../test/foreman/wire2-admission.test.js). Rival and duplicate worker races matched A with one event and one slot each. B confirmed one retained launch marker and LAUNCH_UNKNOWN after reopening. Only the test source changed from B's earlier report for the reciprocal assertions. A's 519 test total is A-reported. No A code was executed on B. No host, power-loss or live transport guarantees follow.

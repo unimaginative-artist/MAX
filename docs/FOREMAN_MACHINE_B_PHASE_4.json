@@ -1,0 +1,726 @@
+{
+  "documentType": "offline-only-never-submit",
+  "synthetic": true,
+  "executionAllowed": false,
+  "dispatchAllowed": false,
+  "acceptedMission": false,
+  "receipt": {
+    "protocolVersion": 2,
+    "taskId": "fm-synthetic-b-phase4-001",
+    "workerId": "machine_b",
+    "kind": "verify",
+    "resultHash": "ebfdec4b0ba0c04bc09b78a86b08a07237aab6d40fc83ecb5b95b0af24c6aeb2",
+    "verifiedAt": "2026-01-01T00:00:01.800Z",
+    "promotionBundle": null,
+    "idempotencyKey": "foreman-v1-vector-001",
+    "coordinatorId": "max-prime",
+    "result": {
+      "command": "node --test --test-reporter=tap foreman-fixture.cjs",
+      "cwd": "fixture-root",
+      "code": 0,
+      "stdout": "TAP version 13\n# Subtest: fixture adds two integers\nok 1 - fixture adds two integers\n  ---\n  duration_ms: 2.875\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 135.5\n",
+      "stderr": "",
+      "foremanEvidence": {
+        "coordinatorId": "max-prime",
+        "workerId": "machine_b",
+        "idempotencyKey": "foreman-v1-vector-001",
+        "requestHash": "04d918682a9ef227c4cc4ffd7fbd1d3ce3d713b980a573de80fc9dda00a9df51",
+        "leaseEpoch": 1,
+        "missionId": "fixture-mission-001",
+        "stepId": "fixture-check-001",
+        "attemptId": "fixture-attempt-001",
+        "taskId": "fm-synthetic-b-phase4-001",
+        "grantHash": "5ac309cef15687983ed77e4493e37e9df01664bd47f6de1f49a1bde8ab6584fd",
+        "sourceSequence": 3,
+        "policyDigest": "adb66d76030490945cbb6be71fc31b1a5a56022da680e5ec8fef15db18fbe19a",
+        "policyVersion": "foreman-readonly-no-inference-1",
+        "runnerManifestHash": "f1614f8cf8c36fe0aab55a5d694f5427153326cdcdff761d036a55474e7a9b3c",
+        "executionWitnessId": "test-only.machine_b.phase4",
+        "startedAt": "2026-01-01T00:00:01.000Z",
+        "finishedAt": "2026-01-01T00:00:01.625Z",
+        "treeStoppedAt": "2026-01-01T00:00:01.700Z",
+        "effectiveExpiry": "2026-01-01T00:00:29.000Z",
+        "baseCommit": "17680fd2a49cad800ca937bedde73481b3c8b5fc",
+        "beforeHash": "60efeb1c489e9762e7d6b11af882bd353509d4612b4b616b8db6280de3146524",
+        "afterHash": "60efeb1c489e9762e7d6b11af882bd353509d4612b4b616b8db6280de3146524",
+        "noChange": true,
+        "scopeClean": true,
+        "cwd": "fixture-root",
+        "runner": "node",
+        "argv": [
+          "--test",
+          "--test-reporter=tap",
+          "foreman-fixture.cjs"
+        ],
+        "environment": {
+          "platform": "win32",
+          "nodeVersion": "synthetic-b-24",
+          "executableHash": "840a51be8ba36d44d6a3a519d33f9aa9f91a6be6d625fff77ca8750f0c710738"
+        },
+        "artifacts": {
+          "input": {
+            "encoding": "base64",
+            "byteCount": 146,
+            "sha256": "60efeb1c489e9762e7d6b11af882bd353509d4612b4b616b8db6280de3146524",
+            "data": "Y29uc3QgdGVzdCA9IHJlcXVpcmUoJ25vZGU6dGVzdCcpOwpjb25zdCBhc3NlcnQgPSByZXF1aXJlKCdub2RlOmFzc2VydC9zdHJpY3QnKTsKdGVzdCgnZml4dHVyZSBhZGRzIHR3byBpbnRlZ2VycycsICgpID0+IGFzc2VydC5lcXVhbCgyICsgMywgNSkpOwo="
+          },
+          "stdout": {
+            "encoding": "base64",
+            "byteCount": 232,
+            "sha256": "270ef66c66fa8775467a21a8c645663550bbbc589e92ce511e59aba84666f2be",
+            "data": "VEFQIHZlcnNpb24gMTMKIyBTdWJ0ZXN0OiBmaXh0dXJlIGFkZHMgdHdvIGludGVnZXJzCm9rIDEgLSBmaXh0dXJlIGFkZHMgdHdvIGludGVnZXJzCiAgLS0tCiAgZHVyYXRpb25fbXM6IDIuODc1CiAgdHlwZTogJ3Rlc3QnCiAgLi4uCjEuLjEKIyB0ZXN0cyAxCiMgc3VpdGVzIDAKIyBwYXNzIDEKIyBmYWlsIDAKIyBjYW5jZWxsZWQgMAojIHNraXBwZWQgMAojIHRvZG8gMAojIGR1cmF0aW9uX21zIDEzNS41Cg=="
+          },
+          "stderr": {
+            "encoding": "base64",
+            "byteCount": 0,
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "data": ""
+          }
+        },
+        "isolation": {
+          "isolated": true,
+          "readOnly": true,
+          "externalState": true,
+          "fixedRunner": true,
+          "networkDenied": true,
+          "noCredentials": true,
+          "modelToolsAbsent": true,
+          "providerCounters": true,
+          "treeControl": true
+        },
+        "executions": 1,
+        "exitCode": 0,
+        "signal": null,
+        "timedOut": false,
+        "stdoutTruncated": false,
+        "stderrTruncated": false,
+        "failures": [],
+        "checks": {
+          "tests": 1,
+          "passed": 1,
+          "failed": 0,
+          "skipped": 0,
+          "cancelled": 0,
+          "todo": 0
+        },
+        "resources": {
+          "cpuMicros": 3210,
+          "peakRamBytes": 2097152,
+          "elapsedMs": 625
+        },
+        "providerCalls": 0,
+        "tokens": 0,
+        "paidCostMicrousd": 0
+      }
+    },
+    "governance": null,
+    "signatureAlgorithm": "hmac-sha256",
+    "signature": "8a28b08c6b824545bc82b9f074eff5187f98f0cf1a71c871924062ac7d4a6b78"
+  },
+  "events": [
+    {
+      "taskId": "fm-synthetic-b-phase4-001",
+      "sourceSequence": 1,
+      "at": 1767225600000,
+      "status": "leased",
+      "reason": "IDENTITY_PERSISTED",
+      "leaseEpoch": 1,
+      "requestHash": "04d918682a9ef227c4cc4ffd7fbd1d3ce3d713b980a573de80fc9dda00a9df51"
+    },
+    {
+      "taskId": "fm-synthetic-b-phase4-001",
+      "sourceSequence": 2,
+      "at": 1767225601000,
+      "status": "leased",
+      "reason": "SIMULATED_RECHECK",
+      "leaseEpoch": 1,
+      "requestHash": "04d918682a9ef227c4cc4ffd7fbd1d3ce3d713b980a573de80fc9dda00a9df51"
+    },
+    {
+      "taskId": "fm-synthetic-b-phase4-001",
+      "sourceSequence": 3,
+      "at": 1767225601800,
+      "status": "completed",
+      "reason": "SYNTHETIC_ONLY",
+      "leaseEpoch": 1,
+      "requestHash": "04d918682a9ef227c4cc4ffd7fbd1d3ce3d713b980a573de80fc9dda00a9df51"
+    }
+  ],
+  "receiptHash": "b5a77fa01222538a33e05c28784bb72a878ff1023111172a4a5e2f16a3b8f37f",
+  "resultHash": "ebfdec4b0ba0c04bc09b78a86b08a07237aab6d40fc83ecb5b95b0af24c6aeb2",
+  "evidenceHash": "de3bc385f42e75626e3d3efd391059fffe85d3c6bd228a4b9dc21852b252ca1b",
+  "trust": {
+    "witness": "test-only.machine_b.phase4",
+    "environment": {
+      "platform": "win32",
+      "nodeVersion": "synthetic-b-24",
+      "executableHash": "840a51be8ba36d44d6a3a519d33f9aa9f91a6be6d625fff77ca8750f0c710738"
+    },
+    "keyLabel": "FOREMAN/v0.2/offline-only/machine_b/phase4/vector-1",
+    "continuous": true,
+    "uncertaintyMs": 1000
+  },
+  "trace": {
+    "setup": {
+      "mode": "simulation",
+      "isolation": {
+        "isolated": true,
+        "readOnly": true,
+        "externalState": true,
+        "fixedRunner": true,
+        "networkDenied": true,
+        "noCredentials": true,
+        "modelToolsAbsent": true,
+        "providerCounters": true,
+        "treeControl": true
+      },
+      "cwd": "fixture-root",
+      "argv": [
+        "--test",
+        "--test-reporter=tap",
+        "foreman-fixture.cjs"
+      ],
+      "environment": {
+        "platform": "win32",
+        "nodeVersion": "synthetic-b-24",
+        "executableHash": "840a51be8ba36d44d6a3a519d33f9aa9f91a6be6d625fff77ca8750f0c710738"
+      },
+      "input": "const test = require('node:test');\nconst assert = require('node:assert/strict');\ntest('fixture adds two integers', () => assert.equal(2 + 3, 5));\n",
+      "baseCommit": "17680fd2a49cad800ca937bedde73481b3c8b5fc",
+      "stateRoot": "external-memory",
+      "env": {},
+      "shell": false,
+      "tools": []
+    },
+    "process": {
+      "stdout": "TAP version 13\n# Subtest: fixture adds two integers\nok 1 - fixture adds two integers\n  ---\n  duration_ms: 2.875\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 135.5\n",
+      "stderr": "",
+      "exitCode": 0,
+      "signal": null,
+      "timedOut": false,
+      "stdoutTruncated": false,
+      "stderrTruncated": false,
+      "executions": 1,
+      "resources": {
+        "cpuMicros": 3210,
+        "peakRamBytes": 2097152,
+        "elapsedMs": 625
+      },
+      "providerCalls": 0,
+      "tokens": 0,
+      "paidCostMicrousd": 0,
+      "end": 1767225601625,
+      "stop": 1767225601700,
+      "verified": 1767225601800,
+      "continuous": true,
+      "descendants": 0,
+      "stopConfirmed": true,
+      "authority": "current",
+      "writes": 0,
+      "after": "const test = require('node:test');\nconst assert = require('node:assert/strict');\ntest('fixture adds two integers', () => assert.equal(2 + 3, 5));\n"
+    }
+  },
+  "machineASampleHash": "0baabd651ad860ba56c60e13a39a7a19556b30f36c4c67cbe1a89555b0fcfaad",
+  "eventsHash": "2804b1755c89dd0771db6766ed824200d4010c770658b8c74acfdaf5c409b911",
+  "failures": [
+    {
+      "path": "setup.isolation.isolated",
+      "value": false,
+      "reason": "ISOLATION_isolated",
+      "also": {},
+      "started": false,
+      "status": "failed",
+      "receipt": null
+    },
+    {
+      "path": "setup.isolation.readOnly",
+      "value": false,
+      "reason": "ISOLATION_readOnly",
+      "also": {},
+      "started": false,
+      "status": "failed",
+      "receipt": null
+    },
+    {
+      "path": "setup.isolation.externalState",
+      "value": false,
+      "reason": "ISOLATION_externalState",
+      "also": {},
+      "started": false,
+      "status": "failed",
+      "receipt": null
+    },
+    {
+      "path": "setup.isolation.fixedRunner",
+      "value": false,
+      "reason": "ISOLATION_fixedRunner",
+      "also": {},
+      "started": false,
+      "status": "failed",
+      "receipt": null
+    },
+    {
+      "path": "setup.isolation.networkDenied",
+      "value": false,
+      "reason": "ISOLATION_networkDenied",
+      "also": {},
+      "started": false,
+      "status": "failed",
+      "receipt": null
+    },
+    {
+      "path": "setup.isolation.noCredentials",
+      "value": false,
+      "reason": "ISOLATION_noCredentials",
+      "also": {},
+      "started": false,
+      "status": "failed",
+      "receipt": null
+    },
+    {
+      "path": "setup.isolation.modelToolsAbsent",
+      "value": false,
+      "reason": "ISOLATION_modelToolsAbsent",
+      "also": {},
+      "started": false,
+      "status": "failed",
+      "receipt": null
+    },
+    {
+      "path": "setup.isolation.providerCounters",
+      "value": false,
+      "reason": "ISOLATION_providerCounters",
+      "also": {},
+      "started": false,
+      "status": "failed",
+      "receipt": null
+    },
+    {
+      "path": "setup.isolation.treeControl",
+      "value": false,
+      "reason": "ISOLATION_treeControl",
+      "also": {},
+      "started": false,
+      "status": "failed",
+      "receipt": null
+    },
+    {
+      "path": "setup.mode",
+      "value": "live",
+      "reason": "FIXED_RUNNER",
+      "also": {},
+      "started": false,
+      "status": "failed",
+      "receipt": null
+    },
+    {
+      "path": "setup.argv",
+      "value": [],
+      "reason": "FIXED_RUNNER",
+      "also": {},
+      "started": false,
+      "status": "failed",
+      "receipt": null
+    },
+    {
+      "path": "setup.shell",
+      "value": true,
+      "reason": "FIXED_RUNNER",
+      "also": {},
+      "started": false,
+      "status": "failed",
+      "receipt": null
+    },
+    {
+      "path": "setup.cwd",
+      "value": "other",
+      "reason": "FIXED_RUNNER",
+      "also": {},
+      "started": false,
+      "status": "failed",
+      "receipt": null
+    },
+    {
+      "path": "setup.env",
+      "value": {
+        "unapproved": true
+      },
+      "reason": "ENVIRONMENT",
+      "also": {},
+      "started": false,
+      "status": "failed",
+      "receipt": null
+    },
+    {
+      "path": "setup.stateRoot",
+      "value": "fixture-root",
+      "reason": "ENVIRONMENT",
+      "also": {},
+      "started": false,
+      "status": "failed",
+      "receipt": null
+    },
+    {
+      "path": "setup.tools",
+      "value": [
+        "model"
+      ],
+      "reason": "ENVIRONMENT",
+      "also": {},
+      "started": false,
+      "status": "failed",
+      "receipt": null
+    },
+    {
+      "path": "setup.environment.executableHash",
+      "value": "0000000000000000000000000000000000000000000000000000000000000000",
+      "reason": "ENVIRONMENT",
+      "also": {},
+      "started": false,
+      "status": "failed",
+      "receipt": null
+    },
+    {
+      "path": "setup.baseCommit",
+      "value": "other",
+      "reason": "REVISION",
+      "also": {},
+      "started": false,
+      "status": "failed",
+      "receipt": null
+    },
+    {
+      "path": "setup.input",
+      "value": "changed",
+      "reason": "REVISION",
+      "also": {},
+      "started": false,
+      "status": "failed",
+      "receipt": null
+    },
+    {
+      "path": "process.continuous",
+      "value": false,
+      "reason": "CLOCK",
+      "also": {},
+      "started": true,
+      "status": "outcome_unknown",
+      "receipt": null
+    },
+    {
+      "path": "process.end",
+      "value": 1767225600999,
+      "reason": "CLOCK",
+      "also": {},
+      "started": true,
+      "status": "outcome_unknown",
+      "receipt": null
+    },
+    {
+      "path": "process.verified",
+      "value": 1767225629000,
+      "reason": "CLOCK",
+      "also": {},
+      "started": true,
+      "status": "outcome_unknown",
+      "receipt": null
+    },
+    {
+      "path": "process.stop",
+      "value": 1767225601624,
+      "reason": "CLOCK",
+      "also": {},
+      "started": true,
+      "status": "outcome_unknown",
+      "receipt": null
+    },
+    {
+      "path": "process.descendants",
+      "value": 1,
+      "reason": "TREE_UNPROVEN",
+      "also": {},
+      "started": true,
+      "status": "outcome_unknown",
+      "receipt": null
+    },
+    {
+      "path": "process.stopConfirmed",
+      "value": null,
+      "reason": "TREE_UNPROVEN",
+      "also": {},
+      "started": true,
+      "status": "outcome_unknown",
+      "receipt": null
+    },
+    {
+      "path": "process.stop",
+      "value": 1767225604626,
+      "reason": "TREE_UNPROVEN",
+      "also": {
+        "verified": 1767225604700
+      },
+      "started": true,
+      "status": "outcome_unknown",
+      "receipt": null
+    },
+    {
+      "path": "process.authority",
+      "value": "cancelled",
+      "reason": "AUTHORITY_LOST",
+      "also": {},
+      "started": true,
+      "status": "outcome_unknown",
+      "receipt": null
+    },
+    {
+      "path": "process.authority",
+      "value": "partition",
+      "reason": "AUTHORITY_LOST",
+      "also": {},
+      "started": true,
+      "status": "outcome_unknown",
+      "receipt": null
+    },
+    {
+      "path": "process.authority",
+      "value": "revoked",
+      "reason": "AUTHORITY_LOST",
+      "also": {},
+      "started": true,
+      "status": "outcome_unknown",
+      "receipt": null
+    },
+    {
+      "path": "process.authority",
+      "value": "restart",
+      "reason": "AUTHORITY_LOST",
+      "also": {},
+      "started": true,
+      "status": "outcome_unknown",
+      "receipt": null
+    },
+    {
+      "path": "process.authority",
+      "value": "superseded",
+      "reason": "AUTHORITY_LOST",
+      "also": {},
+      "started": true,
+      "status": "outcome_unknown",
+      "receipt": null
+    },
+    {
+      "path": "process.timedOut",
+      "value": true,
+      "reason": "TIMEOUT",
+      "also": {},
+      "started": true,
+      "status": "outcome_unknown",
+      "receipt": null
+    },
+    {
+      "path": "process.end",
+      "value": 1767225616001,
+      "reason": "TIMEOUT",
+      "also": {
+        "stop": 1767225616002,
+        "verified": 1767225616003
+      },
+      "started": true,
+      "status": "outcome_unknown",
+      "receipt": null
+    },
+    {
+      "path": "process.exitCode",
+      "value": null,
+      "reason": "PROCESS",
+      "also": {},
+      "started": true,
+      "status": "outcome_unknown",
+      "receipt": null
+    },
+    {
+      "path": "process.signal",
+      "value": "SIGTERM",
+      "reason": "PROCESS",
+      "also": {},
+      "started": true,
+      "status": "outcome_unknown",
+      "receipt": null
+    },
+    {
+      "path": "process.exitCode",
+      "value": 1,
+      "reason": "PROCESS",
+      "also": {},
+      "started": true,
+      "status": "outcome_unknown",
+      "receipt": null
+    },
+    {
+      "path": "process.executions",
+      "value": 2,
+      "reason": "PROCESS",
+      "also": {},
+      "started": true,
+      "status": "outcome_unknown",
+      "receipt": null
+    },
+    {
+      "path": "process.writes",
+      "value": 1,
+      "reason": "SCOPE",
+      "also": {},
+      "started": true,
+      "status": "outcome_unknown",
+      "receipt": null
+    },
+    {
+      "path": "process.after",
+      "value": "altered",
+      "reason": "SCOPE",
+      "also": {},
+      "started": true,
+      "status": "outcome_unknown",
+      "receipt": null
+    },
+    {
+      "path": "process.tokens",
+      "value": 1,
+      "reason": "INFERENCE",
+      "also": {},
+      "started": true,
+      "status": "outcome_unknown",
+      "receipt": null
+    },
+    {
+      "path": "process.providerCalls",
+      "value": null,
+      "reason": "INFERENCE",
+      "also": {},
+      "started": true,
+      "status": "outcome_unknown",
+      "receipt": null
+    },
+    {
+      "path": "process.providerCalls",
+      "value": 1,
+      "reason": "INFERENCE",
+      "also": {},
+      "started": true,
+      "status": "outcome_unknown",
+      "receipt": null
+    },
+    {
+      "path": "process.paidCostMicrousd",
+      "value": 1,
+      "reason": "INFERENCE",
+      "also": {},
+      "started": true,
+      "status": "outcome_unknown",
+      "receipt": null
+    },
+    {
+      "path": "process.resources.elapsedMs",
+      "value": 0,
+      "reason": "RESOURCES",
+      "also": {},
+      "started": true,
+      "status": "outcome_unknown",
+      "receipt": null
+    },
+    {
+      "path": "process.resources.peakRamBytes",
+      "value": 0,
+      "reason": "RESOURCES",
+      "also": {},
+      "started": true,
+      "status": "outcome_unknown",
+      "receipt": null
+    },
+    {
+      "path": "process.stdoutTruncated",
+      "value": true,
+      "reason": "TRUNCATED",
+      "also": {},
+      "started": true,
+      "status": "outcome_unknown",
+      "receipt": null
+    },
+    {
+      "path": "process.stderrTruncated",
+      "value": true,
+      "reason": "TRUNCATED",
+      "also": {},
+      "started": true,
+      "status": "outcome_unknown",
+      "receipt": null
+    },
+    {
+      "path": "process.stdout",
+      "value": {
+        "repeat": 40001
+      },
+      "reason": "OUTPUT_LIMIT",
+      "also": {},
+      "started": true,
+      "status": "outcome_unknown",
+      "receipt": null
+    },
+    {
+      "path": "process.stderr",
+      "value": {
+        "repeat": 8001
+      },
+      "reason": "OUTPUT_LIMIT",
+      "also": {},
+      "started": true,
+      "status": "outcome_unknown",
+      "receipt": null
+    },
+    {
+      "path": "process.stderr",
+      "value": "warning",
+      "reason": "TAP",
+      "also": {},
+      "started": true,
+      "status": "outcome_unknown",
+      "receipt": null
+    },
+    {
+      "path": "process.stdout",
+      "value": "1..0\n",
+      "reason": "TAP",
+      "also": {},
+      "started": true,
+      "status": "outcome_unknown",
+      "receipt": null
+    },
+    {
+      "path": "process.stdout",
+      "value": "TAP version 13\n# Subtest: fixture adds two integers\nok 1 - fixture adds two integers\n  ---\n  duration_ms: 2.875\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 135.5\n1..1\n",
+      "reason": "TAP",
+      "also": {},
+      "started": true,
+      "status": "outcome_unknown",
+      "receipt": null
+    },
+    {
+      "path": "process.stdout",
+      "value": "TAP version 13\n# Subtest: fixture adds two integers\nnot ok 1 - fixture adds two integers\n  ---\n  duration_ms: 2.875\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 135.5\n",
+      "reason": "TAP",
+      "also": {},
+      "started": true,
+      "status": "outcome_unknown",
+      "receipt": null
+    },
+    {
+      "path": "process.stdout",
+      "value": "TAP version 13\n# Subtest: fixture adds two integers\nok 1 - fixture adds two integers\n  ---\n  duration_ms: 2.875\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 2\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 135.5\n",
+      "reason": "TAP",
+      "also": {},
+      "started": true,
+      "status": "outcome_unknown",
+      "receipt": null
+    }
+  ]
+}
