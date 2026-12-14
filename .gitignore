@@ -5,6 +5,8 @@ node_modules/
 config/api-keys.env
 credentials.json
 *.env
+*.pem
+*.key
 !config/api-keys.env.example
 
 # Runtime data — never commit
