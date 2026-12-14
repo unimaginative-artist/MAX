@@ -1,5 +1,6 @@
 import path from 'path';
 import { commandPolicy, requiresOperatorApproval } from './CommandPolicyEngine.js';
+import { resolveShellCwd } from './ShellCwd.js';
 
 const LEVELS = ['off', 'observe', 'suggest', 'act', 'self_edit'];
 const READ_ACTIONS = new Set(['read', 'list', 'grep', 'status', 'which', 'ps', 'search', 'fetch', 'quick']);
@@ -151,7 +152,10 @@ export class AutonomyPolicy {
         if (tool === 'shell') {
             const command = String(params?.command || '');
             if (command) {
-                const shellPolicy = commandPolicy.validate(command, params?.cwd || process.cwd());
+                const shellPolicy = commandPolicy.validate(command, resolveShellCwd(params?.cwd));
+                if (!shellPolicy.allowed && shellPolicy.missingScript) {
+                    return { ...this._block(`Not run: ${shellPolicy.reason}. Check the path or create the script first.`, 'low'), notFound: true };
+                }
                 if (!shellPolicy.allowed) {
                     return this._block(`Shell policy blocked command: ${shellPolicy.reason}`, 'high');
                 }

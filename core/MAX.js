@@ -418,6 +418,9 @@ export class MAX extends EventEmitter {
             const decision = this.autonomy?.can(resolved.toolName, resolved.action, params, {
                 mode: this.config.mode || this.config.runtimeMode || 'chat'
             });
+            if (decision && !decision.allowed && decision.notFound) {
+                return { success: false, notFound: true, error: decision.reason };
+            }
             if (decision && !decision.allowed) {
                 console.warn(`[AutonomyPolicy] Blocked ${resolved.toolName}.${resolved.action}: ${decision.reason}`);
                 return {
