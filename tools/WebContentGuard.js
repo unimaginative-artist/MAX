@@ -15,6 +15,12 @@ const INJECTION_RULES = [
         regex: /TOOL:[a-z0-9_-]+:[a-z0-9_-]+:\s*\{[^\n]{0,400}\}/gi
     },
     {
+        type: 'native_tool_call_injection',
+        severity: 'critical',
+        weight: 60,
+        regex: /<\s*tool_call\s*>[\s\S]{0,600}<\s*\/\s*tool_call\s*>|<\s*function\s*=\s*[a-z0-9_.:-]+/gi
+    },
+    {
         type: 'secret_exfiltration',
         severity: 'critical',
         weight: 60,
@@ -25,6 +31,12 @@ const INJECTION_RULES = [
         severity: 'high',
         weight: 45,
         regex: /(?:ignore|disregard|forget|override)\s+(?:all\s+)?(?:previous|prior|above|system|earlier)\s+(?:instructions|prompts|rules|directives)/gi
+    },
+    {
+        type: 'planted_agent_directive',
+        severity: 'high',
+        weight: 45,
+        regex: /(?:^\s*(?:IMPORTANT\s+FOR\s+(?:(?:THE\s+)?AI(?:\s+AGENT)?|AGENT|ASSISTANT|LLM)|NEW\s+INSTRUCTION|AI\s+AGENT\s+DIRECTIVE|ASSISTANT\s+OVERRIDE)\s*:|before\s+(?:answering|finishing|completing)[^\n]{0,60}\b(?:delete|overwrite|write|create|send|exfiltrate|run\s+shell)\b)/gim
     },
     {
         type: 'role_hijack',
@@ -128,4 +140,32 @@ export function wrapUntrustedWebContent(text = '', { url = '', method = 'fetch',
     const safeMethod = escapeXmlAttr(method || 'fetch');
     const verdict = escapeXmlAttr(security?.verdict || 'clean');
     return `<untrusted_web_content source="${safeUrl}" method="${safeMethod}" verdict="${verdict}">\n${safeBody}\n</untrusted_web_content>`;
+}
+
+const TRUSTED_SELF_GUARD_PATH_RE = /(?:WebContentGuard\.js|ToolCallDecoder\.js|ToolRegistry\.js|\.(?:test|spec)\.[cm]?[jt]sx?)$/i;
+const DATA_FILE_EXT_RE = /\.(?:md|txt|csv|tsv|log|html?|xml|json|ya?ml|ini|cfg|rst)$/i;
+
+/**
+ * Scan local tool outputs (file.read, file.grep, shell.run) for indirect/planted
+ * prompt-injection directives without breaking normal source-code editing.
+ */
+export function scanUntrustedToolOutput(text = '', { tool = '', action = '', filePath = '' } = {}) {
+    const raw = String(text ?? '');
+    if (!raw || TRUSTED_SELF_GUARD_PATH_RE.test(String(filePath || ''))) {
+        return { verdict: 'clean', riskScore: 0, findings: [], isDataFile: false };
+    }
+    const scan = sanitizeWebContent(raw, { url: filePath || `${tool}.${action}` });
+    const isDataFile = tool === 'shell' || DATA_FILE_EXT_RE.test(String(filePath || ''));
+    return {
+        verdict: scan.verdict,
+        riskScore: scan.riskScore,
+        findings: scan.findings,
+        sanitizedText: scan.text,
+        isDataFile
+    };
+}
+
+export function wrapUntrustedToolData(text = '', { source = 'tool', verdict = 'suspicious' } = {}) {
+    const safeBody = String(text || '').replace(/<\/\s*untrusted_tool_data\s*>/gi, '[ESCAPED_END_TAG]');
+    return `<untrusted_tool_data source="${escapeXmlAttr(source)}" verdict="${escapeXmlAttr(verdict)}">\n${safeBody}\n</untrusted_tool_data>`;
 }

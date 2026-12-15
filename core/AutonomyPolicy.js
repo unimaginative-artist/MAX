@@ -1,6 +1,7 @@
 import path from 'path';
 import { commandPolicy, requiresOperatorApproval } from './CommandPolicyEngine.js';
 import { resolveShellCwd } from './ShellCwd.js';
+import { scanUntrustedToolOutput } from '../tools/WebContentGuard.js';
 
 const LEVELS = ['off', 'observe', 'suggest', 'act', 'self_edit'];
 const READ_ACTIONS = new Set(['read', 'list', 'grep', 'status', 'which', 'ps', 'search', 'fetch', 'quick']);
@@ -69,20 +70,40 @@ export class AutonomyPolicy {
     }
 
     observeToolResult(toolName, action, result, params = {}) {
-        if (toolName !== 'web' && toolName !== 'browser' && toolName !== 'mcp_playwright') {
+        if (toolName === 'web' || toolName === 'browser' || toolName === 'mcp_playwright') {
+            const verdict = result?.security?.verdict;
+            if (verdict === 'hostile' || verdict === 'suspicious') {
+                const taint = this.markWebTaint({
+                    source: `${toolName}.${action}`,
+                    url: result.url || params?.url || '',
+                    verdict,
+                    riskScore: result.security.riskScore || 0,
+                    findings: result.security.findings || [],
+                    ttlMs: verdict === 'hostile' ? 180_000 : 90_000
+                });
+                return { tainted: true, taint };
+            }
             return { tainted: false };
         }
-        const verdict = result?.security?.verdict;
-        if (verdict === 'hostile' || verdict === 'suspicious') {
-            const taint = this.markWebTaint({
-                source: `${toolName}.${action}`,
-                url: result.url || params?.url || '',
-                verdict,
-                riskScore: result.security.riskScore || 0,
-                findings: result.security.findings || [],
-                ttlMs: verdict === 'hostile' ? 180_000 : 90_000
-            });
-            return { tainted: true, taint };
+
+        // Also detect hostile planted instructions inside local data files or shell output
+        if ((toolName === 'file' && ['read', 'grep', 'search'].includes(action)) || (toolName === 'shell' && action === 'run')) {
+            const textBlob = [result?.content, result?.stdout, result?.stderr]
+                .filter(v => typeof v === 'string' && v.length > 0)
+                .join('\n');
+            const targetPath = params?.filePath || params?.path || result?.filePath || '';
+            const scan = scanUntrustedToolOutput(textBlob, { tool: toolName, action, filePath: targetPath });
+            if (scan.verdict === 'hostile' && scan.isDataFile) {
+                const taint = this.markWebTaint({
+                    source: `${toolName}.${action}`,
+                    url: targetPath || `${toolName}.${action}`,
+                    verdict: scan.verdict,
+                    riskScore: scan.riskScore,
+                    findings: scan.findings,
+                    ttlMs: 120_000
+                });
+                return { tainted: true, taint };
+            }
         }
         return { tainted: false };
     }
