@@ -49,6 +49,7 @@ import { SwarmCoordinator }    from '../swarm/SwarmCoordinator.js';
 import { PersonaEngine }      from '../personas/PersonaEngine.js';
 import { MuseEngine }         from './MuseEngine.js';
 import { ToolRegistry, ObservationTool } from '../tools/ToolRegistry.js';
+import { ACCEPTED_FORMS_LINE } from '../tools/ToolCallDecoder.js';
 import { FileTools }          from '../tools/FileTools.js';
 import { ShellTool, getRunningProcesses } from '../tools/ShellTool.js';
 import { SomaTool }           from '../tools/SomaTool.js';
@@ -173,6 +174,25 @@ class ChatQueue {
 
     get size() { return this._queue.length; }
 }
+const BLOCKED_LINE = /^[ \t]*(?:[*_#>`-]+[ \t]*)?BLOCKED:[ \t]*(?:[*_`]+[ \t]*)?(.*)$/im;
+
+function clipTail(text, n) {
+    const s = String(text ?? '');
+    return s.length > n ? `[...${s.length - n} chars cut]\n${s.slice(-n)}` : s;
+}
+
+function failureReceiptDetails(toolResult) {
+    const r = (toolResult && typeof toolResult === 'object') ? toolResult : {};
+    const details = {
+        error: r.error || (r.code !== undefined && r.code !== null ? `Exit code ${r.code}` : (r.stderr || 'Execution failed; see returned output'))
+    };
+    if (r.code !== undefined && r.code !== null) details.code = r.code;
+    if (typeof r.stdout === 'string' && r.stdout.trim()) details.stdout = clipTail(r.stdout, 1500);
+    if (typeof r.stderr === 'string' && r.stderr.trim()) details.stderr = clipTail(r.stderr, 1500);
+    if (r.blocked === true) details.blocked = true;
+    return details;
+}
+
 export class MAX extends EventEmitter {
     constructor(config = {}) {
         super();
@@ -1758,6 +1778,7 @@ Actions:
 
         let formatErrors = 0;
         const maxFormatErrors = 3;
+        let formsShown = false;
         let consecutiveNoProgressTurns = 0;
         const maxNoProgressTurns = Math.max(2, Number(options.maxNoProgressTurns) || 3);
         const recentNormalizedErrors = [];
@@ -1821,20 +1842,24 @@ Actions:
             const response = result?.text || result?.response || '';
             fullHistory.push({ role: 'assistant', content: response });
 
-            // Look for TOOL: calls using the robust brace-balanced parser
-            let toolCalls = this.tools.parseToolCalls(response);
+            // Look for TOOL: calls first, then native forms (<tool_call>, <function=..>, OpenAI tool_calls)
+            const decoded = typeof this.tools.decodeToolCalls === 'function'
+                ? this.tools.decodeToolCalls(response)
+                : { calls: this.tools.parseToolCalls(response), refusals: [] };
+            let toolCalls = decoded.calls;
+            const decodeRefusals = decoded.refusals || [];
 
             if (toolCalls.length === 0) {
-                // If the model output explicit BLOCKED: reason, respect it (must not be a malformed TOOL_BLOCKED call)
-                const isExplicitBlocked = /^\s*BLOCKED:\s*(.+)/im.test(response) && !/TOOL_BLOCKED/i.test(response);
-                if (isExplicitBlocked) {
-                    const match = response.match(/^\s*BLOCKED:\s*(.+)/im);
+                const refusedCall = decodeRefusals.length > 0;
+                // If the model output explicit BLOCKED: reason on its own line, respect it (must not be a malformed TOOL_BLOCKED call)
+                const blockedMatch = !refusedCall && !/TOOL_BLOCKED/i.test(response) ? response.match(BLOCKED_LINE) : null;
+                if (blockedMatch) {
                     return {
                         response,
                         text: response,
                         success: false,
                         state: 'blocked',
-                        summary: match ? match[1].trim() : response,
+                        summary: blockedMatch[1].trim() || response,
                         iterations: iteration,
                         toolCallsMade: allToolCalls,
                         toolResults: toolExecutionReceipts,
@@ -1843,7 +1868,7 @@ Actions:
                 }
 
                 // Detect malformed tool syntax like TOOL_BLOCKED or incomplete TOOL tokens as protocol errors
-                if (/TOOL_BLOCKED/i.test(response) || /TOOL:[a-zA-Z0-9_-]+:[a-zA-Z0-9_-]+:?[^{]*$/im.test(response)) {
+                if (!refusedCall && (/TOOL_BLOCKED/i.test(response) || /TOOL:[a-zA-Z0-9_-]+:[a-zA-Z0-9_-]+:?[^{]*$/im.test(response))) {
                     formatErrors++;
                     if (formatErrors <= maxFormatErrors) {
                         const correctionPrompt = `Invalid tool protocol: malformed tool syntax detected ("${response.trim().slice(0, 80)}"). "TOOL_BLOCKED" is not a valid tool token.\n\nYou must emit valid tool calls in the format: TOOL:<toolName>:<actionName>:{"param":"value"}\nOr if execution is genuinely blocked, output: BLOCKED: <exact reason why blocked>`;
@@ -1853,7 +1878,7 @@ Actions:
                 }
 
                 // If tools have already run in prior iterations, check if model declared completion
-                if (allToolCalls.length > 0) {
+                if (!refusedCall && allToolCalls.length > 0) {
                     const hasSuccessfulTool = hasHostToolReceipt();
                     const onlyObservation = !hasSuccessfulTool && toolExecutionReceipts.some(r => r.tool === 'observation' && r.success === true);
                     const failedTools = toolExecutionReceipts.filter(unresolvedFailure);
@@ -1933,7 +1958,10 @@ Actions:
                 // Narrative-only on execution task without ANY tools executed: NOT success!
                 formatErrors++;
                 if (formatErrors <= maxFormatErrors) {
-                    const correctionPrompt = `Your previous response described an action or plan but did not execute it. In execution mode, narrative prose is not accepted as evidence.\n\nEmit at least one real host TOOL: call now (e.g. TOOL:file:grep:{"pattern":"..."} or TOOL:file:read:{"filePath":"..."}), or return BLOCKED: <exact reason>.`;
+                    const refusalPrefix = refusedCall ? `${decodeRefusals.join('\n')}\n\n` : '';
+                    const formsHint = formsShown ? '' : `\n${ACCEPTED_FORMS_LINE}`;
+                    formsShown = true;
+                    const correctionPrompt = `${refusalPrefix}Your previous response described an action or plan but did not execute it. In execution mode, narrative prose is not accepted as evidence.\n\nEmit at least one real host TOOL: call now (e.g. TOOL:file:grep:{"pattern":"..."} or TOOL:file:read:{"filePath":"..."}), or return BLOCKED: <exact reason>.${formsHint}`;
                     fullHistory.push({ role: 'user', content: correctionPrompt });
                     continue;
                 }
@@ -1985,6 +2013,20 @@ Actions:
                     mode: options.mode || 'general',
                     jobId: options.jobId
                 });
+
+                if (policyDecision && !policyDecision.allowed && policyDecision.notFound) {
+                    const nfReceipt = {
+                        tool,
+                        action,
+                        ...receiptInput(tool, action, params),
+                        success: false,
+                        notFound: true,
+                        error: policyDecision.reason
+                    };
+                    toolExecutionReceipts.push(nfReceipt);
+                    toolResults.push(`TOOL_RESULT:\n${JSON.stringify(nfReceipt)}`);
+                    continue;
+                }
 
                 if (policyDecision && !policyDecision.allowed) {
                     console.warn(`  [MAX] 🛑 Policy denied ${tool}.${action}: ${policyDecision.reason}`);
@@ -2166,7 +2208,7 @@ Actions:
                         ...(tool === 'observation' && !backedByHost ? { unbackedObservation: true } : {}),
                         success: isSuccess,
                         result: toolResult,
-                        ...(isSuccess ? {} : { error: toolResult?.error || toolResult?.stderr || 'Execution failed; see returned output' })
+                        ...(isSuccess ? {} : failureReceiptDetails(toolResult))
                     };
                     toolExecutionReceipts.push(receipt);
                     recordRecovery(toolExecutionReceipts, receipt);

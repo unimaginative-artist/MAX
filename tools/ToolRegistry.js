@@ -3,6 +3,8 @@
  * ToolRegistry — The central repository for all MAX tools.
  * Handles registration, discovery, and execution of both internal and SOMA tools.
  */
+import { decodeNativeToolCalls } from './ToolCallDecoder.js';
+
 const ACTION_ALIASES = new Map([
     ['shell.runstateful', 'run'],
     ['shell.run_stateful', 'run'],
@@ -379,6 +381,38 @@ export class ToolRegistry {
         }
 
         return results;
+    }
+
+    /**
+     * Unified entry point for reading calls from a model reply: MAX's text protocol first,
+     * falling back to native forms (<tool_call>, <function=..>, OpenAI tool_calls, fenced/bare JSON).
+     */
+    decodeToolCalls(text) {
+        const calls = this.parseToolCalls(text);
+        if (calls.length > 0) return { calls, refusals: [], form: 'text', forms: {} };
+        return decodeNativeToolCalls(text, this._decoderContext());
+    }
+
+    _decoderContext() {
+        const canonicalTool = (name) => [...this._tools.keys()].find((n) => n.toLowerCase() === String(name || '').toLowerCase()) || null;
+        const actionsOf = (name) => {
+            const tool = this._tools.get(canonicalTool(name));
+            if (!tool) return [];
+            if (tool.actions) return Object.keys(tool.actions).filter((a) => typeof tool.actions[a] === 'function');
+            return tool.actionDocs ? Object.keys(tool.actionDocs) : [];
+        };
+        const paramType = (toolName, action, key) => {
+            const tool = this._tools.get(canonicalTool(toolName));
+            return tool?.actionDocs?.[action]?.params?.[key]?.type;
+        };
+        const validNames = () => {
+            const out = [];
+            for (const tool of this._tools.values()) {
+                for (const a of actionsOf(tool.name)) out.push(`${tool.name}:${a}`);
+            }
+            return out;
+        };
+        return { canonicalTool, actionsOf, paramType, validNames };
     }
 
     /**
