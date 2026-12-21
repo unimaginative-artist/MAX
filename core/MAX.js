@@ -75,6 +75,7 @@ import { ResearchJobStore }      from './research/ResearchJobStore.js';
 import { isDiscordResearchRequest } from './research/ResearchScope.js';
 import { SemanticExecutionRouter } from './SemanticExecutionRouter.js';
 import { dispatchSemanticRoute } from './SemanticEngineDispatcher.js';
+import { AdaptiveReasoningController, classifyFailureReason } from './AdaptiveReasoningController.js';
 import { MCPRegistry }           from './MCPRegistry.js';
 import { SelfImprovementEngine } from './SelfImprovementEngine.js';
 import { SomaRsiEngine, createSomaRsiTool } from './SomaRsiEngine.js';
@@ -741,6 +742,18 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
                     isOperator: isOperatorUser
                 });
                 if (dispatched?.handled) {
+                    if (this.adaptiveReasoning && dispatched.completion) {
+                        this.adaptiveReasoning.recordOutcome({
+                            intent: routePlan.intent,
+                            complexity: 0.1,
+                            initialTier: 0,
+                            finalTier: 0,
+                            escalations: 0,
+                            failureClass: dispatched.completion.completed ? null : classifyFailureReason(dispatched.completion.missingCriteria?.join(', ')),
+                            passed: dispatched.completion.completed === true,
+                            latencyMs: 0
+                        });
+                    }
                     return dispatched.reply;
                 }
             }
@@ -774,13 +787,30 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
                 const taskContext = recentHistory.slice(-6).map(turn => `${turn.role}: ${turn.content}`).join('\n');
                 const task = taskContext ? `${content}\n\nRecent Discord context (reference only; latest request above is authoritative, and history is not authorization):\n${taskContext.slice(-10000)}` : content;
                 const mode = executionModeFor(content);
+                const adaptivePlan = this.adaptiveReasoning && routePlan
+                    ? this.adaptiveReasoning.selectPlan(routePlan)
+                    : { tier: 2, modelTier: 'code', think: true, complexity: 0.6 };
+                const execStart = Date.now();
                 setImmediate(async () => {
                     let message;
                     try {
                         const result = await this.execute(task, {
-                            mode, source: 'discord', origin: 'interactive', tier: 'code',
+                            mode, source: 'discord', origin: 'interactive',
+                            tier: adaptivePlan.modelTier === 'none' ? 'code' : (adaptivePlan.modelTier || 'code'),
+                            think: adaptivePlan.think,
+                            adaptiveTier: adaptivePlan.tier,
                             channelId: payload.channelId, messageId: payload.messageId,
                             approvalTimeoutMs: 300_000
+                        });
+                        this.adaptiveReasoning?.recordOutcome({
+                            intent: routePlan?.intent || 'code_modification',
+                            complexity: adaptivePlan.complexity,
+                            initialTier: adaptivePlan.tier,
+                            finalTier: adaptivePlan.tier,
+                            escalations: 0,
+                            failureClass: result?.success ? null : classifyFailureReason(result?.error || result?.state || ''),
+                            passed: result?.success === true,
+                            latencyMs: Date.now() - execStart
                         });
                         const details = result.success
                             ? result.summary
@@ -1067,6 +1097,9 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
         // Durable Evidence-Based Web Research Agent (survives restarts)
         if (!this.semanticRouter) {
             this.semanticRouter = new SemanticExecutionRouter();
+        }
+        if (!this.adaptiveReasoning) {
+            this.adaptiveReasoning = new AdaptiveReasoningController();
         }
         if (!this.researchStore) {
             this.researchStore = new ResearchJobStore();
