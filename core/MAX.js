@@ -1075,6 +1075,7 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
             const lastNotifiedPhase = new Map();
             this.researchAgent = new ResearchAgent({
                 store: this.researchStore,
+                brain: this.brain,
                 onProgress: async (evt) => {
                     const milestonePhases = new Set(['searching', 'reading', 'synthesizing', 'verifying']);
                     if (!milestonePhases.has(evt.status)) return;

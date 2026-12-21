@@ -346,4 +346,78 @@ describe('Phase 3 — Autonomous ResearchAgent end-to-end scenarios', () => {
         expect(result.summaryText).toContain('**Skipped/Blocked/Dup:** 1');
         expect(result.summaryText).toContain('**Failures:** 1');
     });
+
+    test('10. Grounded LLM synthesis: includes executive summary when all citations pass verification', async () => {
+        const fetchImpl = jest.fn(async (url) => {
+            if (url.endsWith('/robots.txt')) return makeResponse({ status: 404 });
+            return makeResponse({
+                body: `<html><head><title>LFP Study</title></head><body>
+                    <p>LFP battery cycle life exceeded 4000 cycles at 80% retention in 2026 testing.</p>
+                </body></html>`
+            });
+        });
+        const webClient = new ResearchWebClient({
+            searchImpl: async () => ({
+                success: true,
+                results: [{ url: 'https://cells.example/lfp', title: 'LFP Study' }]
+            }),
+            fetchImpl,
+            lookupFn: publicLookup
+        });
+
+        const agent = new ResearchAgent({
+            store,
+            webClient,
+            reportsDir,
+            synthesizer: async () => ({
+                executiveSummary: 'Retrieved testing indicates LFP cells surpassed 4000 cycles at 80% retention [S1].',
+                interpretations: ['Cycle durability appears strong within the single retrieved test report [S1].']
+            })
+        });
+        const job = agent.createResearchJob('Research LFP battery cycle life', { overrides: { maxQueries: 1, rateLimitMs: 0 } });
+        const result = await agent.runJob(job.id);
+
+        expect(result.status).toBe('completed');
+        expect(result.reportVerified).toBe(true);
+        const md = fs.readFileSync(result.reportPath, 'utf8');
+        expect(md).toContain('**Executive Summary:** Retrieved testing indicates LFP cells surpassed 4000 cycles');
+    });
+
+    test('11. Hallucinating LLM synthesis: automatically falls back to deterministic report when LLM invents citations', async () => {
+        const fetchImpl = jest.fn(async (url) => {
+            if (url.endsWith('/robots.txt')) return makeResponse({ status: 404 });
+            return makeResponse({
+                body: `<html><head><title>Real Paper</title></head><body>
+                    <p>Sodium-ion cathode capacity reached 155 mAh/g in 2026 laboratory runs.</p>
+                </body></html>`
+            });
+        });
+        const webClient = new ResearchWebClient({
+            searchImpl: async () => ({
+                success: true,
+                results: [{ url: 'https://cells.example/sodium', title: 'Real Paper' }]
+            }),
+            fetchImpl,
+            lookupFn: publicLookup
+        });
+
+        const agent = new ResearchAgent({
+            store,
+            webClient,
+            reportsDir,
+            synthesizer: async () => ({
+                executiveSummary: 'Sodium-ion reached 999 mAh/g according to [S99] https://fabricated.example/fake.',
+                interpretations: ['Completely invented [S99].']
+            })
+        });
+        const job = agent.createResearchJob('Research sodium-ion cathode capacity', { overrides: { maxQueries: 1, rateLimitMs: 0 } });
+        const result = await agent.runJob(job.id);
+
+        expect(result.status).toBe('completed');
+        expect(result.reportVerified).toBe(true);
+        const md = fs.readFileSync(result.reportPath, 'utf8');
+        expect(md).not.toContain('[S99]');
+        expect(md).not.toContain('fabricated.example');
+        expect(store.listReceipts(job.id, 'synthesis_fallback')).toHaveLength(1);
+    });
 });

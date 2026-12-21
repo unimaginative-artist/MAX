@@ -47,6 +47,7 @@ export function buildResearchReportMarkdown({
         `- **Allowed Domains:** ${job.scope?.allowedDomains?.length ? job.scope.allowedDomains.map(d => `\`${d}\``).join(', ') : '`all public non-private domains`'}`,
         `- **Sources Read:** ${readSources.length} | **Skipped/Blocked/Duplicate:** ${skippedSources.length} | **Failed:** ${failedSources.length}`,
         `- **Bytes Downloaded:** ${job.bytesDownloaded || 0} / ${job.scope?.downloadLimitBytes || 0}`,
+        ...(llmSynthesis?.executiveSummary ? ['', `> **Executive Summary:** ${String(llmSynthesis.executiveSummary).replace(/\s+/g, ' ').trim()}`] : []),
         '',
         '## Verified Findings',
         ''
