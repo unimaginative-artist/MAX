@@ -107,10 +107,12 @@ process.env.SOMA_URL = process.env.SOMA_URL || 'http://192.168.1.254:3001';
 // Operator-selected local roster: chat, coding, and quick/background responses.
 process.env.LOCAL_FIRST = 'true';
 process.env.MAX_LOCAL_FIRST = 'true';
-process.env.OLLAMA_MODEL = 'gemma3:4b';
+const LOCAL_QWEN35 = 'hf.co/HauhauCS/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive:Q4_K_M';
+process.env.OLLAMA_MODEL = LOCAL_QWEN35;
 process.env.OLLAMA_MODEL_FAST = 'qwen2.5-coder:1.5b';
-process.env.OLLAMA_MODEL_SMART = 'gemma3:4b';
-process.env.OLLAMA_MODEL_CODE = 'max-coder:v3';
+process.env.OLLAMA_MODEL_SMART = LOCAL_QWEN35;
+process.env.OLLAMA_MODEL_VISION = LOCAL_QWEN35;
+process.env.OLLAMA_MODEL_CODE = LOCAL_QWEN35;
 
 // Keep HTTP/approval handling schedulable while Ollama is CPU-bound. Heavy
 // background work is paced by MAX_ECO_MODE rather than starving the API process.
