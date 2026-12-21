@@ -56,10 +56,17 @@ function sanitizeProse(text, userPrompt) {
         return 'I am MAX, but that reply did not reflect my actual capabilities. Please retry your request.';
     }
 
-    // Intercept robotic corporate consultant platitudes
-    const isCorporateBoilerplate = /as an? (?:artificial intelligence|ai|language model)|don'?t have (?:personal opinions|feelings)|laws of robotics|boundaries of ethical programming|ethical guidelines|common for new developers|initial coding phases|support you on your journey|happy coding|aiming for alignment across all levels|teamwork is key to achieving success|broader business strategies|leveraging technology(?: to streamline processes)?|leverage technology|customer satisfaction|customer loyalty|enhance customer|reflect on the project'?s success|mission to improve|operational efficiency|optimizing operational efficiency|sustainable long-term success|improve operational\b|system collaboration|stay tuned!|primary function is to assist with tasks|glad you found it amusing/i.test(cleaned);
-    if (isCorporateBoilerplate) {
-        return "I am MAX — Barry's autonomous engineering partner. Zero corporate fluff here. What are we working on or diagnosing next?";
+    // Strip robotic AI-disclaimer sentences without nuking legitimate engineering replies
+    cleaned = cleaned
+        .replace(/\b(?:as an? (?:artificial intelligence|ai|language model)[^.!?\n]*[.!?]?\s*)/gi, '')
+        .replace(/\b(?:i don'?t have (?:personal opinions|feelings)[^.!?\n]*[.!?]?\s*)/gi, '')
+        .replace(/\b(?:my primary function is to assist with tasks[^.!?\n]*[.!?]?\s*)/gi, '')
+        .trim();
+
+    // Only intercept genuine corporate-consultant/customer-support platitudes (never normal engineering terms like "operational efficiency" or "system collaboration")
+    const isPureCorporateFiller = /laws of robotics|boundaries of ethical programming|support you on your journey|happy coding|aiming for alignment across all levels|customer satisfaction|customer loyalty|enhance customer|reflect on the project['’]?s success|leverage technology|stay tuned!|glad you found it amusing/i.test(cleaned);
+    if (!cleaned || isPureCorporateFiller) {
+        return "I am MAX — ready when you are. Give me a bug, a research topic, a screenshot, or a goal and I'll get on it.";
     }
 
     if (/\bTOOL_BLOCKED\b/i.test(cleaned)) {
