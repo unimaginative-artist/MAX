@@ -197,6 +197,27 @@ export class SelfImprovementEngine extends EventEmitter {
         return Number.isFinite(num) && num > 0 ? num : 3;
     }
 
+    async _runLocalBenchmarkGate(cwd = process.cwd()) {
+        const scriptPath = path.join(cwd, 'scripts', 'run-local-benchmark.mjs');
+        if (!existsSync(scriptPath)) return { ok: true, skipped: true };
+        const start = Date.now();
+        try {
+            const { stdout } = await execFileAsync(
+                process.execPath,
+                [scriptPath],
+                { cwd, timeout: 25_000, windowsHide: true }
+            );
+            const scoreMatch = String(stdout || '').match(/Score:\s*([\d.]+)\/100/);
+            return { ok: true, score: scoreMatch ? Number(scoreMatch[1]) : 100, durationMs: Date.now() - start };
+        } catch (err) {
+            return {
+                ok: false,
+                durationMs: Date.now() - start,
+                error: String(err.stderr || err.stdout || err.message || 'local benchmark gate failed').trim().slice(-800)
+            };
+        }
+    }
+
     async _runJestFile(testRel, cwd = process.cwd()) {
         const start = Date.now();
         try {
@@ -761,8 +782,15 @@ Return ONLY JSON:
                         : `node --experimental-vm-modules node_modules/jest/bin/jest.js "${matchedTestFile}" --testTimeout=15000 --runInBand`;
                     await execAsync(testCmd, { cwd: sandbox.dir, timeout: 20000 });
                     durationMs = Date.now() - startT;
+                    const benchGate = await this._runLocalBenchmarkGate(sandbox.dir);
+                    if (!benchGate.ok) {
+                        console.warn(`[SelfImprovement] ❌ Local benchmark regression gate failed: ${benchGate.error}`);
+                        if (!options.allowFailingTests) {
+                            return null;
+                        }
+                    }
                     testPassed = true;
-                    testReceipt = `PASS (${matchedTestFile} in ${durationMs}ms)`;
+                    testReceipt = `PASS (${matchedTestFile} in ${durationMs}ms${benchGate.skipped ? '' : `, bench ${benchGate.score}/100`})`;
                 } catch (testErr) {
                     durationMs = Date.now() - startT;
                     console.warn(`[SelfImprovement] ❌ Sandbox unit test failed: ${testErr.message}`);

@@ -620,6 +620,29 @@ export class ArchitecturalScout {
                 return { ok: false, stage: 'stage10_test_bench', error: candidateBench.error };
             }
 
+            // Run MAX's 130ms deterministic 4-pillar LocalBenchmarkSuite inside git worktrees to block regressions
+            let localBenchmarkGate = { ok: true, skipped: true };
+            const localBenchScript = path.join(sandboxDir, 'scripts', 'run-local-benchmark.mjs');
+            if (!isTempCopy && fs.existsSync(localBenchScript)) {
+                try {
+                    const out = execFileSync(process.execPath, [localBenchScript], {
+                        cwd: sandboxDir,
+                        encoding: 'utf8',
+                        stdio: 'pipe',
+                        timeout: 25_000,
+                        windowsHide: true
+                    });
+                    const m = String(out || '').match(/Score:\s*([\d.]+)\/100/);
+                    localBenchmarkGate = { ok: true, score: m ? Number(m[1]) : 100 };
+                } catch (benchErr) {
+                    return {
+                        ok: false,
+                        stage: 'stage10_test_bench',
+                        error: `LocalBenchmarkSuite regression gate failed: ${String(benchErr.stderr || benchErr.stdout || benchErr.message).slice(-500)}`
+                    };
+                }
+            }
+
             return {
                 ok: true,
                 stage: 'stage10_test_bench',
@@ -629,6 +652,7 @@ export class ArchitecturalScout {
                 candidateNonEmptyLines: candNonEmpty,
                 lintErrors: 0,
                 testsPassed,
+                localBenchmarkGate,
                 benchmark: candidateBench
             };
         } catch (err) {
@@ -717,9 +741,12 @@ export class ArchitecturalScout {
             `SECURITY_REVIEW: ${JSON.stringify(proposalPacket.security)}`;
 
         try {
+            const headers = typeof this.max?.soma?._inferenceHeaders === 'function'
+                ? this.max.soma._inferenceHeaders()
+                : { 'Content-Type': 'application/json' };
             const res = await this.fetchImpl(`${somaUrl}/api/soma/reason`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers,
                 body: JSON.stringify({ query: prompt, mode: 'fast' }),
                 signal: AbortSignal.timeout(25000)
             });
