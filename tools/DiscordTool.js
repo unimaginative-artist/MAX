@@ -17,8 +17,10 @@ import { DiscordDPOHarvester }     from '../core/DiscordDPOHarvester.js';
 import { DiscordStandupScheduler } from '../core/DiscordStandupScheduler.js';
 import { discordMessagePayload } from '../core/DiscordMessagePayload.js';
 import { DiscordApprovalBridge } from '../core/DiscordApprovalBridge.js';
+import { DiscordBotExchangeGuard } from '../core/DiscordBotExchangeGuard.js';
 
 const _dpoHarvester = new DiscordDPOHarvester();
+const _botExchangeGuard = new DiscordBotExchangeGuard();
 const CREDS_FILE = path.join(process.cwd(), '.max', 'integrations.json');
 
 function loadCreds() {
@@ -713,8 +715,31 @@ async function connectClient(token) {
 
             // ── Message Create Handler ──────────────────────────────────
             _client.on('messageCreate', async (msg) => {
-                if (msg.author.bot && !msg.mentions.has(_client.user.id)) return;
                 if (msg.author.id === _client.user.id) return;
+
+                let peerBotTurn = null;
+                if (msg.author.bot) {
+                    const mentionedSelf = Boolean(_client?.user?.id && msg.mentions?.users?.has?.(_client.user.id));
+                    const repliedToSelf = Boolean(msg.mentions?.repliedUser?.id && msg.mentions.repliedUser.id === _client?.user?.id);
+                    const gate = _botExchangeGuard.evaluateBotMessage({
+                        channelId: msg.channelId,
+                        authorId: msg.author.id,
+                        authorUsername: msg.author.username,
+                        mentionedSelf,
+                        repliedToSelf
+                    });
+                    if (!gate.allowed) {
+                        if (gate.reason === 'bot_reply_limit_reached') {
+                            console.log(`[Discord] 🛑 SOMA↔MAX reply cap (${gate.maxReplies}/${gate.maxReplies}) reached in #${msg.channel?.name || msg.channelId} — waiting for human turn.`);
+                        }
+                        return;
+                    }
+                    peerBotTurn = gate;
+                    console.log(`[Discord] 🤝 Accepted peer bot message from ${msg.author.username} (turn ${gate.turnNumber}/${gate.maxReplies})`);
+                } else {
+                    // Human turn resets the per-channel bot-to-bot reply cap
+                    _botExchangeGuard.recordHumanTurn(msg.channelId);
+                }
                 const attachments = [...(msg.attachments?.values?.() || [])];
                 const effectiveContent = formatMessageWithAttachments(msg.content, attachments);
                 if (!effectiveContent) return;
@@ -789,7 +814,22 @@ async function connectClient(token) {
 
                 // Auto-respond if authorized
                 if (DiscordTool.onRespond) {
-                    await deliverDiscordChatReply(msg, payload, DiscordTool.onRespond);
+                    if (peerBotTurn) {
+                        payload.isPeerBot = true;
+                        payload.botExchangeTurn = peerBotTurn;
+                        // Brief pacing delay for bot-to-bot exchanges to avoid Discord rate limits
+                        await new Promise(r => setTimeout(r, 2000));
+                        const wrappedRespond = async (p, opts) => {
+                            const reply = await DiscordTool.onRespond(p, opts);
+                            if (!reply?.trim()) return reply;
+                            return peerBotTurn.isFinalTurn
+                                ? `${reply}\n\n*(Reached ${peerBotTurn.turnNumber}/${peerBotTurn.maxReplies} SOMA↔MAX reply cap — waiting for Barry to continue.)*`
+                                : `${reply}\n*(turn ${peerBotTurn.turnNumber}/${peerBotTurn.maxReplies})*`;
+                        };
+                        await deliverDiscordChatReply(msg, payload, wrappedRespond);
+                    } else {
+                        await deliverDiscordChatReply(msg, payload, DiscordTool.onRespond);
+                    }
                 }
             });
 
