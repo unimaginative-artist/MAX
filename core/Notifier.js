@@ -21,8 +21,8 @@ function loadCreds() {
 
 export class Notifier {
     constructor(config = {}) {
-        this.cooldownMs    = config.cooldownMs    ?? 90_000;
-        this.dedupWindowMs = config.dedupWindowMs ?? 5_000;
+        this.cooldownMs    = config.cooldownMs    ?? 600_000;
+        this.dedupWindowMs = config.dedupWindowMs ?? 60_000;
         this.minImportance = config.minImportance ?? 0.6;
         this._lastSent     = 0;
         this._dedupCache   = new Map();
@@ -87,17 +87,31 @@ export class Notifier {
     async onInsight(insight) {
         if (!this.enabled) return;
 
-        const { source, label, result } = insight || {};
+        const { source, label, result, success, goalSource, internal } = insight || {};
+        if (internal === true) return;
         // Direct receipts already handle scheduled executes, watchers, and reminders
         if (source === 'scheduled_execute' || source === 'watcher' || source === 'reminder') {
             return;
         }
+
+        const combined = `${label || ''} ${result || ''}`;
+        // Never flood Discord with noisy background agent retries, failures, pauses, or intermediate diagnostics
+        if (source === 'agent') {
+            const isUserGoal = goalSource === 'user';
+            const isFailureOrNoise = success === false
+                || /Goal blocked|Could not complete|loop error|Task paused|Building investigation plan|Diagnosed:|Research:|Self-healing:|Duplicate step ID|Plan exceeds step budget|No verified execution evidence/i.test(combined);
+            if (isFailureOrNoise && !isUserGoal) {
+                this.stats.dropped++;
+                return;
+            }
+        }
+
         const isHighSignal =
-            source === 'agent' ||
+            (source === 'agent' && (success === true || goalSource === 'user' || /✅|Goal done/i.test(String(label || '')))) ||
             source === 'proactive' ||
             source === 'curiosity_outreach' ||
-            (source === 'curiosity' && /critical|urgent|fail|error/i.test(String(label || '') + String(result || ''))) ||
-            (result?.length > 20 && /complet|success|fix|solved|done/i.test(result));
+            (source === 'curiosity' && /critical|urgent/i.test(combined)) ||
+            (result?.length > 20 && /complet|success|fix|solved|done/i.test(result) && !/Could not complete|failed/i.test(combined));
 
         if (!isHighSignal) return;
 

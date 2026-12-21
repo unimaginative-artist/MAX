@@ -29,7 +29,8 @@ export class DiagnosticsSystem {
         if (free < 500) {
             const freeStr = typeof free === 'number' ? free.toFixed(0) : 'unknown';
             this.max.goals.addGoal({
-                title: `Memory Pressure: Only ${freeStr}MB free. Check for leaks.`,
+                title: 'Memory Pressure: Low free RAM — check for leaks',
+                description: `System reported ${freeStr}MB free RAM (< 500MB threshold). Inspect Node heap and active processes for memory leaks.`,
                 priority: 0.8,
                 source: 'memory_scanner',
                 type: 'optimization'

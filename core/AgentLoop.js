@@ -313,9 +313,27 @@ export class AgentLoop extends EventEmitter {
             let failed    = false;
             let failReason = '';
 
-            if (goal.steps.length > this.config.maxStepsPerGoal) {
-                goalSummary = 'Plan exceeds step budget. Split into smaller goals.';
-                break;
+            // Normalize steps before wave scheduling: trim oversized plans to maxStepsPerGoal
+            // and renumber any duplicate step IDs cleanly so LLM numbering slips never crash the goal.
+            const maxSteps = this.config.maxStepsPerGoal || 8;
+            if (Array.isArray(goal.steps) && goal.steps.length > maxSteps) {
+                goal.steps = goal.steps.slice(0, maxSteps);
+            }
+            if (Array.isArray(goal.steps) && goal.steps.length > 0) {
+                const seenIds = new Set();
+                const hasDup = goal.steps.some(s => {
+                    const n = Number(s?.step);
+                    if (!Number.isFinite(n) || seenIds.has(n)) return true;
+                    seenIds.add(n);
+                    return false;
+                });
+                if (hasDup) {
+                    goal.steps = goal.steps.map((s, idx) => ({
+                        ...s,
+                        step: idx + 1,
+                        dependsOn: idx === 0 ? [] : [idx]
+                    }));
+                }
             }
             const allSteps = goal.steps;
             let waves;
@@ -683,6 +701,8 @@ export class AgentLoop extends EventEmitter {
 
         this.emit('insight', {
             source: 'agent',
+            success: goalSuccess,
+            goalSource: goal.source,
             label:  goalSuccess ? `✅ Goal done: ${goal.title}` : `⚠️  Goal blocked: ${goal.title}`,
             result: insightResult
         });
@@ -1430,6 +1450,7 @@ Return ONLY a JSON object:
     // the approach itself failed, then proposes a different-typed goal that
     // addresses the root cause before retrying the original.
     async _diagnoseFailure(goal, failReason, stepResults) {
+        if (goal?.source === 'auto' || goal?.isRemedy) return null;
         if (!this.max.brain?._ready) return null;
 
         const stepSummary = stepResults
@@ -1477,6 +1498,11 @@ Root cause guide:
             if (!match) return null;
             const diagnosis = JSON.parse(match[0]);
             if (!diagnosis.rootCause || !diagnosis.remedyGoal?.title) return null;
+            const remedyTitle = String(diagnosis.remedyGoal.title || '').trim();
+            if (/\b(install\s+(?:node(?:\.js)?|npm|the\s+['"]?\w+['"]?\s+(?:tool|package)|and\s+configure\s+the\s+required\s+tool)|update\s+(?:shell\s+policy|memory\s+usage\s+check\s+tool)|specify\s+the\s+correct\s+path)\b/i.test(remedyTitle)) {
+                return null;
+            }
+            diagnosis.remedyGoal.isRemedy = true;
             return diagnosis;
         } catch {
             return null;
