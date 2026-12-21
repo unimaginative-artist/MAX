@@ -16,6 +16,61 @@ import fs from 'fs/promises';
 import path from 'path';
 import { sanitizeDiscordReply } from './DiscordReplySanitizer.js';
 
+/**
+ * Convert a curiosity insight into a concrete, verifiable goal instead of
+ * endlessly re-queuing passive "Investigate: Architecture of ..." loops.
+ */
+export function buildActionableCuriosityGoal(vector = {}, synthesis = '', { testExistsFn = null } = {}) {
+    const topic = String(vector.topic || 'system improvement').trim();
+    const synth = String(synthesis || '').trim();
+    const targetFile = String(vector.targetQuery || '').replace(/\\/g, '/').trim();
+
+    // 1. Codebase file missing unit tests -> concrete verifiable test-coverage goal
+    if (vector.targetType === 'codebase' && /^(?:core|tools)\/[A-Za-z0-9_/-]+\.js$/.test(targetFile)) {
+        const expectedTest = `test/unit/${targetFile.replace(/\.js$/, '.test.js')}`;
+        const hasTest = typeof testExistsFn === 'function' ? Boolean(testExistsFn(expectedTest)) : fs.existsSync(path.join(process.cwd(), expectedTest));
+        if (!hasTest) {
+            return {
+                title: `Improve test coverage: Create unit test for ${targetFile}`,
+                description: `Create a focused Jest unit test at ${expectedTest} covering key edge cases surfaced by curiosity:\n${synth.slice(0, 300)}`,
+                type: 'build',
+                priority: 0.62,
+                source: 'curiosity'
+            };
+        }
+    }
+
+    // 2. SOMA / bridge / latency insight -> concrete 1-shot soma:doctor diagnostic goal
+    if (/\b(?:soma|bridge|health|offline|latency|stall|timeout)\b/i.test(`${topic} ${synth}`)) {
+        return {
+            title: 'Run soma:doctor health audit and log regressions',
+            description: `Execute soma:doctor to verify SOMA health, active/failed goals, and inference bridge status:\n${synth.slice(0, 260)}`,
+            type: 'research',
+            priority: 0.65,
+            source: 'curiosity'
+        };
+    }
+
+    // 3. Performance / pattern / reliability weakness -> ArchitecturalScout benchmarked goal
+    if (/\b(?:weakness|bottleneck|performance|refactor|pattern|benchmark|reliability|memory\s+leak)\b/i.test(`${topic} ${synth}`)) {
+        return {
+            title: `Scout benchmarked improvement for ${topic.slice(0, 48)}`,
+            description: `Evaluate an evidence-backed architectural pattern and verify it passes the 100/100 LocalBenchmarkSuite gate:\n${synth.slice(0, 280)}`,
+            type: 'research',
+            priority: 0.60,
+            source: 'curiosity'
+        };
+    }
+
+    return {
+        title: `Investigate: ${topic.slice(0, 60)}`,
+        description: `Surfaced from epistemic curiosity:\n${synth.slice(0, 300)}`,
+        type: 'research',
+        priority: 0.55,
+        source: 'curiosity'
+    };
+}
+
 export class CuriosityEngine {
     constructor(config = {}) {
         this.explorationHistory = new Map();  // topic → count
@@ -531,20 +586,15 @@ CRITICAL RULES:
                 );
             }
 
-            // 6. Curiosity → Goal pipeline
+            // 6. Curiosity → Verifiable Actionable Goal pipeline
             if (max?.goals && this.signalsGoal(synthesis)) {
-                const goalTitle = `Investigate: ${vector.topic.slice(0, 60)}`;
+                const actionable = buildActionableCuriosityGoal(vector, synthesis);
+                const keyPrefix = actionable.title.toLowerCase().slice(0, 28);
                 const alreadyQueued = max.goals.listActive()
-                    .some(g => g.title.toLowerCase().includes(vector.topic.toLowerCase().slice(0, 25)));
+                    .some(g => g.title.toLowerCase().includes(keyPrefix));
                 if (!alreadyQueued) {
-                    max.goals.addGoal({
-                        title:       goalTitle,
-                        description: `Surfaced from epistemic curiosity:\n${synthesis.slice(0, 300)}`,
-                        type:        'research',
-                        priority:    0.55,
-                        source:      'curiosity'
-                    });
-                    console.log(`[CuriosityEngine] 🎯 Curiosity → goal: "${goalTitle}"`);
+                    max.goals.addGoal(actionable);
+                    console.log(`[CuriosityEngine] 🎯 Curiosity → actionable goal: "${actionable.title}" (${actionable.type})`);
                 }
             }
 
