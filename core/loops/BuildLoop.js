@@ -411,7 +411,7 @@ export class BuildLoop {
             `  TOOL:file:grep:{"pattern":"<text>","filePattern":".js"}\n\n` +
             `FILE EDITING RULES (follow exactly):\n` +
             `• Modifying an EXISTING file → ALWAYS use file:patch with blocks (auto-reverts on syntax or truncation error)\n` +
-            `• Creating a NEW file → use file:write\n` +
+            `• Creating a NEW file → use file:write (e.g. TOOL:file:write:{"filePath":"test/unit/core/Example.test.js","content":"..."})\n` +
             `• NEVER use file:write or shell commands to overwrite or move an existing source file\n` +
             `• NEVER skip wiring: if you create a new non-test module, patch it into its loader/importer\n` +
             `WORKFLOW: file:read / file:grep to inspect exact lines → file:patch to update → verify.\n` +
@@ -435,6 +435,31 @@ export class BuildLoop {
                 .filter(Boolean)
         )];
 
+        const toolResults = Array.isArray(result.toolResults) ? [...result.toolResults] : [];
+        // Rescue test-only runs where the model emitted `FILE: test/unit/...test.js` code instead of TOOL:file:write
+        if (isTestOnly && modifiedFiles.length === 0 && typeof max?.tools?.execute === 'function') {
+            const rawOut = String(result.text || result.response || '');
+            const fencedMatch = rawOut.match(/(?:^|\r?\n)\s*FILE:\s*(test\/unit\/[^\s\r\n]+\.(?:test|spec)\.[mc]?[jt]sx?)\s*\r?\n```[a-zA-Z0-9_-]*\r?\n([\s\S]+?)\r?\n```/i);
+            const plainMatch = !fencedMatch
+                ? rawOut.match(/(?:^|\r?\n)\s*FILE:\s*(test\/unit\/[^\s\r\n]+\.(?:test|spec)\.[mc]?[jt]sx?)\s*\r?\n([\s\S]+)$/i)
+                : null;
+            const fileMatch = fencedMatch || plainMatch;
+            if (fileMatch) {
+                const candidatePath = fileMatch[1].trim().replace(/\\/g, '/');
+                const candidateCode = fileMatch[2].trim();
+                if (this._isAllowedTestDeltaPath(candidatePath) && candidateCode.length >= 20) {
+                    const writeRes = await max.tools.execute('file', 'write', {
+                        filePath: candidatePath,
+                        content: `${candidateCode}\n`
+                    }).catch(err => ({ success: false, error: err.message }));
+                    toolResults.push({ tool: 'file', action: 'write', filePath: candidatePath, success: writeRes?.success === true, result: writeRes });
+                    if (writeRes?.success === true) {
+                        modifiedFiles.push(candidatePath);
+                    }
+                }
+            }
+        }
+
         // Notify SOMA if we touched SOMA files and SOMA is online
         const somaFiles = modifiedFiles.filter(f => f.toLowerCase().includes('soma'));
         if (!engineering.getStore() && somaFiles.length > 0 && max.soma?.available) {
@@ -449,7 +474,7 @@ export class BuildLoop {
             state: result.state,
             summary: result.text || result.response || '',
             modifiedFiles,
-            toolResults: result.toolResults || [],
+            toolResults,
             evidence: result.evidence || []
         };
     }
