@@ -70,6 +70,9 @@ import { Notifier }           from './Notifier.js';
 import { SomaBridge }         from './SomaBridge.js';
 import { DebugLoop }             from './DebugLoop.js';
 import { ResearchPipeline }      from './ResearchPipeline.js';
+import { ResearchAgent }         from './research/ResearchAgent.js';
+import { ResearchJobStore }      from './research/ResearchJobStore.js';
+import { isDiscordResearchRequest } from './research/ResearchScope.js';
 import { MCPRegistry }           from './MCPRegistry.js';
 import { SelfImprovementEngine } from './SelfImprovementEngine.js';
 import { SomaRsiEngine, createSomaRsiTool } from './SomaRsiEngine.js';
@@ -727,6 +730,26 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
                 return await this.scheduleManager.handleDiscordCommand(content, payload);
             }
 
+            if (isDiscordResearchRequest(content) && isAuthorizedDiscordOperator(payload?.authorId) && this.researchAgent) {
+                const job = this.researchAgent.createResearchJob(content, {
+                    origin: {
+                        channelId: payload.channelId,
+                        messageId: payload.messageId,
+                        authorId: payload.authorId,
+                        channel: payload.channel
+                    }
+                });
+                const sc = job.scope || {};
+                setImmediate(() => this._runDiscordResearchJob(job.id, payload));
+                return [
+                    `🔎 **Research Job Queued: \`${job.id}\`**`,
+                    `• **Status:** \`${job.status}\``,
+                    `• **Topic:** ${job.topic}`,
+                    `• **Scope:** date=\`${sc.dateRange || 'any'}\`, domains=${sc.allowedDomains?.length ? sc.allowedDomains.map(d => `\`${d}\``).join(', ') : '`public non-private`'}, pages=\`${sc.pageLimit}\`, timeout=\`${Math.round((sc.timeLimitMs || 180000) / 1000)}s\`, cap=\`${Math.round((sc.downloadLimitBytes || 0) / (1024 * 1024))}MB\``,
+                    `• Use \`/research status ${job.id}\` or \`/research pause ${job.id}\` anytime. I’ll post progress updates and attach the verified Markdown report here.`
+                ].join('\n');
+            }
+
             if (isDiscordExecutionRequest(content) && isAuthorizedDiscordOperator(payload?.authorId)) {
                 const recentHistory = this._discordHistory?.get(payload.channelId || payload.authorId || 'default') || [];
                 const taskContext = recentHistory.slice(-6).map(turn => `${turn.role}: ${turn.content}`).join('\n');
@@ -989,6 +1012,80 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
             console.warn('[MAX] Stale job recovery warning:', err.message);
         }
         this.executionReporter.startOutboxWorker();
+
+        // Durable Evidence-Based Web Research Agent (survives restarts)
+        if (!this.researchStore) {
+            this.researchStore = new ResearchJobStore();
+        }
+        if (!this.researchAgent) {
+            const lastNotifiedPhase = new Map();
+            this.researchAgent = new ResearchAgent({
+                store: this.researchStore,
+                onProgress: async (evt) => {
+                    const milestonePhases = new Set(['searching', 'reading', 'synthesizing', 'verifying']);
+                    if (!milestonePhases.has(evt.status)) return;
+                    if (lastNotifiedPhase.get(evt.jobId) === evt.status) return;
+                    lastNotifiedPhase.set(evt.jobId, evt.status);
+                    const chId = evt.job?.origin?.channelId;
+                    if (!chId || !DiscordTool.connected) return;
+                    const msg = `⏳ Research \`${evt.jobId}\` → **${evt.status}** (read: ${evt.pagesRead}, skipped: ${evt.pagesSkipped}, failed: ${evt.failuresCount})${evt.note ? ` — ${evt.note}` : ''}`;
+                    await this.tools.execute('discord', 'send', {
+                        channelId: chId,
+                        message: msg,
+                        __approvedExternal: true,
+                        __source: 'discord'
+                    }).catch(() => {});
+                }
+            });
+        }
+        this._runDiscordResearchJob = async (jobId, origin = {}) => {
+            try {
+                const finished = await this.researchAgent.runJob(jobId);
+                const summary = this.researchAgent.formatDiscordSummary(finished);
+                const channelId = origin.channelId || finished?.origin?.channelId;
+                const messageId = origin.messageId || finished?.origin?.messageId;
+                const files = (finished?.reportPath && finished?.reportVerified)
+                    ? [{ attachment: finished.reportPath, name: `${jobId}-report.md` }]
+                    : [];
+                if (channelId) {
+                    const action = messageId ? 'reply' : 'send';
+                    const sent = await this.tools.execute('discord', action, {
+                        channelId,
+                        messageId,
+                        message: summary,
+                        files,
+                        __approvedExternal: true,
+                        __source: 'discord'
+                    });
+                    if (!sent?.success && action === 'reply') {
+                        await this.tools.execute('discord', 'send', {
+                            channelId,
+                            message: summary,
+                            files,
+                            __approvedExternal: true,
+                            __source: 'discord'
+                        }).catch(() => {});
+                    }
+                }
+                return finished;
+            } catch (err) {
+                console.warn(`[MAX] Research job ${jobId} delivery error:`, err.message);
+                return null;
+            }
+        };
+        try {
+            const interrupted = this.researchStore.listResumableJobs();
+            if (interrupted.length > 0) {
+                console.log(`[MAX] 🔎 Resuming ${interrupted.length} interrupted research job(s) from SQLite checkpoints...`);
+                setImmediate(async () => {
+                    for (const job of interrupted) {
+                        await this._runDiscordResearchJob(job.id, job.origin || {});
+                    }
+                });
+            }
+        } catch (err) {
+            console.warn('[MAX] Research job recovery warning:', err.message);
+        }
 
         // Swarm and scheduler (final systems)
         this.swarm     = new SwarmCoordinator(this.brain, this.tools);

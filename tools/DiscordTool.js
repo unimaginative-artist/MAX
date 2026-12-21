@@ -409,6 +409,39 @@ export async function executeDiscordOperatorCommand({
         }
     }
 
+    // 10b. Research Job Controls (/research status|pause|resume|list)
+    const researchCtrlMatch = text.match(/^(?:\/|@Max\s+)?research\s+(status|pause|resume|list)(?:\s+([a-z0-9_-]+))?\s*$/i);
+    if (researchCtrlMatch) {
+        if (!isOperator) return { handled: true, content: 'Only a configured MAX operator can manage research jobs.' };
+        const sub = researchCtrlMatch[1].toLowerCase();
+        const targetId = researchCtrlMatch[2]?.trim();
+        const agent = maxInstance?.researchAgent;
+        const store = maxInstance?.researchStore || agent?.store;
+        if (!agent || !store) {
+            return { handled: true, content: '❌ Autonomous ResearchAgent is not initialized.' };
+        }
+        if (sub === 'list') {
+            const recent = store.listRecentJobs(5);
+            if (recent.length === 0) return { handled: true, content: 'ℹ️ No research jobs recorded yet.' };
+            const lines = recent.map(j => `• \`${j.id}\` — **${j.status}** (${j.pagesRead} read, ${j.pagesSkipped} skipped, ${j.failuresCount} failed) — ${j.topic.slice(0, 60)}`);
+            return { handled: true, content: `📚 **Recent Research Jobs:**\n${lines.join('\n')}` };
+        }
+        if (!targetId) return { handled: true, content: `Usage: \`/research ${sub} <jobId>\`` };
+        const job = store.getJob(targetId);
+        if (!job) return { handled: true, content: `❌ Research job \`${targetId}\` not found.` };
+        if (sub === 'status') {
+            return { handled: true, content: agent.formatDiscordSummary(job) };
+        }
+        if (sub === 'pause') {
+            agent.requestPause(targetId);
+            return { handled: true, content: `⏸️ Pause requested for research job \`${targetId}\`.` };
+        }
+        if (sub === 'resume') {
+            setImmediate(() => maxInstance._runDiscordResearchJob?.(targetId, job.origin || {}));
+            return { handled: true, content: `▶️ Resuming research job \`${targetId}\` from durable checkpoint (\`${job.checkpoint?.phase || job.status}\`).` };
+        }
+    }
+
     // 10. Neural Model Distillation (/distill [force])
     const distillMatch = text.match(/^(?:\/|@Max\s+)?distill(?:\s+(force))?/i);
     if (distillMatch) {
@@ -945,12 +978,15 @@ Actions:
         },
 
         // ── Send a message ────────────────────────────────────────────────
-        async send({ channelId, channelName, message }) {
+        async send({ channelId, channelName, message, files = null }) {
             if (!_connected || !_client) return { success: false, error: 'Not connected — run setup first' };
             if (!message) return { success: false, error: 'message required' };
             try {
                 const ch = await resolveChannel(channelId, channelName);
-                const sent = await ch.send(discordMessagePayload(message));
+                const payload = discordMessagePayload(message);
+                const validFiles = Array.isArray(files) ? files.filter(Boolean) : [];
+                if (validFiles.length > 0) payload.files = validFiles;
+                const sent = await ch.send(payload);
                 return { success: true, messageId: sent.id, channel: ch.name };
             } catch (err) {
                 return { success: false, error: err.message };
@@ -972,13 +1008,16 @@ Actions:
         },
 
         // ── Reply to a specific message (threaded) ────────────────────────
-        async reply({ messageId, channelId, channelName, message }) {
+        async reply({ messageId, channelId, channelName, message, files = null }) {
             if (!_connected || !_client) return { success: false, error: 'Not connected' };
             if (!message) return { success: false, error: 'message required' };
             try {
                 const ch  = await resolveChannel(channelId, channelName);
                 const msg = await ch.messages.fetch(messageId);
-                const sent = await msg.reply(discordMessagePayload(message));
+                const payload = discordMessagePayload(message);
+                const validFiles = Array.isArray(files) ? files.filter(Boolean) : [];
+                if (validFiles.length > 0) payload.files = validFiles;
+                const sent = await msg.reply(payload);
                 return { success: true, messageId: sent.id, channel: ch.name };
             } catch (err) {
                 return { success: false, error: err.message };
