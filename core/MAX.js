@@ -73,7 +73,8 @@ import { ResearchPipeline }      from './ResearchPipeline.js';
 import { ResearchAgent }         from './research/ResearchAgent.js';
 import { ResearchJobStore }      from './research/ResearchJobStore.js';
 import { isDiscordResearchRequest } from './research/ResearchScope.js';
-import { SemanticExecutionRouter, verifyExecutionCompletion } from './SemanticExecutionRouter.js';
+import { SemanticExecutionRouter } from './SemanticExecutionRouter.js';
+import { dispatchSemanticRoute } from './SemanticEngineDispatcher.js';
 import { MCPRegistry }           from './MCPRegistry.js';
 import { SelfImprovementEngine } from './SelfImprovementEngine.js';
 import { SomaRsiEngine, createSomaRsiTool } from './SomaRsiEngine.js';
@@ -727,52 +728,21 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
                 return this.getArchitectureSummary();
             }
 
-            // Semantic Execution Router — canonical normalization + external governance
+            // Semantic Execution Router — canonical normalization + external governance + deterministic engine dispatch
             const isOperatorUser = isAuthorizedDiscordOperator(payload?.authorId);
             const routePlan = this.semanticRouter
                 ? this.semanticRouter.route(content, { isOperator: isOperatorUser })
                 : null;
 
-            if (routePlan && !routePlan.governance.allowed && ['forbidden_financial_or_trade_order', 'production_modification_blocked_by_governance'].includes(routePlan.governance.reason)) {
-                return `🛡️ **Blocked by Governance (\`${routePlan.governance.reason}\`)**: MAX cannot ${routePlan.requestedOperation} for this request (risk: \`${routePlan.governance.enforcedRiskLevel}\`).`;
-            }
-
-            if (routePlan?.intent === 'file_comparison' && routePlan.governance.allowed && isOperatorUser) {
-                const targetFile = routePlan.entities?.files?.[0] || null;
-                const diffRes = await this.tools.execute('git', 'diff', targetFile ? { filePath: targetFile } : {}).catch(err => ({ success: false, error: err.message }));
-                const diffText = String(diffRes?.diff || diffRes?.output || diffRes?.stdout || '').trim();
-                const completion = verifyExecutionCompletion(routePlan, {
-                    artifact: diffText || '(clean working tree — no diff)',
-                    receipts: [{ action: 'git:diff', outcome: diffRes?.success ? 'ok' : 'failed' }],
-                    verified: diffRes?.success === true,
-                    evidenceInspected: true
+            if (routePlan) {
+                const dispatched = await dispatchSemanticRoute(routePlan, {
+                    max: this,
+                    payload,
+                    isOperator: isOperatorUser
                 });
-                if (!completion.completed) {
-                    return `❌ **DiffEngine incomplete** (\`${completion.missingCriteria.join(', ')}\`): ${diffRes?.error || 'Could not compute verified diff.'}`;
+                if (dispatched?.handled) {
+                    return dispatched.reply;
                 }
-                return `📄 **DiffEngine (\`file_comparison\`)**${targetFile ? ` for \`${targetFile}\`` : ''}:\n\`\`\`diff\n${(diffText || 'No uncommitted differences.').slice(0, 1700)}\n\`\`\``;
-            }
-
-            if (routePlan?.intent === 'diagnostics' && routePlan.entities?.targets?.includes('SOMA') && isOperatorUser) {
-                const docRes = await this.tools.execute('soma', 'doctor', {}).catch(err => ({ success: false, error: err.message }));
-                const completion = verifyExecutionCompletion(routePlan, {
-                    artifact: docRes?.summary || docRes,
-                    receipts: [{ action: 'soma:doctor', outcome: docRes?.success ? 'ok' : 'failed' }],
-                    verified: docRes?.success === true,
-                    evidenceInspected: true
-                });
-                if (!completion.completed) {
-                    return `❌ **DiagnosticsEngine incomplete**: ${docRes?.error || completion.missingCriteria.join(', ')}`;
-                }
-                return `🩺 **SOMA Doctor (\`diagnostics\`)**: **${docRes.status || 'checked'}**\n${docRes.summary || JSON.stringify(docRes).slice(0, 1400)}`;
-            }
-
-            if (routePlan?.intent === 'job_inspection' && isOperatorUser && routePlan.entities?.jobIds?.some(id => id.startsWith('res_')) && this.researchAgent) {
-                const resId = routePlan.entities.jobIds.find(id => id.startsWith('res_'));
-                const rJob = this.researchStore?.getJob(resId);
-                return rJob
-                    ? this.researchAgent.formatDiscordSummary(rJob)
-                    : `❌ Research job \`${resId}\` was not found in SQLite.`;
             }
 
             if (isDiscordScheduleRequest(content) && isOperatorUser && this.scheduleManager) {
