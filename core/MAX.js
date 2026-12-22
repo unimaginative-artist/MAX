@@ -1837,8 +1837,9 @@ Actions:
             : (this.tools?.buildCompactManifest?.(prompt) || this.tools?.buildManifest?.() || '');
 
         // Dedicated agentic system prompt with strict tool execution protocol
+        // Omit verbose persona lore inside EngineeringWorkspace to preserve context headroom for file contents
         const systemPrompt = options.systemPrompt || [
-            (this.persona?.getBasePrompt?.() || ''),
+            (inEngineeringWorkspace ? '' : (this.persona?.getBasePrompt?.() || '')),
             toolManifest,
             `═══════════════════════════════════════════════════════════════════`,
             `CRITICAL AGENTIC EXECUTION PROTOCOL:`,
@@ -1915,7 +1916,8 @@ Actions:
                         messages: fullHistory,
                         tier: options.tier || 'code',
                         origin: options.origin || (['discord', 'chat', 'cli', 'user', 'interactive'].includes(options.source) ? 'interactive' : 'background'),
-                        maxTokens: options.maxTokens || 8192,
+                        maxTokens: options.maxTokens || (inEngineeringWorkspace ? 4096 : 8192),
+                        num_ctx: options.num_ctx || (inEngineeringWorkspace ? 8192 : undefined),
                         signal: modelSignal,
                         skipInlineTools: true
                     }),
