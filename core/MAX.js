@@ -43,6 +43,7 @@ import { DirectiveRegistry }    from './DirectiveRegistry.js';
 import { ModelRouter }          from './ModelRouter.js';
 import { isDiscordExecutionRequest, isDiscordGreeting, isDiscordSignOff, isDiscordScheduleRequest, executionModeFor } from './DiscordIntent.js';
 import { ScheduleManager, createScheduleTool } from './ScheduleManager.js';
+import { decodeToolTurnCalls, formatToolTurnFeedback } from './ToolTurnFormatter.js';
 import { AttentionEngine }     from './AttentionEngine.js';
 import { SwarmCoordinator }    from '../swarm/SwarmCoordinator.js';
 import { PersonaEngine }      from '../personas/PersonaEngine.js';
@@ -1995,9 +1996,7 @@ Actions:
             fullHistory.push({ role: 'assistant', content: response });
 
             // Look for TOOL: calls first, then native forms (<tool_call>, <function=..>, OpenAI tool_calls)
-            const decoded = typeof this.tools.decodeToolCalls === 'function'
-                ? this.tools.decodeToolCalls(response)
-                : { calls: this.tools.parseToolCalls(response), refusals: [] };
+            const decoded = decodeToolTurnCalls(this.tools, response);
             let toolCalls = decoded.calls;
             const decodeRefusals = decoded.refusals || [];
 
@@ -3015,8 +3014,7 @@ Actions:
                 const SKIP_INLINE = new Set(['mcp']);
                 const toolHistory = [];
                 for (let _toolRound = 0; _toolRound < 3; _toolRound++) {
-                    const toolCalls = this.tools.parseToolCalls(response)
-                        .filter(c => !SKIP_INLINE.has(c.toolName));
+                    const { calls: toolCalls } = decodeToolTurnCalls(this.tools, response, { skipTools: SKIP_INLINE });
                     if (toolCalls.length === 0) break;
 
                     const toolResults = [];
@@ -3038,10 +3036,19 @@ Actions:
                                     ? { success: false, error: 'Mutating tools and shell execution require a scoped task job. Ask MAX explicitly to run, build, or fix the task.' }
                                     : await this.tools.execute(resolved.toolName, resolved.action, { ...params, timeoutMs: 30000, signal });
                             if (tr?.success === false) failedTool = true;
-                            toolResults.push(`${rawCall.slice(0, 80)}\n→ ${JSON.stringify(tr).slice(0, 1200)}`);
+                            const formatted = formatToolTurnFeedback({
+                                tool: resolved.success ? resolved.toolName : toolName,
+                                action: resolved.success ? resolved.action : actionName,
+                                params,
+                                filePath: params?.filePath || params?.path,
+                                success: tr?.success !== false,
+                                result: tr,
+                                ...(tr?.success === false ? { error: tr?.error || 'Tool failed' } : {})
+                            }, { mode: 'chat' });
+                            toolResults.push(`${rawCall.slice(0, 120)}\n→ ${formatted}`);
                         } catch (e) {
                             failedTool = true;
-                            toolResults.push(`${call.raw.slice(0, 80)}\n→ ERROR: ${e.message}`);
+                            toolResults.push(`${call.raw.slice(0, 120)}\n→ ERROR: ${e.message}`);
                         }
                     }
 
@@ -3064,7 +3071,7 @@ Actions:
                     const followUpText = stripLeakedPromptContext(followUp.text.replace(/^(\**MAX:\**\s*|MAX:\s*|Assistant:\s*)/i, '').trim());
                     response = followUpText;
                 }
-                if (this.tools.parseToolCalls(response).length > 0) {
+                if (decodeToolTurnCalls(this.tools, response, { skipTools: SKIP_INLINE }).calls.length > 0) {
                     response = 'I stopped after the tool limit. This task is incomplete; please continue it as an execution task.';
                 }
             }
