@@ -1907,13 +1907,33 @@ Actions:
             const modelSignal = options.signal && typeof AbortSignal.any === 'function'
                 ? AbortSignal.any([options.signal, modelAbort.signal]) : modelAbort.signal;
             let modelTimeoutId;
+            // Compact history through tiered L1/NVMe ContextPagerArbiter so multi-step runs never overflow num_ctx
+            const pagerTaskId = options.jobId || 'agentic_turn';
+            if (iteration === 1 && this.contextPager?.setActiveGoal) {
+                this.contextPager.setActiveGoal(pagerTaskId, String(prompt || '').slice(0, 260), {
+                    phase: options.mode || 'executing',
+                    pinnedInvariants: inEngineeringWorkspace
+                        ? ['ONLY file:* and shell:run allowed', 'Never claim completion without verified receipt']
+                        : ['Never claim completion without verified receipt']
+                });
+            }
+            const compacted = this.contextPager?.compactAgentHistory
+                ? this.contextPager.compactAgentHistory(fullHistory, {
+                    taskId: pagerTaskId,
+                    phase: `iter_${iteration}`,
+                    tokenBudget: inEngineeringWorkspace ? 5800 : 6200,
+                    keepRecentTurns: 4
+                })
+                : { messages: fullHistory };
+            const messagesForModel = compacted.messages;
+
             let result;
             try {
                 result = await Promise.race([
                     brain.think(currentContent, {
                         ...options,
                         systemPrompt,
-                        messages: fullHistory,
+                        messages: messagesForModel,
                         tier: options.tier || 'code',
                         origin: options.origin || (['discord', 'chat', 'cli', 'user', 'interactive'].includes(options.source) ? 'interactive' : 'background'),
                         maxTokens: options.maxTokens || (inEngineeringWorkspace ? 4096 : 8192),
