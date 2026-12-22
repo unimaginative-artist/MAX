@@ -113,6 +113,7 @@ process.env.OLLAMA_MODEL_FAST = 'qwen2.5-coder:1.5b';
 process.env.OLLAMA_MODEL_SMART = LOCAL_QWEN35;
 process.env.OLLAMA_MODEL_VISION = LOCAL_QWEN35;
 process.env.OLLAMA_MODEL_CODE = LOCAL_QWEN35;
+process.env.MAX_OLLAMA_NUM_CTX = process.env.MAX_OLLAMA_NUM_CTX || '8192';
 
 // Keep HTTP/approval handling schedulable while Ollama is CPU-bound. Heavy
 // background work is paced by MAX_ECO_MODE rather than starving the API process.
