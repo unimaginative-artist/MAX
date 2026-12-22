@@ -420,8 +420,14 @@ export class BuildLoop {
         console.log(`  [BuildLoop] 🤖 Executing via agentic think loop...`);
         const isEco = process.env.MAX_ECO_MODE === 'true' || process.env.MAX_CLUSTER_ROLE === 'worker';
         const maxTokens = isEco ? 2048 : 4096;
-        const result = await max.executeAgenticThink(prompt, {
+        const adaptive = goal?._adaptive || null;
+        const effectivePrompt = adaptive?.tactic
+            ? `ADAPTIVE ESCALATION (Tier ${adaptive.tier}, tactic=${adaptive.tactic}, cause=${adaptive.failureClass || 'retry'}): Change strategy to directly address the failure before editing.\n\n${prompt}`
+            : prompt;
+        const result = await max.executeAgenticThink(effectivePrompt, {
             temperature: 0.15, maxTokens, tier: 'code', goal, jobId: goal.jobId,
+            think: adaptive ? Boolean(adaptive.think) : undefined,
+            adaptiveTier: adaptive?.tier,
             source: goal.source, channelId: goal.channelId, messageId: goal.messageId,
             approvalTimeoutMs: goal.source === 'discord' ? 300_000 : 30_000
         });
@@ -531,6 +537,16 @@ export class BuildLoop {
                     params: { command: testCmd },
                     result: { ...testRun, command: testCmd }
                 });
+                max.adaptiveReasoning?.recordOutcome?.({
+                    intent: 'code_modification',
+                    complexity: 0.65,
+                    initialTier: goal?._adaptive?.tier ?? 1,
+                    finalTier: attempt > 1 ? Math.min(3, (goal?._adaptive?.tier ?? 1) + (attempt - 1)) : (goal?._adaptive?.tier ?? 1),
+                    escalations: attempt - 1,
+                    failureClass: null,
+                    passed: true,
+                    latencyMs: 0
+                });
                 return {
                     ...lastExec,
                     toolResults: [...(lastExec.toolResults || []), ...postVerifyReceipts],
@@ -541,7 +557,29 @@ export class BuildLoop {
             const failures = ((testRun.stdout || '') + '\n' + (testRun.stderr || '')).slice(0, 2000);
             console.log(`  [BuildLoop] ❌ Tests failed — ${attempt < MAX_RETRIES ? 're-running execute with failure context' : 'stopping retries'}`);
 
-            if (attempt === MAX_RETRIES) break;
+            if (attempt === MAX_RETRIES) {
+                max.adaptiveReasoning?.recordOutcome?.({
+                    intent: 'code_modification',
+                    complexity: 0.65,
+                    initialTier: goal?._adaptive?.tier ?? 1,
+                    finalTier: Math.min(3, (goal?._adaptive?.tier ?? 1) + (attempt - 1)),
+                    escalations: attempt - 1,
+                    failureClass: 'test_failure',
+                    passed: false,
+                    latencyMs: 0
+                });
+                break;
+            }
+
+            const adapt = max.adaptiveReasoning?.nextAdaptation?.({
+                currentTier: goal?._adaptive?.tier ?? 1,
+                failureReason: failures,
+                escalationsUsed: attempt - 1,
+                maxEscalations: MAX_RETRIES - 1
+            }) || null;
+            if (adapt?.shouldRetry) {
+                console.log(`  [BuildLoop] 🧠 Adaptive escalation → Tier ${adapt.nextTier} (tactic: ${adapt.tactic}, cause: ${adapt.failureClass})`);
+            }
 
             const scopeReminder = this._isTestOnlyGoal(goal)
                 ? `\nIMPORTANT: Fix ONLY the unit test file under test/unit/... — DO NOT modify any production file in core/, tools/, or server/.`
@@ -549,6 +587,9 @@ export class BuildLoop {
 
             const fixGoal = {
                 ...goal,
+                _adaptive: adapt?.shouldRetry
+                    ? { tier: adapt.nextTier, think: adapt.think, tactic: adapt.tactic, failureClass: adapt.failureClass }
+                    : goal._adaptive,
                 title: `Fix test failures: ${goal.title}`,
                 description: `Tests failed with:\n${failures}\n\nFix the issue so all tests pass.${scopeReminder}`
             };

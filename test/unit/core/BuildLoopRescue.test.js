@@ -109,4 +109,28 @@ describe('BuildLoop test-only FILE: output rescue', () => {
         expect(execute).not.toHaveBeenCalled();
         expect(res.modifiedFiles).toEqual([]);
     });
+
+    test('passes adaptive escalation tier, think flag, and tactic directive into executeAgenticThink', async () => {
+        const loop = new BuildLoop();
+        const executeAgenticThink = jest.fn(async () => ({
+            success: true,
+            state: 'COMPLETE',
+            toolCallsMade: [],
+            toolResults: [],
+            text: 'DONE'
+        }));
+        const max = { executeAgenticThink, tools: { execute: jest.fn() } };
+        const goal = {
+            title: 'Fix test failures: Sample',
+            type: 'build',
+            _adaptive: { tier: 2, think: true, tactic: 'targeted_assertion_repair', failureClass: 'test_failure' }
+        };
+
+        await loop._execute(goal, { files: [] }, 'Repair failing test', max);
+        expect(executeAgenticThink).toHaveBeenCalledTimes(1);
+        const [promptArg, optsArg] = executeAgenticThink.mock.calls[0];
+        expect(promptArg).toContain('ADAPTIVE ESCALATION (Tier 2, tactic=targeted_assertion_repair');
+        expect(optsArg.think).toBe(true);
+        expect(optsArg.adaptiveTier).toBe(2);
+    });
 });
