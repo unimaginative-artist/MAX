@@ -1222,6 +1222,28 @@ Actions:
 
         // ── Self-improvement tool — propose and apply code edits to MAX himself ──
         this.tools.register({
+            name: 'context',
+            description: 'Virtual-memory context pager: load exact line ranges from spilled NVMe pages, fetch symbol-aware slices, or verify summary freshness against disk hashes.',
+            actions: {
+                page_lines: async ({ pageId, startLine = 1, endLine = 80 }) => {
+                    if (!this.contextPager) return { success: false, error: 'ContextPagerArbiter not initialized' };
+                    const res = this.contextPager.pageLineRange(pageId, startLine, endLine);
+                    return res.ok ? { success: true, ...res } : { success: false, error: res.error || 'Page load failed' };
+                },
+                page_symbol: async ({ filePath, symbol, contextLines = 25 }) => {
+                    if (!this.contextPager) return { success: false, error: 'ContextPagerArbiter not initialized' };
+                    const res = this.contextPager.pageSymbolSlice(filePath, symbol, { contextLines });
+                    return res.ok ? { success: true, ...res } : { success: false, error: res.error || 'Symbol slice failed' };
+                },
+                verify_page: async ({ pageId }) => {
+                    if (!this.contextPager) return { success: false, error: 'ContextPagerArbiter not initialized' };
+                    const res = this.contextPager.verifyOrRefreshPage(pageId);
+                    return { success: res.canClaimMemory === true, ...res };
+                }
+            }
+        });
+
+        this.tools.register({
             name:        'self_improve',
             description: `Propose and manage self-modification of MAX's own source code.
 Actions:
@@ -1832,6 +1854,8 @@ Actions:
                 '- file:write     {"filePath":"test/unit/core/Example.test.js","content":"..."}',
                 '- file:patch     {"filePath":"core/Example.js","anchor":"...","content":"..."}',
                 '- file:replace   {"filePath":"core/Example.js","oldText":"...","newText":"..."}',
+                '- context:page_lines  {"pageId":"pg_...","startLine":1,"endLine":80}',
+                '- context:page_symbol {"filePath":"core/Example.js","symbol":"myFunction"}',
                 '- shell:run      {"command":"node --check core/Example.js"} or {"command":"node --experimental-vm-modules node_modules/jest/bin/jest.js test/unit/core/Example.test.js"}'
             ].join('\n')
             : (this.tools?.buildCompactManifest?.(prompt) || this.tools?.buildManifest?.() || '');

@@ -4,7 +4,7 @@ import { resolveShellCwd } from './ShellCwd.js';
 import { scanUntrustedToolOutput } from '../tools/WebContentGuard.js';
 
 const LEVELS = ['off', 'observe', 'suggest', 'act', 'self_edit'];
-const READ_ACTIONS = new Set(['read', 'list', 'grep', 'status', 'doctor', 'which', 'ps', 'search', 'fetch', 'quick']);
+const READ_ACTIONS = new Set(['read', 'list', 'grep', 'status', 'doctor', 'which', 'ps', 'search', 'fetch', 'quick', 'page_lines', 'page_symbol', 'verify_page']);
 const FILE_WRITE_ACTIONS = new Set(['write', 'replace', 'patch', 'delete']);
 const EXTERNAL_SEND_TOOLS = new Set(['discord', 'email']);
 const EXTERNAL_SEND_ACTIONS = new Set(['send', 'reply', 'broadcast']);

@@ -42,6 +42,10 @@ export function scopedCall(tool, action, params) {
         if (['write','patch','replace'].includes(action)) candidatePath(params.filePath,true);
         return params;
     }
+    if (tool === 'context' && ['page_lines','page_symbol','verify_page'].includes(action)) {
+        if (params?.filePath) candidatePath(params.filePath, false);
+        return params;
+    }
     if (tool === 'shell' && action === 'run' && !ctx.closed &&
         /^(?:npm (?:test|run (?:test:unit|lint|typecheck|build))(?:(?: --)? [\w./"=-]+)*|npx jest(?: [\w./"=-]+)*|node (?:--experimental-vm-modules (?:\.\/)?node_modules\/jest\/bin\/jest\.js|--check|--test)(?: [\w./"=-]+)+)$/.test(params.command) &&
         !params.command.includes('..') && !/\s"?\//.test(params.command))
