@@ -43,7 +43,7 @@ export function scopedCall(tool, action, params) {
         return params;
     }
     if (tool === 'shell' && action === 'run' && !ctx.closed &&
-        /^(?:npm (?:test|run (?:test:unit|lint|typecheck|build))|node (?:--experimental-vm-modules node_modules\/jest\/bin\/jest\.js|--check|--test)(?: [\w./"=-]+)+)$/.test(params.command) &&
+        /^(?:npm (?:test|run (?:test:unit|lint|typecheck|build))(?:(?: --)? [\w./"=-]+)*|npx jest(?: [\w./"=-]+)*|node (?:--experimental-vm-modules (?:\.\/)?node_modules\/jest\/bin\/jest\.js|--check|--test)(?: [\w./"=-]+)+)$/.test(params.command) &&
         !params.command.includes('..') && !/\s"?\//.test(params.command))
         return {command:params.command,cwd:ctx.dir,timeoutMs:120000,signal:params.signal};
     throw Error('Unavailable in engineering workspace: ' + tool + '.' + action);
