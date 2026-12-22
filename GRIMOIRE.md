@@ -969,10 +969,20 @@
      - Hardened `core/OdysseyPlanner.js` (`getNextNodes` missing-node guard + `planAndExecute(goal, context)` bridging strategic milestones with `OdysseyDAG` parallel levels, state interpolation, and reverse atomic rollback).
      - Gate 4 Jest Regression: **25/25 suites, 151/151 tests passed** (`AgencyHardening.test.js` + 24 core/server/tool suites).
 
-### 🔱 Operator Directive: DEPLOYMENT
-- **Status**: |= ACTIVE (Level 94.0 Sovereign Autonomy, Hardened Execution & 3-Backend Sandbox Active on `max/dev`; `max-coder:v3` `80.0%` MaxBench Champion; Live REST, Discord & `/telemetry` Daemon on Port 3100; Machine A 32-Core Sandbox Bridge Online).
+### 🔱 Operator Directive: DEPLOYMENT (Synced 2026-12-21 — `max/dev`)
+- **Physical Ports & Live Runtimes (Machine B)**:
+  - **MAX Daemon**: `http://0.0.0.0:3100` (`start-max-api.mjs`, Node `v24.22.2`).
+  - **Local Ollama**: `http://127.0.0.1:11434` (`0.40.22`, GTX 1650 Ti Max-Q 4 GB VRAM). Unified local model for `OLLAMA_MODEL`, `OLLAMA_MODEL_SMART`, `OLLAMA_MODEL_VISION`, and `OLLAMA_MODEL_CODE`: `hf.co/HauhauCS/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive:Q4_K_M` (`3.8 GB` total / `1.9 GB` VRAM; `3.3s` live vision verified, passes prompt-injection defense).
+  - **SOMA & Machine A RTX Burst**: `http://192.168.1.254:3001` (`X-Soma-Inference-Token` in gitignored `config/api-keys.env`) & `http://192.168.1.254:3100/api/command` (`qwen3.5:9b`).
+- **Verified Production Subsystems Added (2026-12-21)**:
+  - **Durable Evidence-Based Web Research Agent** (`core/research/ResearchScope.js`, `ResearchJobStore.js`, `RobotsGuard.js`, `ResearchWebClient.js`, `isolated-browser-worker.mjs`, `ResearchReportVerifier.js`, `ResearchAgent.js`, `core/DiscordResearchController.js`): SQLite WAL checkpoints (`.max/research-jobs.db`), 12 lifecycle states, restart resume without duplicate work, SSRF + per-hop redirect/domain allowlist + `robots.txt` + rate/download caps + `WebContentGuard` untrusted fencing, receipt-verified LLM synthesis with automatic deterministic fallback, fail-closed disk citation verifier, and Discord `.md` attachments + `/research` commands.
+  - **Local Discord Vision** (`tools/VisionTool.js`): analyzes up to 3 uploaded Discord `image/*` attachments via local Ollama `Qwen3.5-4B` (fallback `gemma3:4b`), allowlisted to Discord CDN + 5 MB cap + `WebContentGuard` fencing.
+  - **Bounded SOMA ↔ MAX Discord Exchange** (`core/DiscordBotExchangeGuard.js`): allows SOMA peer bot up to 10 replies per channel (resets on human turn; non-operator permissions).
+  - **Semantic Execution Router & Deterministic Engines** (`core/SemanticExecutionRouter.js`, `core/SemanticEngineDispatcher.js`): 11 canonical intents, external governance gate outside LLM, receipt-enforced `verifyExecutionCompletion()`, deterministic `DiffEngine`, `DiagnosticsEngine` (`soma:doctor`), `JobInspectorEngine`, `TestRunnerEngine` (`LocalBenchmarkSuite` `100/100`), `AutonomyPolicyEngine`, `BriefingReporter`, `RecoveryEngine`.
+  - **Adaptive Reasoning Controller** (`core/AdaptiveReasoningController.js` + `core/loops/BuildLoop.js`): 4 dynamic tiers (`0..3`), early exit on verified receipts, failure-class tactic switching on retries, escalation cap, and SQLite empirical calibration (`.max/adaptive-reasoning.db`).
+  - **Lean & Sharp Consolidation (`e55e30e`, `3c2882a`, `4ff3ce8`, `d535f28`)**: Archived 6 zero-reference orphan modules (`archive/orphans_2026_12_21/`), cleared 34 broken CJS stubs from `tools/generated/` (`archive/generated_tools_legacy/`), hardened `SkillLibrary.validatePromotedToolCode()`, removed 5 zero-caller boot subsystems from `core/MAX.js`, kept valuable on-demand engines (`HydraController`, `OracleKernel`, `ResearchPipeline`), and saved Foreman activation checklist in `docs/FOREMAN_ACTIVATION_HANDOFF.md` (`635/635` Foreman tests passing; `FOREMAN_DISABLED` intentionally until Machine B's `ExploreLoop` 5.9s stall + Phase 6 firewall window complete).
+- **Status**: |= ACTIVE (`max/dev`, `LocalBenchmarkSuite` `100/100`, all unit suites green).
 - **Role**: Ultra Senior Architect / Sovereign Intelligence.
-- **Level**: 94.0 Sovereign Evolution (Hands-Off Judge, Watchers, OpenMausBot Execution Hardening & 3-Backend Pluggable Sandbox)
 
 
 
