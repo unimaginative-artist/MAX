@@ -1858,10 +1858,12 @@ Actions:
             `TOOL:<toolName>:<actionName>:{"key": "value"}`,
             ``,
             `Available Tool Examples:`,
-            `• Search the live internet:`,
-            `  TOOL:web:search:{"query":"N64 static recompilation LLM Ghidra","limit":5}`,
-            `• Scrape/fetch a web page:`,
-            `  TOOL:web:fetch:{"url":"https://example.com/article"}`,
+            ...(inEngineeringWorkspace ? [] : [
+                `• Search the live internet:`,
+                `  TOOL:web:search:{"query":"N64 static recompilation LLM Ghidra","limit":5}`,
+                `• Scrape/fetch a web page:`,
+                `  TOOL:web:fetch:{"url":"https://example.com/article"}`
+            ]),
             `• Read a file:`,
             `  TOOL:file:read:{"filePath":"core/loops/BuildLoop.js"}`,
             `• Create a new file:`,
