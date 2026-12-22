@@ -83,6 +83,38 @@ export const INTENT_PROTOTYPES = Object.freeze({
     ]
 });
 
+export const INTENT_TOOL_SCOPES = Object.freeze({
+    diagnostics:        ['diagnostics', 'system', 'soma', 'file', 'shell', 'observation'],
+    job_inspection:     ['diagnostics', 'goals', 'file', 'observation'],
+    file_comparison:    ['git', 'file', 'context', 'observation'],
+    testing:            ['shell', 'sandbox', 'file', 'context', 'diagnostics', 'observation'],
+    policy_evaluation:  ['diagnostics', 'file', 'observation'],
+    reporting:          ['diagnostics', 'goals', 'soma', 'file', 'observation'],
+    retry_recovery:     ['diagnostics', 'file', 'shell', 'git', 'context', 'observation'],
+    web_research:       ['web', 'research', 'file', 'KnowledgeTool', 'observation'],
+    code_investigation: ['file', 'context', 'git', 'shell', 'graph', 'observation'],
+    code_modification:  ['file', 'context', 'shell', 'git', 'sandbox', 'observation'],
+    scheduling:         ['schedule', 'goals', 'diagnostics', 'observation'],
+    chat_only:          ['file', 'diagnostics', 'web', 'observation']
+});
+
+/**
+ * Scope a full 40+ tool manifest down to the 4-8 tools relevant to an intent,
+ * preventing 4B planners from hallucinating irrelevant or malformed tool names.
+ */
+export function getToolsForIntent(intent, availableTools = []) {
+    const all = Array.isArray(availableTools) ? availableTools : [];
+    if (all.length <= 10) return all;
+    const preferred = INTENT_TOOL_SCOPES[intent] || INTENT_TOOL_SCOPES.code_investigation;
+    const lowerMap = new Map(all.map(t => [String(t).toLowerCase(), t]));
+    const scoped = [];
+    for (const name of preferred) {
+        const match = lowerMap.get(name.toLowerCase());
+        if (match && !scoped.includes(match)) scoped.push(match);
+    }
+    return scoped.length >= 2 ? scoped : all.slice(0, 10);
+}
+
 function normalizeVec(vec) {
     let norm = 0;
     for (let i = 0; i < vec.length; i++) norm += vec[i] * vec[i];
@@ -345,6 +377,13 @@ export class SystemOneCore {
         return true;
     }
 
+    /**
+     * Scope available tool names to the focused subset for a classified intent.
+     */
+    getToolsForIntent(intent, availableTools = []) {
+        return getToolsForIntent(intent, availableTools);
+    }
+
     async _recallMemories(query) {
         const items = [];
         try {
@@ -449,6 +488,10 @@ export class SystemOneCore {
         if (engineResult?.handled && engineResult.reply) {
             answer = engineResult.reply;
             canServeDirectly = true;
+            // Auto-calibrate System-1 centroids from verified deterministic execution receipts
+            if (engineResult.completion?.completed && routePlan?.intent && INTENT_PROTOTYPES[routePlan.intent]) {
+                this.recordFeedback(text, routePlan.intent, { weight: 0.12 }).catch(() => {});
+            }
         } else {
             const parts = [];
             const modeTag = llmError

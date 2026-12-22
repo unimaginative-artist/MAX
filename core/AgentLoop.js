@@ -245,7 +245,45 @@ export class AgentLoop extends EventEmitter {
         }
 
         // ── 2. Decompose into steps if needed ──────────────────────────────
-        const toolNames = (this.max.tools?.list() || []).map(t => t.name);
+        const allToolNames = (this.max.tools?.list() || []).map(t => t.name);
+        let toolNames = allToolNames;
+
+        // System-1 Jev-BERT Triage (<30ms CPU, 0 GPU):
+        //   1. Fast-path deterministic goals (diagnostics/diff/tests/reporting) with 0 LLM tokens.
+        //   2. Scope the 48-tool manifest down to the 4-8 tools relevant to this goal's intent.
+        if (this.max.systemOne && (!goal.steps || goal.steps.length === 0)) {
+            try {
+                const sys1 = await this.max.systemOne.respondFast(goal.title, {
+                    isOperator: true,
+                    payload: { source: 'agent_loop', goalId: goal.id },
+                    executeDeterministic: true
+                });
+                const detectedIntent = sys1?.routePlan?.intent && sys1.routePlan.intent !== 'conversational'
+                    ? sys1.routePlan.intent
+                    : sys1?.decision?.intent;
+                if (detectedIntent) goal._systemOneIntent = detectedIntent;
+
+                if (sys1?.canServeDirectly && sys1?.engineResult?.completion?.completed) {
+                    console.log(`[AgentLoop] ⚡ System-1 zero-LLM fast-path completed "${goal.title}" via ${sys1.engineResult.engine} in ${sys1.latencyMs}ms`);
+                    const fastStep = [{
+                        step: 1,
+                        tool: sys1.engineResult.engine,
+                        success: true,
+                        summary: String(sys1.answer || '').slice(0, 240)
+                    }];
+                    return await this._finalizeGoal(goal, true, sys1.answer, 'system1_fastpath', fastStep, { passed: true });
+                }
+
+                if (detectedIntent) {
+                    toolNames = this.max.systemOne.getToolsForIntent(detectedIntent, allToolNames);
+                    if (toolNames.length < allToolNames.length) {
+                        console.log(`[AgentLoop] 🎯 System-1 scoped tools (${detectedIntent}): ${toolNames.length}/${allToolNames.length} [${toolNames.join(', ')}]`);
+                    }
+                }
+            } catch (sys1Err) {
+                console.warn(`[AgentLoop] System-1 triage warning: ${sys1Err.message}`);
+            }
+        }
 
         if (!goal.steps || goal.steps.length === 0) {
             // Recall a proven skill — inject into planner so it reuses what worked before
@@ -629,6 +667,10 @@ export class AgentLoop extends EventEmitter {
         if (goalSuccess && (verification?.passed === false || !stepResults.some(r => r.success === true && r.tool && !['brain','observation'].includes(r.tool)))) {
             goalSuccess = false;
             goalSummary = 'No verified execution evidence for this goal.';
+        }
+        // Online self-calibration: feed verified goal completions back into SystemOneCore centroids
+        if (goalSuccess && this.max.systemOne && goal?._systemOneIntent) {
+            this.max.systemOne.recordFeedback(goal.title, goal._systemOneIntent, { weight: 0.12 }).catch(() => {});
         }
 
         this.max.outcomes?.record({

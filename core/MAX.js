@@ -2962,6 +2962,19 @@ Actions:
             const maxTok  = options.maxTokens ?? (needsLongReply ? 4096 : 1024);
             const onToken = options.onToken ?? null;
 
+            // System-1 Zero-LLM Pre-Brief (<30ms CPU, 0 GPU) for Electron/API chat
+            let sys1BriefNote = '';
+            if (!options.systemPrompt && this.systemOne) {
+                try {
+                    const sys1 = await this.systemOne.respondFast(userMessage, {
+                        isOperator: true,
+                        payload: { source: options.source || 'chat' },
+                        executeDeterministic: false
+                    });
+                    if (sys1?.refinementBrief) sys1BriefNote = `\n\n${sys1.refinementBrief}`;
+                } catch {}
+            }
+
             // Fix 2+4: inject tool manifest + reflection patches so MAX knows its tools and learns from history
             const systemPrompt = options.systemPrompt
                 ? `${options.systemPrompt}\n\n[Context: ${this.persona.getBasePrompt()}]`
@@ -2971,7 +2984,7 @@ Actions:
                     + (this.tools.buildCompactManifest ? this.tools.buildCompactManifest(userMessage) : this.tools.buildManifest())
                     + (this.reflection?.getSelfModelContext() || '')
                     + (this.social?.getSocialDirective() || '')
-                    + await this._buildStateContext(userMessage) + memoryContext + kbContext + driveSystemNote;
+                    + await this._buildStateContext(userMessage) + memoryContext + kbContext + driveSystemNote + sys1BriefNote;
             signal.throwIfAborted();
 
             // Fix 6: use provided messages (e.g. from Discord) or fallback to rolling context window
@@ -3011,17 +3024,30 @@ Actions:
                 }
             }
 
-            let result = await this.brain.think(userMessage, {
-                systemPrompt,
-                temperature: driveTemp,
-                maxTokens:   maxTok,
-                tier:        chatTier,
-                onToken,
-                messages,
-                signal,
-                origin: options.origin || 'interactive',
-                source: options.source
-            });
+            let result;
+            try {
+                result = await this.brain.think(userMessage, {
+                    systemPrompt,
+                    temperature: driveTemp,
+                    maxTokens:   maxTok,
+                    tier:        chatTier,
+                    onToken,
+                    messages,
+                    signal,
+                    origin: options.origin || 'interactive',
+                    source: options.source
+                });
+            } catch (brainErr) {
+                if (signal.aborted || !this.systemOne) throw brainErr;
+                console.warn(`[MAX] Brain think failed (${brainErr.message}) — falling back to System-1 Zero-LLM Core`);
+                const sys1Fallback = await this.systemOne.respondFast(userMessage, {
+                    isOperator: true,
+                    payload: { source: options.source || 'chat' },
+                    llmError: brainErr.message,
+                    executeDeterministic: true
+                });
+                result = { text: sys1Fallback.answer, metadata: { backend: 'SystemOneCore', mode: sys1Fallback.decision?.mode } };
+            }
 
             let response = result.text;
             response = stripLeakedPromptContext(response.replace(/^(\**MAX:\**\s*|MAX:\s*|Assistant:\s*)/i, '').trim());

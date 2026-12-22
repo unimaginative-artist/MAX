@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { SystemOneCore, lexicalEmbed } from '../../core/SystemOneCore.js';
+import { SystemOneCore, lexicalEmbed, getToolsForIntent } from '../../core/SystemOneCore.js';
 import { deliverDiscordChatReply } from '../../tools/DiscordTool.js';
 
 describe('SystemOneCore — Jev-style BERT System-1 Cognitive Core', () => {
@@ -209,5 +209,49 @@ describe('SystemOneCore — Jev-style BERT System-1 Cognitive Core', () => {
         expect(replies[0].content).toContain('System-1 early zero-LLM brief');
         expect(edits).toHaveLength(1);
         expect(edits[0].content).toContain('Upgraded System-2 analysis');
+    });
+
+    test('getToolsForIntent scopes 40+ tools down to 4-6 relevant tools per intent', () => {
+        const fortyTools = [
+            'file', 'shell', 'soma', 'web', 'git', 'api', 'coderunner', 'sandbox',
+            'soma_rsi', 'soma_conveyor', 'arch_scout', 'project', 'vision', 'system',
+            'diagnostics', 'treesearch', 'discord', 'email', 'KnowledgeTool', 'browser',
+            'game_world', 'game_code', 'observation', 'warp', 'office', 'cluster',
+            'goals', 'schedule', 'mcp', 'research', 'debug', 'context', 'self_improve'
+        ];
+        const codeTools = getToolsForIntent('code_modification', fortyTools);
+        expect(codeTools.length).toBeLessThanOrEqual(6);
+        expect(codeTools).toContain('file');
+        expect(codeTools).toContain('shell');
+        expect(codeTools).toContain('context');
+        expect(codeTools).not.toContain('game_world');
+
+        const webTools = getToolsForIntent('web_research', fortyTools);
+        expect(webTools).toContain('web');
+        expect(webTools).toContain('research');
+        expect(webTools).not.toContain('shell');
+    });
+
+    test('verified deterministic dispatch triggers automatic online calibration persistence', async () => {
+        const calPath = path.join(tmpDir, 'auto-cal.json');
+        const core = new SystemOneCore({
+            calibrationPath: calPath,
+            max: {
+                tools: {
+                    execute: async (tool, action) => (
+                        tool === 'git' && action === 'diff'
+                            ? { success: true, diff: '+fixed line' }
+                            : { success: false }
+                    )
+                }
+            }
+        });
+        const res = await core.respondFast('show git diff of changes', { isOperator: true });
+        expect(res.canServeDirectly).toBe(true);
+        // Wait briefly for non-blocking calibration write
+        await new Promise(r => setTimeout(r, 30));
+        expect(fs.existsSync(calPath)).toBe(true);
+        const saved = JSON.parse(fs.readFileSync(calPath, 'utf8'));
+        expect(saved.counts.file_comparison).toBeGreaterThanOrEqual(1);
     });
 });
