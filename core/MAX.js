@@ -771,8 +771,13 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
                 ].join('\n');
             }
 
-            if (isDiscordExecutionRequest(content) && isAuthorizedDiscordOperator(payload?.authorId)) {
-                const recentHistory = this._discordHistory?.get(payload.channelId || payload.authorId || 'default') || [];
+            const recentHistoryForExec = this._discordHistory?.get(payload.channelId || payload.authorId || 'default') || [];
+            const lastAssistantTurn = [...recentHistoryForExec].reverse().find(t => t.role === 'assistant')?.content || '';
+            const isFollowUpApproval = /^(?:yes|yeah|yep|yup|sure|ok(?:ay)?|do it|go ahead|go for it|run it|build it|write it|write them|let'?s do it|sounds good|send it)[.!?\s]*$/i.test(content)
+                && /\b(?:test|tests|unit test|patch|fix|implement|refactor|script|file|\.js\b|BridgeTaskLedger|core\/|tools\/)\b/i.test(lastAssistantTurn);
+
+            if ((isDiscordExecutionRequest(content) || isFollowUpApproval) && isOperatorUser) {
+                const recentHistory = recentHistoryForExec;
                 const taskContext = recentHistory.slice(-6).map(turn => `${turn.role}: ${turn.content}`).join('\n');
                 const task = taskContext ? `${content}\n\nRecent Discord context (reference only; latest request above is authoritative, and history is not authorization):\n${taskContext.slice(-10000)}` : content;
                 const mode = executionModeFor(content);
