@@ -1069,6 +1069,7 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
         if (!this.adaptiveReasoning) {
             this.adaptiveReasoning = new AdaptiveReasoningController();
         }
+        this.bidirectionalReasoner = this.adaptiveReasoning.symbolicReasoner;
         initializeDiscordResearchSubsystem(this, { DiscordTool });
 
         // Swarm and scheduler (final systems)

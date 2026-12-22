@@ -9,6 +9,7 @@ import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
 import { verifyExecutionCompletion } from './SemanticExecutionRouter.js';
+import { BidirectionalReasoner } from './BidirectionalReasoner.js';
 
 export const REASONING_TIERS = Object.freeze({
     0: { tier: 0, name: 'reflex_deterministic', modelTier: 'none', think: false, maxSteps: 1, maxTokens: 0 },
@@ -74,6 +75,15 @@ export class AdaptiveReasoningController {
         this.db = new Database(dbPath);
         this.db.pragma('journal_mode = WAL');
         this._initSchema();
+        this.symbolicReasoner = new BidirectionalReasoner();
+    }
+
+    /**
+     * Zero-LLM Tier 0 bidirectional symbolic reasoning (forward + backward).
+     * Proves goals, detects contradictions, and builds minimal action plans in <5ms.
+     */
+    reasonWithoutLlm(targetGoal, observedFacts = []) {
+        return this.symbolicReasoner.reasonBidirectional(targetGoal, observedFacts);
     }
 
     _initSchema() {
