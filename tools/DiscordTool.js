@@ -190,16 +190,42 @@ export function canProcessDiscordMessage({ authorId, guildId, channelId, mention
     return isOwner || allowed.has(String(authorId || ''));
 }
 
-export async function deliverDiscordChatReply(msg, payload, respond, { timeoutMs = 75_000 } = {}) {
+export async function deliverDiscordChatReply(msg, payload, respond, {
+    timeoutMs = 75_000,
+    fastFallbackMs = 12_000,
+    fallbackRespond = DiscordTool.onFallbackRespond
+} = {}) {
     const start = Date.now();
     const controller = new AbortController();
     let timer;
+    let fastTimer;
     let outcome = 'answered';
+    let sentMsg = null;
     const typing = () => msg.channel?.sendTyping?.().catch(() => {});
     typing();
     const typingInterval = setInterval(typing, 5000);
     let reply;
+
+    const sendEarlySystemOne = async (reason) => {
+        if (sentMsg || typeof fallbackRespond !== 'function') return;
+        try {
+            const fastReply = await fallbackRespond(payload, reason);
+            if (fastReply?.trim() && !sentMsg) {
+                sentMsg = await msg.reply(discordMessagePayload(fastReply));
+                outcome = 'system1_early';
+            }
+        } catch (fbErr) {
+            console.warn(`[Discord] System-1 early fallback warning for ${msg.id}:`, fbErr.message);
+        }
+    };
+
     try {
+        if (typeof fallbackRespond === 'function' && fastFallbackMs > 0 && fastFallbackMs < timeoutMs) {
+            fastTimer = setTimeout(() => {
+                sendEarlySystemOne(new Error(`LLM busy (>${Math.round(fastFallbackMs / 1000)}s) — refining in background`));
+            }, fastFallbackMs);
+        }
+
         const deadline = new Promise((_, reject) => {
             timer = setTimeout(() => {
                 const error = new Error('Discord reply deadline exceeded');
@@ -211,20 +237,42 @@ export async function deliverDiscordChatReply(msg, payload, respond, { timeoutMs
         if (!reply?.trim()) {
             outcome = 'empty';
             reply = 'I didn’t get a usable answer. Try sending that again.';
+        } else if (sentMsg) {
+            outcome = 'system2_upgraded';
         }
     } catch (err) {
         outcome = controller.signal.aborted || /timed out/i.test(err.message) ? 'timeout' : 'error';
         console.warn(`[Discord] Chat ${outcome} for message ${msg.id}:`, err.message);
-        reply = outcome === 'timeout'
-            ? 'I’m here, but the model took too long. Try again in a moment.'
-            : 'I’m here, but I hit an error generating that reply. Try again in a moment.';
+        if (!sentMsg && typeof fallbackRespond === 'function') {
+            try {
+                const sys1Reply = await fallbackRespond(payload, err);
+                if (sys1Reply?.trim()) {
+                    outcome = 'system1_fallback';
+                    reply = sys1Reply;
+                }
+            } catch (fbErr) {
+                console.warn(`[Discord] System-1 error fallback failed for ${msg.id}:`, fbErr.message);
+            }
+        }
+        if (!reply && !sentMsg) {
+            reply = outcome === 'timeout'
+                ? 'I’m here, but the model took too long. Try again in a moment.'
+                : 'I’m here, but I hit an error generating that reply. Try again in a moment.';
+        }
     } finally {
         clearTimeout(timer);
+        clearTimeout(fastTimer);
         clearInterval(typingInterval);
     }
 
     try {
-        await msg.reply(discordMessagePayload(reply));
+        if (sentMsg) {
+            if (reply?.trim() && outcome === 'system2_upgraded' && typeof sentMsg.edit === 'function') {
+                await sentMsg.edit(discordMessagePayload(reply));
+            }
+        } else if (reply?.trim()) {
+            await msg.reply(discordMessagePayload(reply));
+        }
         _lastReply = { outcome, at: Date.now(), elapsedMs: Date.now() - start };
     } catch (err) {
         _lastReply = { outcome: 'delivery_error', at: Date.now(), elapsedMs: Date.now() - start };

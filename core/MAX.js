@@ -44,6 +44,7 @@ import { ModelRouter }          from './ModelRouter.js';
 import { isDiscordExecutionRequest, isDiscordGreeting, isDiscordSignOff, isDiscordScheduleRequest, executionModeFor } from './DiscordIntent.js';
 import { ScheduleManager, createScheduleTool } from './ScheduleManager.js';
 import { decodeToolTurnCalls, formatToolTurnFeedback } from './ToolTurnFormatter.js';
+import { SystemOneCore } from './SystemOneCore.js';
 import { AttentionEngine }     from './AttentionEngine.js';
 import { SwarmCoordinator }    from '../swarm/SwarmCoordinator.js';
 import { PersonaEngine }      from '../personas/PersonaEngine.js';
@@ -930,14 +931,33 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
             this.deepUserModel?.save?.();
             const userModelCtx = this.deepUserModel?.getContext?.() || '';
 
+            // System-1 Zero-LLM Cognitive Core (Jev-style BERT decision + vector memory + 4-way reasoning)
+            // Runs in <30ms on CPU (0 GPU VRAM) and feeds a critique brief to System-2 (LLM).
+            let systemOneBrief = '';
+            try {
+                if (this.systemOne) {
+                    const sys1 = await this.systemOne.respondFast(content, {
+                        isOperator: allowTools,
+                        payload,
+                        executeDeterministic: false
+                    });
+                    systemOneBrief = sys1?.refinementBrief || '';
+                }
+            } catch (sys1Err) {
+                console.warn('[Discord] System-1 pre-brief warning:', sys1Err.message);
+            }
+
             // Ground casual & technical Discord chat via extracted DiscordRouter telemetry builder
-            const systemPrompt = this.discordRouter?.buildLiveSystemPrompt
+            const baseSystemPrompt = this.discordRouter?.buildLiveSystemPrompt
                 ? this.discordRouter.buildLiveSystemPrompt(this, { content, userModelCtx })
                 : [
                     'You are MAX — Barry\'s autonomous AI partner running on Machine B alongside SOMA on Machine A.',
                     'Only mention tasks, trades, tests, or system status grounded in conversation history.',
                     userModelCtx
                 ].filter(Boolean).join('\n');
+            const systemPrompt = systemOneBrief
+                ? `${baseSystemPrompt}\n\n${systemOneBrief}`
+                : baseSystemPrompt;
             const webTurn = formatDiscordWebTurn(content, liveWebEvidence);
             const userTurnContent = webTurn.userTurnContent;
             const messages = [
@@ -964,7 +984,17 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
             return reply;
         };
 
+        this.systemOne = new SystemOneCore({ max: this });
         DiscordTool.onRespond = (payload, options) => this._processDiscordMessage(payload, options);
+        DiscordTool.onFallbackRespond = async (payload, err) => {
+            const res = await this.systemOne.respondFast(payload?.content || '', {
+                isOperator: isAuthorizedDiscordOperator(payload?.authorId),
+                payload,
+                llmError: err?.message || String(err || 'LLM busy/offline'),
+                executeDeterministic: true
+            });
+            return res?.answer || null;
+        };
 
         // Seal the SkillMutator primitive registry now that all tools are registered
         this.skillMutator.initializeRegistry();
