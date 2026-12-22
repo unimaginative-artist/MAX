@@ -40,7 +40,6 @@ import { SkillLibrary }        from './SkillLibrary.js';
 import { SelfEditor }          from './SelfEditor.js';
 import { ActiveStateBuffer }    from './ActiveStateBuffer.js';
 import { DirectiveRegistry }    from './DirectiveRegistry.js';
-import { StatusResolver }       from './StatusResolver.js';
 import { ModelRouter }          from './ModelRouter.js';
 import { isDiscordExecutionRequest, isDiscordGreeting, isDiscordSignOff, isDiscordScheduleRequest, executionModeFor } from './DiscordIntent.js';
 import { ScheduleManager, createScheduleTool } from './ScheduleManager.js';
@@ -83,7 +82,6 @@ import { SomaConveyorSwarm, createSomaConveyorTool } from './SomaConveyorSwarm.j
 import { ArchitecturalScout, createArchitecturalScoutTool } from './ArchitecturalScout.js';
 import { ProjectBuilder, createProjectTool } from './ProjectBuilder.js';
 import { EvalGate }              from './EvalHarness.js';
-import { DeepThoughtEngine }   from './DeepThoughtEngine.js';
 import { ModelTrainer }        from './ModelTrainer.js';
 import { DatasetCurator }       from './DatasetCurator.js';
 import { SecurityCouncil }       from './SecurityCouncil.js';
@@ -91,7 +89,6 @@ import { OdysseyPlanner }     from './OdysseyPlanner.js';
 import { HydraController }     from './HydraController.js';
 import { OracleKernel }        from './OracleKernel.js';
 import { SovereignLoop }       from './SovereignLoop.js';
-import { DialecticModel }      from './DialecticModel.js';
 import { UniversalIngestion }  from './UniversalIngestion.js';
 import { EdgeWorkerOrchestrator } from './EdgeWorkerOrchestrator.js';
 import { EconomicsEngine }    from './EconomicsEngine.js';
@@ -118,7 +115,6 @@ import { LSPArbiter }           from './LSPArbiter.js';
 import { AutonomyPolicy }       from './AutonomyPolicy.js';
 import { SecurityExpertisePack } from './SecurityExpertisePack.js';
 import { ExecutiveCoderSupervisor } from './ExecutiveCoderSupervisor.js';
-import { SomaMemoryMiner }          from '../tools/SomaMemoryMiner.js';
 import { stripLeakedPromptContext, stripStageDirections } from './TextSanitizer.js';
 import { sanitizeDiscordReply } from './DiscordReplySanitizer.js';
 import { transformProse } from './TextSanitizer.js';
@@ -129,7 +125,6 @@ import { canRunInlineTool } from './ExecutionSafety.js';
 import { VerifiedKnowledge } from './VerifiedKnowledge.js';
 import { HealthMonitor }    from './HealthMonitor.js';
 import { LongitudinalSelf } from './LongitudinalSelf.js';
-import { SweBenchRunner }   from './SweBenchRunner.js';
 import { DeepUserModel }    from './DeepUserModel.js';
 import { DiscordFinanceRadar } from './DiscordFinanceRadar.js';
 import { LiveBenchmarkScraper } from './LiveBenchmarkScraper.js';
@@ -221,19 +216,19 @@ export class MAX extends EventEmitter {
         const inferSubsystemTier = (name) => {
             const tiers = {
                 memory: 'memory', kb: 'memory', profile: 'memory', vector: 'memory',
-                semanticIndex: 'memory', somaMiner: 'memory', contextPager: 'memory',
+                semanticIndex: 'memory', contextPager: 'memory', researchStore: 'memory',
                 verifiedKnowledge: 'memory', deepUserModel: 'memory', longitudinal: 'memory',
                 cognitive: 'cognitive', attention: 'cognitive', reflection: 'cognitive',
                 odyssey: 'cognitive', oracle: 'cognitive', sovereign: 'cognitive',
-                deepThought: 'cognitive', dialectic: 'cognitive', selfImprovement: 'cognitive',
+                adaptiveReasoning: 'cognitive', selfImprovement: 'cognitive',
                 cognitiveKernel: 'cognitive', longHorizon: 'cognitive', world: 'cognitive',
                 curiosity: 'cognitive', persona: 'cognitive', muse: 'cognitive',
                 agentLoop: 'execution', hydra: 'execution', agentManager: 'execution',
                 selfEditor: 'execution', workspaceEdits: 'execution', supervisor: 'execution',
-                sweBench: 'execution', lab: 'execution', debugLoop: 'execution',
+                semanticRouter: 'execution', researchAgent: 'execution', lab: 'execution', debugLoop: 'execution',
                 tools: 'execution', edge: 'execution', mcp: 'execution',
                 healthMonitor: 'telemetry', diagnostics: 'telemetry', sentinel: 'telemetry',
-                ci: 'telemetry', economics: 'telemetry', evalGate: 'telemetry', statusResolver: 'telemetry',
+                ci: 'telemetry', economics: 'telemetry', evalGate: 'telemetry',
                 financeRadar: 'finance', quantSentinel: 'finance',
                 soma: 'comms', notifier: 'comms', discordRouter: 'comms', social: 'comms'
             };
@@ -322,7 +317,6 @@ export class MAX extends EventEmitter {
         this.hydra         = this._safeInstantiate('hydra', () => new HydraController(this));
         this.oracle        = this._safeInstantiate('oracle', () => new OracleKernel(this));
         this.ingestion     = this._safeInstantiate('ingestion', () => new UniversalIngestion(this));
-        this.dialectic     = this._safeInstantiate('dialectic', () => new DialecticModel(this));
         this.sovereign     = this._safeInstantiate('sovereign', () => new SovereignLoop(this));
         this.roadmap       = this._safeInstantiate('roadmap', () => new RoadmapEngine(this));
         this.ci              = this._safeInstantiate('ci', () => new CIWatcher(this));
@@ -330,7 +324,6 @@ export class MAX extends EventEmitter {
         this.research        = this._safeInstantiate('research', () => new ResearchPipeline(this));
         this.mcp             = this._safeInstantiate('mcp', () => new MCPRegistry(this));
         this.evalGate        = config.evalGate === false ? null : this._safeInstantiate('evalGate', () => new EvalGate({ minDelta: Number(process.env.MAX_EVAL_MIN_DELTA || 0) }));
-        this.deepThought     = this._safeInstantiate('deepThought', () => new DeepThoughtEngine(this));
         this.modelTrainer    = this._safeInstantiate('modelTrainer', () => new ModelTrainer(this));
         this.datasetCurator  = this._safeInstantiate('datasetCurator', () => new DatasetCurator(this).load());
         this.selfImprovement = this._safeInstantiate('selfImprovement', () => new SelfImprovementEngine(this));
@@ -363,9 +356,7 @@ export class MAX extends EventEmitter {
             controlPlane: this.clusterControl
         }));
         this.supervisor      = this._safeInstantiate('supervisor', () => new ExecutiveCoderSupervisor(this));
-        this.somaMiner       = this._safeInstantiate('somaMiner', () => new SomaMemoryMiner(this));
         this.stateBuffer     = this._safeInstantiate('stateBuffer', () => new ActiveStateBuffer());
-        this.statusResolver  = this._safeInstantiate('statusResolver', () => new StatusResolver(this));
         this.router            = this._safeInstantiate('router', () => new ModelRouter({ brain: this.brain, economics: this.economics }));
         this.verifiedKnowledge = this._safeInstantiate('verifiedKnowledge', () => new VerifiedKnowledge().load());
         this.healthMonitor     = this._safeInstantiate('healthMonitor', () => new HealthMonitor(this));
@@ -374,7 +365,6 @@ export class MAX extends EventEmitter {
             l.load();
             return l;
         });
-        this.sweBench          = this._safeInstantiate('sweBench', () => new SweBenchRunner({ repoRoot: process.cwd(), evalGate: this.evalGate }));
         this.deepUserModel     = this._safeInstantiate('deepUserModel', () => {
             const m = new DeepUserModel(this);
             m.load();
