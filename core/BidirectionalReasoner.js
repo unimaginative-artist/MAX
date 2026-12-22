@@ -92,6 +92,44 @@ export const DEFAULT_MAX_RULES = Object.freeze([
     }
 ]);
 
+export const DEFAULT_CAUSAL_MODELS = Object.freeze([
+    {
+        cause: 'ollama_runner_wedged',
+        explains: ['inference_timeout', 'ollama_stopping_stuck', 'high_vram_usage', 'vision_timeout'],
+        ruledOutBy: ['ollama_ps_empty', 'not:ollama_runner_wedged'],
+        probe: { tool: 'shell', action: 'ollama_ps', label: 'Run `ollama ps` to check for stuck Stopping... runner' },
+        remedy: 'Restart local Ollama daemon and keep unified Qwen3.5-4B warm instead of loading 5GB+ models.'
+    },
+    {
+        cause: 'event_loop_stall',
+        explains: ['health_probe_timeout', 'http_503_recovery_hold', 'explore_loop_lag'],
+        ruledOutBy: ['event_loop_lag_lt_100ms', 'not:event_loop_stall'],
+        probe: { tool: 'diagnostics', action: 'status', label: 'Inspect EngineHealth event-loop lag telemetry' },
+        remedy: 'Profile synchronous memory recall or SQLite reads in ExploreLoop and offload to worker thread.'
+    },
+    {
+        cause: 'soma_auth_mismatch',
+        explains: ['soma_http_401', 'soma_reason_failed'],
+        ruledOutBy: ['soma_auth_valid', 'not:soma_auth_mismatch'],
+        probe: { tool: 'soma', action: 'doctor', label: 'Run soma:doctor to verify X-Soma-Inference-Token' },
+        remedy: 'Re-sync SOMA_INFERENCE_TOKEN from Machine A SOMA/.soma/inference-bridge-token into config/api-keys.env.'
+    },
+    {
+        cause: 'soma_offline',
+        explains: ['soma_connection_refused', 'health_probe_timeout', 'ws_disconnected'],
+        ruledOutBy: ['soma_http_200', 'not:soma_offline'],
+        probe: { tool: 'soma', action: 'doctor', label: 'Run soma:doctor to verify Machine A :3001 health' },
+        remedy: 'Trigger Marionette recovery or check Machine A SOMA process.'
+    },
+    {
+        cause: 'citation_hallucination',
+        explains: ['report_verification_failed', 'unreceipted_url_found'],
+        ruledOutBy: ['citations_verified', 'not:citation_hallucination'],
+        probe: { tool: 'research', action: 'verify_saved_report', label: 'Re-run verifySavedReport against SQLite fetch receipts' },
+        remedy: 'Fall back to deterministic SQLite-grounded report synthesis.'
+    }
+]);
+
 function normalizeFactKey(fact) {
     return String(typeof fact === 'string' ? fact : fact?.predicate || '').trim().toLowerCase();
 }
@@ -102,8 +140,14 @@ function negateKey(key) {
 }
 
 export class BidirectionalReasoner {
-    constructor({ rules = DEFAULT_MAX_RULES, maxForwardIterations = 32, maxBackwardDepth = 12 } = {}) {
+    constructor({
+        rules = DEFAULT_MAX_RULES,
+        causalModels = DEFAULT_CAUSAL_MODELS,
+        maxForwardIterations = 32,
+        maxBackwardDepth = 12
+    } = {}) {
         this.rules = Array.isArray(rules) ? [...rules] : [...DEFAULT_MAX_RULES];
+        this.causalModels = Array.isArray(causalModels) ? [...causalModels] : [...DEFAULT_CAUSAL_MODELS];
         this.maxForwardIterations = maxForwardIterations;
         this.maxBackwardDepth = maxBackwardDepth;
     }
@@ -311,6 +355,118 @@ export class BidirectionalReasoner {
             actionPlan: backward.actionPlan,
             proofTree: backward.proofTree,
             proofTrace: [...forward.proofTrace, ...backward.backwardTrace]
+        };
+    }
+
+    /**
+     * Abductive Reasoning (Root-Cause Diagnosis, 0 LLM tokens):
+     * Ranks candidate root causes by how many observed symptoms they explain,
+     * eliminates causes ruled out by known facts, and recommends the best probe.
+     */
+    abduce(observedSymptoms = [], knownFacts = []) {
+        const t0 = Date.now();
+        const symptoms = [...new Set(observedSymptoms.map(normalizeFactKey).filter(Boolean))];
+        const factSet = new Set(knownFacts.map(normalizeFactKey).filter(Boolean));
+        const hypotheses = [];
+        const ruledOut = [];
+
+        for (const model of this.causalModels) {
+            const cause = normalizeFactKey(model.cause);
+            const disconfirmers = (model.ruledOutBy || []).map(normalizeFactKey);
+            const blockedBy = disconfirmers.find(d => factSet.has(d));
+            const explains = (model.explains || []).map(normalizeFactKey);
+            const matched = symptoms.filter(s => explains.includes(s));
+
+            if (matched.length === 0) continue;
+            if (blockedBy) {
+                ruledOut.push({ cause, ruledOutBy: blockedBy, matchedSymptoms: matched });
+                continue;
+            }
+
+            const coverage = symptoms.length > 0 ? matched.length / symptoms.length : 0;
+            const specificity = explains.length > 0 ? matched.length / explains.length : 0;
+            const score = Number((coverage * 0.7 + specificity * 0.3).toFixed(3));
+
+            hypotheses.push({
+                cause,
+                score,
+                explainedSymptoms: matched,
+                unexplainedSymptoms: symptoms.filter(s => !matched.includes(s)),
+                probe: model.probe || null,
+                remedy: model.remedy || null
+            });
+        }
+
+        hypotheses.sort((a, b) => b.score - a.score || b.explainedSymptoms.length - a.explainedSymptoms.length);
+
+        return {
+            usedLlm: false,
+            durationMs: Date.now() - t0,
+            symptoms,
+            topCause: hypotheses[0] || null,
+            hypotheses,
+            ruledOut,
+            nextProbe: hypotheses[0]?.probe || null
+        };
+    }
+
+    /**
+     * Counterfactual ("What If?") Simulation (0 LLM tokens):
+     * Clones the belief state, applies hypothetical additions/removals, and
+     * computes exact impact on the target goal and required recovery plan.
+     */
+    simulateCounterfactual(targetGoal, baseFacts = [], { add = [], remove = [] } = {}) {
+        const t0 = Date.now();
+        const baseline = this.reasonBidirectional(targetGoal, baseFacts);
+
+        const removeSet = new Set(remove.map(normalizeFactKey));
+        const nextFacts = [
+            ...baseFacts.map(normalizeFactKey).filter(f => f && !removeSet.has(f)),
+            ...add.map(normalizeFactKey).filter(Boolean)
+        ];
+        const counterfactual = this.reasonBidirectional(targetGoal, [...new Set(nextFacts)]);
+
+        let impact = 'unchanged';
+        if (baseline.proven && !counterfactual.proven) impact = 'breaks_goal';
+        else if (!baseline.proven && counterfactual.proven) impact = 'enables_goal';
+
+        const baseMissing = new Set(baseline.missingFacts);
+        const cfMissing = new Set(counterfactual.missingFacts);
+        const newlyMissingFacts = [...cfMissing].filter(f => !baseMissing.has(f));
+        const newlyResolvedFacts = [...baseMissing].filter(f => !cfMissing.has(f));
+
+        return {
+            usedLlm: false,
+            durationMs: Date.now() - t0,
+            goal: baseline.goal,
+            impact,
+            baselineProven: baseline.proven,
+            counterfactualProven: counterfactual.proven,
+            newlyMissingFacts,
+            newlyResolvedFacts,
+            counterfactualContradictions: counterfactual.contradictions,
+            counterfactualActionPlan: counterfactual.actionPlan
+        };
+    }
+
+    /**
+     * Unified 4-Way ("Omnidirectional") Deterministic Reasoning (0 LLM tokens):
+     * Forward + Backward + Abductive + Counterfactual over one belief graph.
+     */
+    reasonOmnidirectional({ goal = null, facts = [], symptoms = [], counterfactual = null } = {}) {
+        const t0 = Date.now();
+        const bidirectional = goal ? this.reasonBidirectional(goal, facts) : null;
+        const diagnosis = symptoms.length > 0 ? this.abduce(symptoms, facts) : null;
+        const whatIf = (goal && counterfactual)
+            ? this.simulateCounterfactual(goal, facts, counterfactual)
+            : null;
+
+        return {
+            usedLlm: false,
+            durationMs: Date.now() - t0,
+            bidirectional,
+            diagnosis,
+            whatIf
         };
     }
 }

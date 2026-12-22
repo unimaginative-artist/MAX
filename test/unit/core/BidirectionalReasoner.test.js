@@ -79,4 +79,51 @@ describe('BidirectionalReasoner — Zero-LLM Forward, Backward & Meet-in-the-Mid
         expect(res.proven).toBe(false);
         expect(res.missingFacts).toContain('a');
     });
+
+    test('abductive diagnosis ranks root causes, eliminates ruled-out causes, and picks next probe', () => {
+        const reasoner = new BidirectionalReasoner();
+        // Both soma_offline and event_loop_stall explain health_probe_timeout,
+        // but soma_http_200 rules out soma_offline -> event_loop_stall must win!
+        const diag = reasoner.abduce(
+            ['health_probe_timeout', 'http_503_recovery_hold'],
+            ['soma_http_200']
+        );
+
+        expect(diag.usedLlm).toBe(false);
+        expect(diag.topCause?.cause).toBe('event_loop_stall');
+        expect(diag.ruledOut.map(r => r.cause)).toContain('soma_offline');
+        expect(diag.nextProbe?.action).toBe('status');
+    });
+
+    test('counterfactual simulation predicts goal breakage when a key dependency drops', () => {
+        const reasoner = new BidirectionalReasoner();
+        const baseFacts = ['soma_http_200', 'soma_auth_valid', 'soma_no_critical_goal_failures'];
+
+        // What if SOMA goes offline?
+        const cf = reasoner.simulateCounterfactual('soma_healthy', baseFacts, {
+            remove: ['soma_http_200'],
+            add: ['not:soma_http_200', 'lan_reachable']
+        });
+
+        expect(cf.usedLlm).toBe(false);
+        expect(cf.baselineProven).toBe(true);
+        expect(cf.counterfactualProven).toBe(false);
+        expect(cf.impact).toBe('breaks_goal');
+        expect(cf.counterfactualActionPlan.map(a => `${a.tool}:${a.action}`)).toContain('soma:doctor');
+    });
+
+    test('reasonOmnidirectional runs all 4 directions in one zero-LLM pass', () => {
+        const reasoner = new BidirectionalReasoner();
+        const omni = reasoner.reasonOmnidirectional({
+            goal: 'safe_to_commit',
+            facts: ['target_file_exists', 'syntax_checked', 'tests_passed', 'benchmark_passed', 'diff_within_bounds', 'no_secrets_in_diff'],
+            symptoms: ['inference_timeout', 'ollama_stopping_stuck'],
+            counterfactual: { remove: ['tests_passed'] }
+        });
+
+        expect(omni.usedLlm).toBe(false);
+        expect(omni.bidirectional.actionPlan.map(a => a.action)).toEqual(['commit']);
+        expect(omni.diagnosis.topCause?.cause).toBe('ollama_runner_wedged');
+        expect(omni.whatIf.counterfactualActionPlan.map(a => a.action)).toContain('jest');
+    });
 });
