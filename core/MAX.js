@@ -2018,11 +2018,15 @@ Actions:
                     };
                 }
 
-                // Detect malformed tool syntax like TOOL_BLOCKED or incomplete TOOL tokens as protocol errors
-                if (!refusedCall && (/TOOL_BLOCKED/i.test(response) || /TOOL:[a-zA-Z0-9_-]+:[a-zA-Z0-9_-]+:?[^{]*$/im.test(response))) {
+                // Detect malformed tool syntax (TOOL_BLOCKED, wrong prefix like TEST:file:grep:, hallucinated USER: TOOL RESULTS:)
+                const malformedToolSyntax = /TOOL_BLOCKED/i.test(response)
+                    || /TOOL:[a-zA-Z0-9_-]+:[a-zA-Z0-9_-]+:?[^{]*$/im.test(response)
+                    || /\b(?:TEST|ACTION|CALL|RUN):[a-zA-Z0-9_-]+:[a-zA-Z0-9_-]+:/i.test(response)
+                    || /\bUSER:\s*TOOL RESULTS:/i.test(response);
+                if (!refusedCall && malformedToolSyntax) {
                     formatErrors++;
                     if (formatErrors <= maxFormatErrors) {
-                        const correctionPrompt = `Invalid tool protocol: malformed tool syntax detected ("${response.trim().slice(0, 80)}"). "TOOL_BLOCKED" is not a valid tool token.\n\nYou must emit valid tool calls in the format: TOOL:<toolName>:<actionName>:{"param":"value"}\nOr if execution is genuinely blocked, output: BLOCKED: <exact reason why blocked>`;
+                        const correctionPrompt = `Invalid tool protocol: malformed tool syntax or simulated transcript detected ("${response.trim().slice(0, 80)}").\n\nDo NOT use TEST:/ACTION:/CALL: prefixes and do NOT simulate "USER: TOOL RESULTS:" or "MAX:" turns.\nEmit ONE valid tool call in the exact format: TOOL:<toolName>:<actionName>:{"param":"value"} and stop so the host can execute it.\nOr if execution is genuinely blocked, output: BLOCKED: <exact reason why blocked>`;
                         fullHistory.push({ role: 'user', content: correctionPrompt });
                         continue;
                     }

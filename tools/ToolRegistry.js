@@ -85,7 +85,20 @@ export class ToolRegistry {
      * retain their own dynamic action dispatch through run().
      */
     resolveCall(toolName, action) {
-        const requestedTool = String(toolName || '');
+        let requestedTool = String(toolName || '').trim();
+        let requestedAction = String(action || '').trim();
+        // Normalize compound model syntax: "file[read]", "file(read)", "file.read", "file:read", "file/read"
+        const bracketMatch = requestedTool.match(/^([a-zA-Z0-9_-]+)\s*[\[(]\s*['"]?([a-zA-Z0-9_.-]+)['"]?\s*[\])]$/);
+        if (bracketMatch) {
+            requestedTool = bracketMatch[1];
+            if (!requestedAction) requestedAction = bracketMatch[2];
+        } else if (/[.:/]/.test(requestedTool) && !this._tools.has(requestedTool)) {
+            const parts = requestedTool.split(/[.:/]/);
+            if (parts.length === 2 && parts[0] && parts[1]) {
+                requestedTool = parts[0];
+                if (!requestedAction) requestedAction = parts[1];
+            }
+        }
         let canonicalTool = [...this._tools.keys()].find(
             name => name.toLowerCase() === requestedTool.toLowerCase()
         );
@@ -105,7 +118,6 @@ export class ToolRegistry {
         }
 
         const tool = this._tools.get(canonicalTool);
-        const requestedAction = String(action || '');
         let alias = ACTION_ALIASES.get(`${canonicalTool.toLowerCase()}.${requestedAction.toLowerCase()}`);
 
         // Intelligent semantic heuristic fallback for local LLM variations

@@ -18,6 +18,7 @@ const readOnlyStep = step => {
     return tool === 'file' && ['list','grep','read','exists','search'].includes(step.action_name || action);
 };
 import { nextChecklistTask } from './TaskIntake.js';
+import { truncateHeadTail } from './ToolTurnFormatter.js';
 import { EventEmitter } from 'events';
 import { randomUUID } from 'node:crypto';
 import fs   from 'fs/promises';
@@ -901,6 +902,13 @@ export class AgentLoop extends EventEmitter {
                 );
                 result = resObj.text;
             } else {
+                const resolvedCall = typeof this.max.tools?.resolveCall === 'function'
+                    ? this.max.tools.resolveCall(toolName, action)
+                    : null;
+                if (resolvedCall?.success) {
+                    toolName = resolvedCall.toolName;
+                    action = resolvedCall.action;
+                }
                 const tool = typeof this.max.tools?.get === 'function' 
                     ? this.max.tools.get(toolName) 
                     : (this.max.tools?.has?.(toolName) ? {} : null);
@@ -1019,7 +1027,9 @@ export class AgentLoop extends EventEmitter {
                         throw new Error(toolResult?.error || `${toolName}.${action} returned failure`);
                     }
 
-                    result = JSON.stringify(toolResult).slice(0, 500);
+                    result = truncateHeadTail(JSON.stringify(toolResult), 2400, {
+                        label: `${toolName}.${action} result`
+                    }).text;
                 } else {
                     // Unknown tool — reject immediately. An execution step must either execute its tool or fail.
                     console.error(`  [AgentLoop] ❌ Unknown tool requested: ${toolName}`);

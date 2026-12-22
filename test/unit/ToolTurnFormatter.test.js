@@ -136,4 +136,16 @@ describe('ToolTurnFormatter — shared chat & agent tool loop formatter', () => 
         expect(getToolCharLimit('file', 'agent')).toBe(16000);
         expect(getToolCharLimit('web', 'agent', 20000)).toBe(7500);
     });
+
+    test('ToolRegistry.resolveCall normalizes compound bracket/dot/colon tool names', () => {
+        const reg = new ToolRegistry();
+        reg.register({
+            name: 'file',
+            actions: { read: async () => ({ success: true }), grep: async () => ({ success: true }) }
+        });
+        expect(reg.resolveCall('file[read]', '')).toMatchObject({ success: true, toolName: 'file', action: 'read' });
+        expect(reg.resolveCall('file(read)', '')).toMatchObject({ success: true, toolName: 'file', action: 'read' });
+        expect(reg.resolveCall('file.read', '')).toMatchObject({ success: true, toolName: 'file', action: 'read' });
+        expect(reg.resolveCall('file:grep', '')).toMatchObject({ success: true, toolName: 'file', action: 'grep' });
+    });
 });
