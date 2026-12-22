@@ -125,9 +125,42 @@ Return ONLY a JSON object:
         }
     }
 
+    static validatePromotedToolCode(name, code = '') {
+        const cleanName = String(name || '').trim();
+        if (!/^[A-Za-z][A-Za-z0-9_]{2,48}$/.test(cleanName)) {
+            return { valid: false, reason: 'invalid_tool_identifier' };
+        }
+        if (/(?:Research|Architecture|Investigation|Exploration)(?:Skill)?$/i.test(cleanName)) {
+            return { valid: false, reason: 'passive_reading_skill_not_tool' };
+        }
+        const src = String(code || '').trim();
+        if (src.length < 120) {
+            return { valid: false, reason: 'tool_code_too_short' };
+        }
+        if (/\b(?:require\s*\(|module\.exports|exports\.)/.test(src)) {
+            return { valid: false, reason: 'commonjs_not_allowed_in_esm' };
+        }
+        if (/ToolRegistry\.fetchData|TODO:|not implemented/i.test(src)) {
+            return { valid: false, reason: 'hallucinated_or_stub_api' };
+        }
+        if (!new RegExp(`export\\s+(?:const|default|async\\s+function)\\s+`).test(src)) {
+            return { valid: false, reason: 'missing_esm_export' };
+        }
+        if (!/\bactions\s*:/.test(src)) {
+            return { valid: false, reason: 'missing_tool_actions_object' };
+        }
+        return { valid: true, reason: 'ok' };
+    }
+
     async _promoteToTool(skill, brain) {
+        const cleanName = String(skill?.name || '').trim();
+        const realSteps = Array.isArray(skill?.steps) ? skill.steps.filter(s => s?.tool && s?.action) : [];
+        if (realSteps.length < 2) return;
+        if (!/^[A-Za-z][A-Za-z0-9_]{2,48}$/.test(cleanName)) return;
+        if (/(?:Research|Architecture|Investigation|Exploration)(?:Skill)?$/i.test(cleanName)) return;
+
         const toolDir = path.join(process.cwd(), 'tools', 'generated');
-        const toolFile = path.join(toolDir, `${skill.name}.js`);
+        const toolFile = path.join(toolDir, `${cleanName}.js`);
         
         // Check if tool already exists
         try {
@@ -135,26 +168,32 @@ Return ONLY a JSON object:
             return; // Already promoted
         } catch {}
 
-        console.log(`[SkillLibrary] 🚀 Promoting skill "${skill.name}" to Executable Tool...`);
+        console.log(`[SkillLibrary] 🚀 Promoting skill "${cleanName}" to Executable Tool...`);
 
-        const prompt = `Convert this successful engineering skill pattern into a standalone Node.js tool.
-SKILL: ${skill.name}
+        const prompt = `Convert this successful engineering skill pattern into a standalone ESM Node.js tool.
+SKILL: ${cleanName}
 STEPS:
-${skill.steps.map(s => `${s.step}. [${s.tool}] ${s.action}`).join('\n')}
+${realSteps.map(s => `${s.step}. [${s.tool}] ${s.action}`).join('\n')}
 
-The tool must be an object exported as 'export const ${skill.name} = { ... }'.
-It should use the ToolRegistry for any sub-tool calls.
-Return ONLY the raw JavaScript code inside a markdown block.`;
+Requirements:
+- Pure ESM only (NEVER use require() or module.exports).
+- Export as: export const ${cleanName} = { name: '${cleanName}', description: '...', actions: { run: async (params) => ({ success: true, ... }) } };
+- Return ONLY the raw JavaScript code inside a \`\`\`javascript markdown block.`;
 
         try {
             const res = await brain.think(prompt, { tier: 'smart', temperature: 0.1 });
-            const code = res.text.match(/```javascript\n([\s\S]*?)```/)?.[1] || res.text.match(/```\n([\s\S]*?)```/)?.[1];
-            
-            if (code) {
-                await fs.mkdir(toolDir, { recursive: true });
-                await fs.writeFile(toolFile, code);
-                console.log(`[SkillLibrary] ✨ Autonomous Tool Created: tools/generated/${skill.name}.js`);
+            const code = res.text.match(/```(?:javascript|js)\r?\n([\s\S]*?)```/)?.[1] || res.text.match(/```\r?\n([\s\S]*?)```/)?.[1];
+            if (!code) return;
+
+            const check = SkillLibrary.validatePromotedToolCode(cleanName, code);
+            if (!check.valid) {
+                console.warn(`[SkillLibrary] 🛡️ Rejected low-quality generated tool "${cleanName}": ${check.reason}`);
+                return;
             }
+
+            await fs.mkdir(toolDir, { recursive: true });
+            await fs.writeFile(toolFile, `${code.trim()}\n`);
+            console.log(`[SkillLibrary] ✨ Autonomous Tool Created: tools/generated/${cleanName}.js`);
         } catch (err) {
             console.warn(`[SkillLibrary] ⚠️ Tool promotion failed: ${err.message}`);
         }
