@@ -1821,14 +1821,31 @@ Actions:
         let iteration = 0;
         const allToolCalls = [];
 
+        const inEngineeringWorkspace = Boolean(engineering.getStore());
+        const toolManifest = inEngineeringWorkspace
+            ? [
+                'AVAILABLE ENGINEERING WORKSPACE TOOLS (ONLY these tools are permitted here — NEVER call self_improve, web, git, or discord tools):',
+                '- file:read      {"filePath":"core/Example.js"}',
+                '- file:list      {"dir":"core"}',
+                '- file:grep      {"pattern":"class Foo","filePattern":".js"}',
+                '- file:exists    {"filePath":"core/Example.js"}',
+                '- file:write     {"filePath":"test/unit/core/Example.test.js","content":"..."}',
+                '- file:patch     {"filePath":"core/Example.js","anchor":"...","content":"..."}',
+                '- file:replace   {"filePath":"core/Example.js","oldText":"...","newText":"..."}',
+                '- shell:run      {"command":"node --check core/Example.js"} or {"command":"node --experimental-vm-modules node_modules/jest/bin/jest.js test/unit/core/Example.test.js"}'
+            ].join('\n')
+            : (this.tools?.buildCompactManifest?.(prompt) || this.tools?.buildManifest?.() || '');
+
         // Dedicated agentic system prompt with strict tool execution protocol
         const systemPrompt = options.systemPrompt || [
             (this.persona?.getBasePrompt?.() || ''),
-            (this.tools?.buildCompactManifest?.(prompt) || this.tools?.buildManifest?.() || ''),
+            toolManifest,
             `═══════════════════════════════════════════════════════════════════`,
             `CRITICAL AGENTIC EXECUTION PROTOCOL:`,
             `You are MAX running in autonomous engineering execution mode.`,
-            `You have DIRECT ACCESS to live web search/scraping, filesystem, shell, and tool capabilities.`,
+            inEngineeringWorkspace
+                ? `You are inside an isolated Engineering Workspace: ONLY file:* and shell:run (test/syntax checks) are available. Read the target file, write/patch the code or unit test directly, read it back, and run node --check / Jest via shell:run.`
+                : `You have DIRECT ACCESS to live web search/scraping, filesystem, shell, and tool capabilities.`,
             `Do NOT reply with conversational plans or explanations of what you intend to do.`,
             `YOU MUST EXECUTE ACTIONS DIRECTLY BY EMITTING TOOL CALLS.`,
             `Inspect the relevant source and project instructions before editing. Preserve unrelated user changes; prefer small patches.`,
