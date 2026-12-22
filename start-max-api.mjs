@@ -113,7 +113,9 @@ process.env.OLLAMA_MODEL_FAST = 'qwen2.5-coder:1.5b';
 process.env.OLLAMA_MODEL_SMART = LOCAL_QWEN35;
 process.env.OLLAMA_MODEL_VISION = LOCAL_QWEN35;
 process.env.OLLAMA_MODEL_CODE = LOCAL_QWEN35;
-process.env.MAX_OLLAMA_NUM_CTX = process.env.MAX_OLLAMA_NUM_CTX || '8192';
+// GTX 1650 Ti (4 GB VRAM): 4096 ctx fits Qwen3.5-4B on GPU (~3.0 GiB); 8192 spills to CPU (4.76 GiB) and triggers Discord 23s timeouts.
+// Large files are handled via ContextPagerArbiter (context:page_lines / context:page_symbol) + ToolTurnFormatter head/tail.
+process.env.MAX_OLLAMA_NUM_CTX = process.env.MAX_OLLAMA_NUM_CTX || '4096';
 
 // Keep HTTP/approval handling schedulable while Ollama is CPU-bound. Heavy
 // background work is paced by MAX_ECO_MODE rather than starving the API process.
