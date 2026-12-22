@@ -41,25 +41,41 @@ export class SovereignLoop extends EventEmitter {
         }
 
         try {
+            // Skip if goal queue already has plenty of active work
+            const activeGoals = this.max.goals?.listActive?.() || [];
+            if (activeGoals.length >= 4) {
+                return;
+            }
+
             const auditFinds = await this.max.kb.query(
                 'What are MAX\'s architectural gaps and missing capabilities?', { topK: 5 }
             );
 
             if (auditFinds.length > 0) {
                 const resolution = await this.max.brain.think(
-                    `You are MAX's self-improvement instinct. Identified gaps:\n${auditFinds.map(f => f.content).join('\n')}\n\nIdentify ONE critical missing capability to build next.\n\nOutput ONLY JSON:\n{ "title": "AUTONOMOUS: [Component Name]", "description": "What to build and why", "priority": 0.7, "source": "sovereign_instinct" }`,
+                    `You are MAX's self-improvement instinct. Identified gaps:\n${auditFinds.map(f => f.content).join('\n')}\n\nIdentify ONE concrete, verifiable improvement to investigate or test next (never output placeholder brackets).\n\nOutput ONLY JSON:\n{ "title": "AUTONOMOUS: Concrete Goal", "description": "Specific verifiable check or test to run and why", "priority": 0.65, "source": "sovereign_instinct" }`,
                     { tier: 'fast', maxTokens: 200 }
                 );
 
                 const goalMatch = resolution.text.match(/\{[\s\S]*?\}/);
                 if (goalMatch) {
                     const sovereignGoal = JSON.parse(goalMatch[0]);
-                    if (sovereignGoal.title) {
-                        const goalId = this.max.goals.addGoal({
+                    const title = String(sovereignGoal.title || '').trim();
+                    const description = String(sovereignGoal.description || '').trim();
+                    const isPlaceholder = !title || /\[(?:component|name|goal|topic)[^\]]*\]/i.test(title) || title.length < 10;
+                    const alreadyQueued = activeGoals.some(g =>
+                        String(g.title || '').toLowerCase().trim() === title.toLowerCase()
+                    );
+                    if (!isPlaceholder && description.length >= 10 && !alreadyQueued) {
+                        this.max.goals.addGoal({
                             ...sovereignGoal,
-                            priority: Math.min(sovereignGoal.priority || 0.7, 0.8) // cap priority — don't override user goals
+                            title,
+                            description,
+                            type: sovereignGoal.type || 'research',
+                            source: sovereignGoal.source || 'sovereign_instinct',
+                            priority: Math.min(sovereignGoal.priority || 0.65, 0.8) // cap priority — don't override user goals
                         });
-                        console.log(`[Sovereign] ⚡ Self-improvement goal queued: "${sovereignGoal.title}"`);
+                        console.log(`[Sovereign] ⚡ Self-improvement goal queued: "${title}"`);
                     }
                 }
             }

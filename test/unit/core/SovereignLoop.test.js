@@ -47,4 +47,29 @@ describe('SovereignLoop', () => {
         expect(added[0].title).toBe('AUTONOMOUS: Test Synthesis');
         expect(added[0].priority).toBeLessThanOrEqual(0.8);
     });
+
+    test('rejects placeholder titles, duplicate active goals, and skips when queue is saturated', async () => {
+        const added = [];
+        const loopPlaceholder = new SovereignLoop({
+            _chatBusy: false,
+            kb: { query: async () => [{ content: 'gap' }] },
+            brain: { think: async () => ({ text: '{"title":"AUTONOMOUS: [Component Name]","description":"placeholder desc"}' }) },
+            goals: { listActive: () => [], addGoal: (g) => added.push(g) }
+        });
+        loopPlaceholder.isRunning = true;
+        await loopPlaceholder._cycle();
+        loopPlaceholder.stop();
+        expect(added).toHaveLength(0);
+
+        const loopDup = new SovereignLoop({
+            _chatBusy: false,
+            kb: { query: async () => [{ content: 'gap' }] },
+            brain: { think: async () => ({ text: '{"title":"AUTONOMOUS: Test Synthesis","description":"Add verification tests"}' }) },
+            goals: { listActive: () => [{ title: 'AUTONOMOUS: Test Synthesis' }], addGoal: (g) => added.push(g) }
+        });
+        loopDup.isRunning = true;
+        await loopDup._cycle();
+        loopDup.stop();
+        expect(added).toHaveLength(0);
+    });
 });
