@@ -420,9 +420,12 @@ export class SystemOneCore {
         const somaOnline = Boolean(this.max?.soma?.available);
         const quantCycles = this.max?.quantSentinel?.cycleCount ?? null;
 
+        const activeCodingStep = this.max?._activeCodingStep || null;
+
         return {
             activeJobsCount: activeJobs.length,
             activeJobTitles: activeJobs.map(j => j.goal || j.task || j.id).slice(0, 3),
+            activeCodingStep,
             recentFailuresCount: failedJobs.length,
             pendingGoalsCount: pendingGoals.length,
             pendingGoalTitles: pendingGoals.map(g => g.title).slice(0, 3),
@@ -514,6 +517,10 @@ export class SystemOneCore {
                 if (memories.length > 0) {
                     parts.push(`**Recalled Memory (${memories.length}):**\n${memories.slice(0, 2).map(m => `- ${m.text}`).join('\n')}`);
                 }
+                if (telemetry.activeCodingStep) {
+                    const sec = Math.round((Date.now() - (telemetry.activeCodingStep.startedAt || Date.now())) / 1000);
+                    parts.push(`**Currently Running:** ${telemetry.activeCodingStep.step} (${sec}s elapsed) — *${telemetry.activeCodingStep.task}*`);
+                }
                 parts.push(
                     `**Live State:** ${telemetry.activeJobsCount} active job(s), ${telemetry.pendingGoalsCount} pending goal(s), SOMA ${telemetry.somaOnline ? 'online' : 'offline'}.`
                 );
@@ -525,7 +532,8 @@ export class SystemOneCore {
         const briefLines = [
             `[SYSTEM-1 ZERO-LLM BRIEF (${decision.mode}, ${Date.now() - t0}ms)]`,
             `Typed Decision: intent=${decision.intent} (conf=${decision.confidence}, margin=${decision.margin}) | Router=${routePlan.intent} (${routePlan.selectedExecutionEngine})`,
-            `Live State: activeJobs=${telemetry.activeJobsCount}, pendingGoals=${telemetry.pendingGoalsCount}, soma=${telemetry.somaOnline ? 'online' : 'offline'}`
+            `Live State: activeJobs=${telemetry.activeJobsCount}, pendingGoals=${telemetry.pendingGoalsCount}, soma=${telemetry.somaOnline ? 'online' : 'offline'}` +
+            (telemetry.activeCodingStep ? ` | ActiveStep="${telemetry.activeCodingStep.step}"` : '')
         ];
         if (reasoning?.recommendedAction || reasoning?.summary) {
             briefLines.push(`Omnidirectional Reasoning: ${String(reasoning.recommendedAction || reasoning.summary).slice(0, 260)}`);

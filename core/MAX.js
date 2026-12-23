@@ -817,6 +817,7 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
                     let message;
                     let checkInCount = 0;
                     let liveProgressNote = `mode: ${mode}`;
+                    this._activeCodingStep = { task: content.slice(0, 120), step: liveProgressNote, startedAt: execStart };
                     const progressTimer = setInterval(() => {
                         checkInCount++;
                         const elapsedSec = Math.round((Date.now() - execStart) / 1000);
@@ -833,7 +834,10 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
                             channelId: payload.channelId, messageId: payload.messageId,
                             approvalTimeoutMs: 300_000,
                             onProgress: (p) => {
-                                if (p?.summary) liveProgressNote = p.summary;
+                                if (p?.summary) {
+                                    liveProgressNote = p.summary;
+                                    this._activeCodingStep = { task: content.slice(0, 120), step: p.summary, startedAt: execStart };
+                                }
                             }
                         });
                         this.adaptiveReasoning?.recordOutcome({
@@ -855,6 +859,7 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
                         message = `❌ Task failed: ${err.message}`;
                     } finally {
                         clearInterval(progressTimer);
+                        this._activeCodingStep = null;
                     }
                     if (!this._discordHistory) this._discordHistory = new Map();
                     const key = payload.channelId || payload.authorId || 'default';

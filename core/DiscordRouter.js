@@ -204,8 +204,12 @@ export class DiscordRouter {
         const recentResearch = m.researchStore?.listRecentJobs?.(2) || [];
         const pendingRsi = m.selfImprovement?.list?.()?.length ?? 0;
 
+        const activeStepLine = m._activeCodingStep
+            ? [`Current live coding step: ${m._activeCodingStep.step} (${Math.round((Date.now() - (m._activeCodingStep.startedAt || Date.now())) / 1000)}s elapsed) on "${m._activeCodingStep.task}"`]
+            : [];
         const liveStateLines = [
             `Active jobs: ${activeJobs.length > 0 ? activeJobs.slice(0, 2).map(j => j.task).join('; ') : 'none'}`,
+            ...activeStepLine,
             `My queued goals: ${queuedGoals.length > 0 ? queuedGoals.map(g => g.title).join('; ') : 'none queued'}`,
             `Recently finished: ${recentGoals.length > 0 ? recentGoals.map(g => g.title).join('; ') : 'none recorded'}`,
             ...(recentResearch.length > 0 ? [`Recent research: ${recentResearch.map(r => `${r.topic} (${r.status})`).join('; ')}`] : []),
