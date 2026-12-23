@@ -18,7 +18,7 @@ import { decodeToolTurnCalls, formatToolTurnFeedback } from './ToolTurnFormatter
 export const CODING_TOOLS = Object.freeze(['file', 'context', 'shell', 'git']);
 
 const PROSE_FIX_CLAIM_RE = /\b(?:i(?:'ve| have)?\s+(?:fixed|updated|patched|edited|modified|changed|created|written|resolved|corrected|implemented)|has been\s+(?:fixed|updated|patched|modified|created)|fixed it to|changed it to)\b/i;
-const CODING_MUTATION_TASK_RE = /\b(?:fix|patch|edit|update|modify|change|refactor|implement|create|write|add\s+(?:a\s+)?(?:test|function|method|endpoint|feature|fix)|bug)\b/i;
+const CODING_MUTATION_TASK_RE = /\b(?:fix|patch|edit|update|modify|change|refactor|implement|create|write|export|add\s+(?:a\s+|an\s+)?(?:helper|test|unit\s+test|jest\s+test|function|method|option|endpoint|feature|fix)|bug)\b/i;
 const JS_FILE_RE = /\.(?:[cm]?js)$/i;
 
 /**

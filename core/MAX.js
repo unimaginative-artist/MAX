@@ -789,8 +789,45 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
                     ? this.adaptiveReasoning.selectPlan(routePlan)
                     : { tier: 2, modelTier: 'code', think: true, complexity: 0.6 };
                 const execStart = Date.now();
+                const sendDiscordUpdate = async (text) => {
+                    try {
+                        const sent = await this.tools.execute('discord', 'reply', {
+                            channelId: payload.channelId,
+                            messageId: payload.messageId,
+                            message: text,
+                            __approvedExternal: true,
+                            __source: 'discord'
+                        });
+                        if (sent?.success) return true;
+                        console.warn('[MAX] Discord reply tool failed, falling back to channel.send:', sent?.error);
+                    } catch (err) {
+                        console.warn('[MAX] Discord reply tool threw, falling back to channel.send:', err.message);
+                    }
+                    try {
+                        if (payload.channel && typeof payload.channel.send === 'function') {
+                            await payload.channel.send(String(text).slice(0, 1950));
+                            return true;
+                        }
+                    } catch (fallbackErr) {
+                        console.warn('[MAX] Discord channel.send fallback failed:', fallbackErr.message);
+                    }
+                    return false;
+                };
                 setImmediate(async () => {
                     let message;
+                    let checkInCount = 0;
+                    const progressTimer = setInterval(() => {
+                        checkInCount++;
+                        const elapsedSec = Math.round((Date.now() - execStart) / 1000);
+                        const activeJobs = this.jobStore?.listActiveUserJobs?.({ owner: 'MAX' }) || [];
+                        const active = activeJobs[0];
+                        const statusNote = active?.toolsUsed?.length
+                            ? `tools so far: ${active.toolsUsed.slice(-3).join(', ')}`
+                            : `mode: ${mode}`;
+                        sendDiscordUpdate(`⏳ Still working on this (${elapsedSec}s elapsed, ${statusNote})...`).catch(() => {});
+                        if (checkInCount >= 4) clearInterval(progressTimer);
+                    }, 35_000);
+                    progressTimer.unref?.();
                     try {
                         const result = await this.execute(task, {
                             mode, source: 'discord', origin: 'interactive',
@@ -817,24 +854,15 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
                     } catch (err) {
                         console.warn('[MAX] Discord execution failed:', err.message);
                         message = `❌ Task failed: ${err.message}`;
+                    } finally {
+                        clearInterval(progressTimer);
                     }
                     if (!this._discordHistory) this._discordHistory = new Map();
                     const key = payload.channelId || payload.authorId || 'default';
                     const history = this._discordHistory.get(key) || [];
                     history.push({ role: 'user', content }, { role: 'assistant', content: message.slice(0, 6000) });
                     this._discordHistory.set(key, history.slice(-12));
-                    try {
-                        const sent = await this.tools.execute('discord', 'reply', {
-                            channelId: payload.channelId,
-                            messageId: payload.messageId,
-                            message,
-                            __approvedExternal: true,
-                            __source: 'discord'
-                        });
-                        if (!sent.success) console.warn('[MAX] Discord result delivery failed:', sent.error);
-                    } catch (err) {
-                        console.warn('[MAX] Discord result delivery failed:', err.message);
-                    }
+                    await sendDiscordUpdate(message);
                 });
                 return 'I’m working on that now. I’ll reply here with the result and what actually ran.';
             }
@@ -2650,6 +2678,7 @@ Actions:
                     const activeCwd = engineering.getStore()?.dir || this.workspaceRoot || process.cwd();
                     const rcl = await this.codingLoop.run(task, {
                         cwd: activeCwd,
+                        requiresEdit: true,
                         verifyCommand: options.verifyCommand || null,
                         signal: options.signal
                     });
