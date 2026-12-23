@@ -246,10 +246,12 @@ function classifyDeterministicIntent(text, entities) {
         return { intent: 'web_research', confidence: 0.94, reason: 'external_web_research_intent' };
     }
 
-    // 7. Testing (run unit tests, jest, benchmark, verify build — NOT "test my understanding")
+    // 7. Testing (pure test/benchmark run — NOT "test my understanding" and NOT code-edit tasks that also verify with tests!)
     const isQuizOrKnowledgeTest = /\b(?:test\s+my\s+(?:understanding|knowledge|memory)|quiz\s+me)\b/i.test(clean);
+    const hasCodeEditIntent = /\b(?:fix\s+(?:the\s+|any\s+)?(?:bug|error|crash|issue|leak|edge\s+cases?)|refactor|implement\s+(?:a|an|the)|add\s+(?:a\s+|an\s+)?(?:helper|function|method|option|feature|endpoint|tool|guard|handler|unit\s+test|jest\s+test|test|tests)|(?:edit|modify|update|patch|delete)\s+(?:the\s+)?(?:code|file|function|[a-z0-9_./-]+\.[a-z]{1,5}\b))\b/i.test(clean);
     if (
         !isQuizOrKnowledgeTest &&
+        !hasCodeEditIntent &&
         /\b(?:run\s+(?:the\s+)?(?:unit\s+)?(?:tests?|jest|benchmark|suite|checks?)|execute\s+(?:the\s+)?(?:tests?|benchmark)|verify\s+(?:the\s+)?(?:tests?|build|suite)|check\s+if\s+(?:the\s+)?tests?\s+pass|local\s+benchmark)\b/i.test(clean)
     ) {
         return { intent: 'testing', confidence: 0.92, reason: 'test_or_benchmark_execution' };
@@ -269,10 +271,8 @@ function classifyDeterministicIntent(text, entities) {
         return { intent: 'reporting', confidence: 0.9, reason: 'briefing_or_status_reporting' };
     }
 
-    // 10. Code Modification (edit, fix, refactor, implement, patch, add feature)
-    if (
-        /\b(?:fix\s+(?:the\s+)?(?:bug|error|crash|issue|leak)|refactor|implement\s+(?:a|an|the)|add\s+(?:a\s+)?(?:feature|endpoint|tool|guard|handler|test|tests)|(?:edit|modify|update|patch|delete)\s+(?:the\s+)?(?:code|file|function|[a-z0-9_./-]+\.[a-z]{1,5}\b))\b/i.test(clean)
-    ) {
+    // 10. Code Modification (edit, fix, refactor, implement, patch, add feature/helper/test)
+    if (hasCodeEditIntent) {
         return { intent: 'code_modification', confidence: 0.9, reason: 'workspace_code_modification' };
     }
 

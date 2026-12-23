@@ -67,7 +67,13 @@ export function truncateHeadTail(text, limit, { headRatio = 0.6, label = 'output
  */
 export function getToolCharLimit(toolName, mode = 'agent', overrideLimit = null) {
     const table = PER_TOOL_LIMITS[mode] || PER_TOOL_LIMITS.agent;
-    const base = table[toolName] ?? table.default;
+    let base = table[toolName] ?? table.default;
+    // Scale agent tool budgets when running on 4096-token local GPU context so a single file:read never drops the system prompt
+    const envCtx = Number(process.env.MAX_OLLAMA_NUM_CTX || 0);
+    if (mode === 'agent' && envCtx > 0 && envCtx <= 4096) {
+        const ctxCap = toolName === 'web' ? 3_500 : 5_500;
+        base = Math.min(base, ctxCap);
+    }
     if (typeof overrideLimit === 'number' && Number.isFinite(overrideLimit) && overrideLimit > 0) {
         return toolName === 'web' ? Math.min(overrideLimit, table.web) : overrideLimit;
     }
