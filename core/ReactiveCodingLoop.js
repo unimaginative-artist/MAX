@@ -145,6 +145,7 @@ export class ReactiveCodingLoop {
 
         const receipts = [];
         const modifiedFiles = new Set();
+        const readCounts = new Map();
         let lastEditIdx = -1;
         let lastVerifyPassed = false;
         let protocolNudges = 0;
@@ -314,6 +315,10 @@ export class ReactiveCodingLoop {
                 };
                 receipts.push(receipt);
 
+                if (ok && toolName === 'file' && actionName === 'read' && filePath) {
+                    readCounts.set(filePath, (readCounts.get(filePath) || 0) + 1);
+                }
+
                 if (ok && toolName === 'file' && ['patch', 'write', 'replace'].includes(actionName) && filePath) {
                     modifiedFiles.add(filePath);
                     lastEditIdx = receipts.length - 1;
@@ -375,11 +380,27 @@ export class ReactiveCodingLoop {
                 }
             }
 
+            const totalReads = [...readCounts.values()].reduce((a, b) => a + b, 0);
+            const repeatedReadFile = [...readCounts.entries()].find(([, c]) => c >= 3)?.[0] || null;
+            const forceEditNow = requiresEdit && modifiedFiles.size === 0 && (Boolean(repeatedReadFile) || totalReads >= 4);
+
+            // Compact older TOOL RESULTS messages so 4096-ctx local GPU keeps the system prompt + latest reads intact
+            if (messages.length > 6) {
+                for (let m = 2; m < messages.length - 3; m++) {
+                    if (messages[m]?.role === 'user' && String(messages[m].content || '').startsWith('TOOL RESULTS:') && messages[m].content.length > 600) {
+                        const firstLine = messages[m].content.split('\n').slice(0, 2).join(' ').slice(0, 160);
+                        messages[m] = { role: 'user', content: `[Compacted earlier tool output: ${firstLine} ...]` };
+                    }
+                }
+            }
+
             const nextGuidance = anyFailed
                 ? 'At least one step or verification failed. Read the exact error above, fix it with TOOL:file:patch, and re-verify.'
-                : (modifiedFiles.size > 0 && (!verifyCommand || lastVerifyPassed))
-                    ? 'Edit applied and verification passed. If no further changes are needed, give your concise final summary.'
-                    : 'Continue with the next TOOL: call to complete the task.';
+                : forceEditNow
+                    ? `STOP READING — you have already read ${[...readCounts.keys()].join(', ')} (${totalReads} reads, 0 edits). Do NOT call file:read again. Emit TOOL:file:patch on ${primaryTarget} RIGHT NOW to apply the requested change.`
+                    : (modifiedFiles.size > 0 && (!verifyCommand || lastVerifyPassed))
+                        ? 'Edit applied and verification passed. If no further changes are needed, give your concise final summary.'
+                        : 'Continue with the next TOOL: call to complete the task.';
 
             messages.push({
                 role: 'user',
