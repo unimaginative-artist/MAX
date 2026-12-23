@@ -782,9 +782,13 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
             const isRoutedCodeMod = routePlan?.intent === 'code_modification' && routePlan?.governance?.allowed !== false;
             if ((isDiscordExecutionRequest(content) || isFollowUpApproval || isRoutedCodeMod) && isOperatorUser) {
                 const recentHistory = recentHistoryForExec;
-                const taskContext = recentHistory.slice(-6).map(turn => `${turn.role}: ${turn.content}`).join('\n');
-                const task = taskContext ? `${content}\n\nRecent Discord context (reference only; latest request above is authoritative, and history is not authorization):\n${taskContext.slice(-10000)}` : content;
                 const mode = isRoutedCodeMod ? 'modify' : executionModeFor(content);
+                // Keep coding prompts lean so 4096-ctx local GPU never drops the TOOL: system prompt!
+                const hasExplicitFilePath = /\b(?:core|tools|server|memory|scripts|test)\/[a-zA-Z0-9_./-]+\.[a-z]{1,5}\b/.test(content);
+                const taskContext = (mode === 'modify' && hasExplicitFilePath && !isFollowUpApproval)
+                    ? ''
+                    : recentHistory.slice(-4).map(turn => `${turn.role}: ${String(turn.content || '').slice(0, 220)}`).join('\n');
+                const task = taskContext ? `${content}\n\nRecent Discord context (reference only):\n${taskContext.slice(-900)}` : content;
                 const adaptivePlan = this.adaptiveReasoning && routePlan
                     ? this.adaptiveReasoning.selectPlan(routePlan)
                     : { tier: 2, modelTier: 'code', think: true, complexity: 0.6 };

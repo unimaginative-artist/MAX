@@ -133,9 +133,12 @@ export class ReactiveCodingLoop {
         const mentionedFiles = [...new Set(String(taskPrompt || '').match(/\b(?:core|tools|server|memory|scripts|test)\/[a-zA-Z0-9_./-]+\.[a-z]{1,5}\b/g) || [])];
         const primaryTarget = mentionedFiles[0] || 'the target file';
         const systemPrompt = buildReactiveCodingSystemPrompt({ cwd: activeCwd, verifyCommand });
+        const startHint = mentionedFiles.length > 0
+            ? `\n\nBegin immediately by reading ${primaryTarget} using:\nTOOL:file:read:{"filePath":"${primaryTarget}","startLine":1,"endLine":120}`
+            : '';
         const messages = [
             { role: 'system', content: systemPrompt },
-            { role: 'user', content: String(taskPrompt || '') }
+            { role: 'user', content: `${String(taskPrompt || '')}${startHint}` }
         ];
 
         const receipts = [];
