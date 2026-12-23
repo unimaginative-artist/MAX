@@ -109,7 +109,9 @@ process.env.LOCAL_FIRST = 'true';
 process.env.MAX_LOCAL_FIRST = 'true';
 const LOCAL_QWEN35 = 'hf.co/HauhauCS/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive:Q4_K_M';
 process.env.OLLAMA_MODEL = LOCAL_QWEN35;
-process.env.OLLAMA_MODEL_FAST = 'qwen2.5-coder:1.5b';
+// Keep ONE unified model resident on the 4 GB GTX 1650 Ti — loading a separate 1.5B fast model
+// evicts Qwen3.5-4B from VRAM every 45s, causing 30s+ reload timeouts and dumb 1.5B coding fallbacks.
+process.env.OLLAMA_MODEL_FAST = LOCAL_QWEN35;
 process.env.OLLAMA_MODEL_SMART = LOCAL_QWEN35;
 process.env.OLLAMA_MODEL_VISION = LOCAL_QWEN35;
 process.env.OLLAMA_MODEL_CODE = LOCAL_QWEN35;

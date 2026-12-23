@@ -156,6 +156,18 @@ export class ReactiveCodingLoop {
                 };
             }
             iterations = iter;
+            if (typeof onProgress === 'function') {
+                try {
+                    onProgress({
+                        iteration: iter,
+                        maxIterations,
+                        tool: 'model',
+                        action: 'think',
+                        modifiedFiles: [...modifiedFiles],
+                        summary: `Step ${iter}/${maxIterations}: analyzing code & planning next tool call`
+                    });
+                } catch {}
+            }
 
             const reply = await this.think(messages, { systemPrompt, signal, iteration: iter });
             finalResponse = String(reply || '').trim();
