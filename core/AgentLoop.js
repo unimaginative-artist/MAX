@@ -138,6 +138,10 @@ export class AgentLoop extends EventEmitter {
     }
 
     async _cycle(goalOverride = null) {
+        if (!goalOverride && (this.max?._activeCodingStep || this.max?._chatBusy)) {
+            console.log('[AgentLoop] ⏸️ Yielding background cycle — interactive user task holds local GPU');
+            return null;
+        }
         const goals   = this.max.goals;
         const profile = this.max.profile;
         const drive   = this.max.drive;

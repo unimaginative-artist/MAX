@@ -822,6 +822,7 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
                     let checkInCount = 0;
                     let liveProgressNote = `mode: ${mode}`;
                     this._activeCodingStep = { task: content.slice(0, 120), step: liveProgressNote, startedAt: execStart };
+                    this._chatBusy = true;
                     const progressTimer = setInterval(() => {
                         checkInCount++;
                         const elapsedSec = Math.round((Date.now() - execStart) / 1000);
@@ -864,6 +865,7 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
                     } finally {
                         clearInterval(progressTimer);
                         this._activeCodingStep = null;
+                        this._chatBusy = false;
                     }
                     if (!this._discordHistory) this._discordHistory = new Map();
                     const key = payload.channelId || payload.authorId || 'default';
@@ -1036,6 +1038,7 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
                     tier: 'fast',
                     temperature: 0.1,
                     maxTokens: 1024,
+                    think: false,
                     signal,
                     skipInlineTools: true
                 });
