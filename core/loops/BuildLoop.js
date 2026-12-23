@@ -65,6 +65,34 @@ export class BuildLoop {
         console.log(`\n[BuildLoop] 🏗️  "${goal.title}"`);
         const rootDir = this._resolveRoot(max);
 
+        // Fast Reactive Coding Path: targeted single-file & unit-test goals skip the 5-LLM-call
+        // upfront debate overhead and run directly through the 4-tool ReactiveCodingLoop.
+        const mentionedPaths = this._extractFilePaths(goal.title);
+        const isTargetedCodingGoal = Boolean(max?.codingLoop)
+            && !goal.useFullDebate
+            && (this._isTestOnlyGoal(goal) || mentionedPaths.length > 0);
+        if (isTargetedCodingGoal) {
+            console.log(`  [BuildLoop] ⚡ Routing targeted coding goal through 4-tool ReactiveCodingLoop`);
+            const taskText = goal.description && goal.description !== goal.title
+                ? `${goal.title}\n\n${goal.description}`
+                : goal.title;
+            const rcl = await max.codingLoop.run(taskText, {
+                cwd: rootDir,
+                requiresEdit: true,
+                verifyCommand: goal.verifyCommand || goal.testCommand || null
+            });
+            return {
+                goal: goal.title,
+                success: rcl.success === true,
+                state: rcl.success ? 'completed' : 'failed',
+                reason: rcl.reason,
+                summary: rcl.finalResponse || `ReactiveCodingLoop ${rcl.reason}`,
+                modifiedFiles: rcl.modifiedFiles || [],
+                toolResults: rcl.receipts || [],
+                evidence: (rcl.modifiedFiles || []).map(f => `Modified: ${f}`)
+            };
+        }
+
         // ── Phase 1: Research ─────────────────────────────────────────────
         const research = await this._research(goal, max);
         for (const name of this._extractFilePaths(goal.title).slice(0,3)) {

@@ -31,7 +31,7 @@ export function candidatePath(raw, capture = false) {
     let rel = path.relative(ctx.dir,path.resolve(ctx.dir,raw));
     if (path.isAbsolute(raw) && (rel.startsWith('..') || path.isAbsolute(rel))) rel = path.relative(ctx.root,raw);
     const file = local(ctx.dir,rel);
-    if (capture && !ctx.before.has(rel)) ctx.before.set(rel,bytes(file));
+    if (capture && !ctx.before.has(rel)) ctx.before.set(rel,bytes(local(ctx.root,rel)));
     return file;
 }
 
