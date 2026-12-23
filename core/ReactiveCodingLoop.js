@@ -75,37 +75,39 @@ export class ReactiveCodingLoop {
         this.maxProtocolNudges = maxProtocolNudges;
     }
 
-    async _runAutoCheck(filePath) {
+    async _runAutoCheck(filePath, cwd = this.cwd) {
         if (!JS_FILE_RE.test(String(filePath || ''))) return null;
         if (!this.tools) return null;
         const resolved = this.tools.resolveCall('shell', 'run');
         if (!resolved.success) return null;
         const safeFile = String(filePath).replace(/"/g, '');
         const cmd = `node --check "${safeFile}"`;
-        const tr = await this.tools.execute('shell', 'run', { command: cmd, cwd: this.cwd });
+        const tr = await this.tools.execute('shell', 'run', { command: cmd, cwd });
         const ok = tr?.success === true && (tr.exitCode === 0 || tr.exitCode === undefined);
         return {
             tool: 'shell',
             action: 'run',
             autoCheck: true,
             command: cmd,
+            params: { command: cmd },
             success: ok,
             result: tr,
             ...(ok ? {} : { error: tr?.stderr || tr?.error || 'Syntax check failed' })
         };
     }
 
-    async _runVerifyCommand(verifyCommand) {
+    async _runVerifyCommand(verifyCommand, cwd = this.cwd) {
         if (!verifyCommand || !this.tools) return null;
         const resolved = this.tools.resolveCall('shell', 'run');
         if (!resolved.success) return null;
-        const tr = await this.tools.execute('shell', 'run', { command: verifyCommand, cwd: this.cwd });
+        const tr = await this.tools.execute('shell', 'run', { command: verifyCommand, cwd });
         const ok = tr?.success === true && (tr.exitCode === 0 || tr.exitCode === undefined);
         return {
             tool: 'shell',
             action: 'run',
             autoVerify: true,
             command: verifyCommand,
+            params: { command: verifyCommand },
             success: ok,
             result: tr,
             ...(ok ? {} : { error: tr?.stderr || tr?.stdout || tr?.error || 'Verification command failed' })
@@ -116,6 +118,7 @@ export class ReactiveCodingLoop {
      * Execute a coding task through the reactive Read -> Patch -> Verify -> Repair loop.
      */
     async run(taskPrompt, {
+        cwd = this.cwd,
         verifyCommand = null,
         requiresEdit = CODING_MUTATION_TASK_RE.test(String(taskPrompt || '')),
         maxIterations = this.maxIterations,
@@ -125,7 +128,8 @@ export class ReactiveCodingLoop {
             throw new Error('ReactiveCodingLoop requires both tools and think function');
         }
 
-        const systemPrompt = buildReactiveCodingSystemPrompt({ cwd: this.cwd, verifyCommand });
+        const activeCwd = cwd || this.cwd;
+        const systemPrompt = buildReactiveCodingSystemPrompt({ cwd: activeCwd, verifyCommand });
         const messages = [
             { role: 'system', content: systemPrompt },
             { role: 'user', content: String(taskPrompt || '') }
@@ -175,7 +179,7 @@ export class ReactiveCodingLoop {
 
                 // If files were edited and verifyCommand is required but hasn't passed since last edit, run it now!
                 if (modifiedFiles.size > 0 && verifyCommand && !lastVerifyPassed) {
-                    const vReceipt = await this._runVerifyCommand(verifyCommand);
+                    const vReceipt = await this._runVerifyCommand(verifyCommand, activeCwd);
                     if (vReceipt) {
                         receipts.push(vReceipt);
                         if (vReceipt.success) {
@@ -222,7 +226,7 @@ export class ReactiveCodingLoop {
                 } else {
                     tr = await this.tools.execute(toolName, actionName, {
                         ...call.params,
-                        ...(toolName === 'shell' ? { cwd: this.cwd } : {})
+                        ...(toolName === 'shell' ? { cwd: activeCwd } : {})
                     });
                 }
 
@@ -259,9 +263,23 @@ export class ReactiveCodingLoop {
                 roundLines.push(`${call.raw.slice(0, 120)}\n→ ${formatted}`);
             }
 
-            // ── Automatic syntax check on every newly modified JS file ──
+            // ── Automatic readback + syntax check on every newly modified JS file ──
             for (const jsFile of newlyEditedJs) {
-                const checkReceipt = await this._runAutoCheck(jsFile);
+                try {
+                    const rb = await this.tools.execute('file', 'read', { filePath: jsFile });
+                    if (rb?.success) {
+                        receipts.push({
+                            tool: 'file',
+                            action: 'read',
+                            autoReadback: true,
+                            filePath: jsFile,
+                            params: { filePath: jsFile },
+                            success: true,
+                            result: rb
+                        });
+                    }
+                } catch {}
+                const checkReceipt = await this._runAutoCheck(jsFile, activeCwd);
                 if (checkReceipt) {
                     receipts.push(checkReceipt);
                     if (!checkReceipt.success) {
@@ -275,7 +293,7 @@ export class ReactiveCodingLoop {
 
             // ── Automatic verification command after clean edit if syntax passed ──
             if (newlyEditedJs.length > 0 && !anyFailed && verifyCommand && !lastVerifyPassed) {
-                const vReceipt = await this._runVerifyCommand(verifyCommand);
+                const vReceipt = await this._runVerifyCommand(verifyCommand, activeCwd);
                 if (vReceipt) {
                     receipts.push(vReceipt);
                     if (vReceipt.success) {

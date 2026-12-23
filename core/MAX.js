@@ -2644,9 +2644,32 @@ Actions:
         heartbeatTimer?.unref();
         let agenticRes;
         try {
-            const execute = () => this.executeAgenticThink(task, {
-                ...options, jobId, environment, visibility, source, origin, goal: goalId, mode
-            });
+            const execute = async () => {
+                if (mode === 'modify' && this.codingLoop && !options.disableReactiveCoding) {
+                    const activeCwd = engineering.getStore()?.dir || this.workspaceRoot || process.cwd();
+                    const rcl = await this.codingLoop.run(task, {
+                        cwd: activeCwd,
+                        verifyCommand: options.verifyCommand || null,
+                        signal: options.signal
+                    });
+                    return {
+                        success: rcl.success === true,
+                        state: rcl.success ? 'completed' : 'failed',
+                        reason: rcl.reason,
+                        response: rcl.finalResponse || '',
+                        text: rcl.finalResponse || '',
+                        summary: rcl.finalResponse || `ReactiveCodingLoop ${rcl.reason}`,
+                        ...(rcl.success ? {} : { error: `ReactiveCodingLoop failed: ${rcl.reason}` }),
+                        iterations: rcl.iterations,
+                        toolCallsMade: (rcl.receipts || []).map(r => `TOOL:${r.tool}:${r.action}`),
+                        toolResults: rcl.receipts || [],
+                        evidence: (rcl.modifiedFiles || []).map(f => `Modified: ${f}`)
+                    };
+                }
+                return this.executeAgenticThink(task, {
+                    ...options, jobId, environment, visibility, source, origin, goal: goalId, mode
+                });
+            };
             agenticRes = mode === 'modify' && this._autonomyPolicyInstalled && !engineering.getStore()
                 ? await runEngineering(this,this.workspaceRoot || process.cwd(),{title:task},execute)
                 : await execute();
