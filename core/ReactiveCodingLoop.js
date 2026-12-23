@@ -122,6 +122,8 @@ export class ReactiveCodingLoop {
         verifyCommand = null,
         requiresEdit = CODING_MUTATION_TASK_RE.test(String(taskPrompt || '')),
         maxIterations = this.maxIterations,
+        turnTimeoutMs = 90_000,
+        totalTimeoutMs = 240_000,
         onProgress = null,
         signal = null
     } = {}) {
@@ -148,12 +150,13 @@ export class ReactiveCodingLoop {
         let protocolNudges = 0;
         let finalResponse = '';
         let iterations = 0;
+        const loopStart = Date.now();
 
         for (let iter = 1; iter <= maxIterations; iter++) {
-            if (signal?.aborted) {
+            if (signal?.aborted || (totalTimeoutMs > 0 && Date.now() - loopStart > totalTimeoutMs)) {
                 return {
                     success: false,
-                    reason: 'aborted',
+                    reason: signal?.aborted ? 'aborted' : 'timeout',
                     iterations,
                     modifiedFiles: [...modifiedFiles],
                     receipts,
@@ -174,7 +177,29 @@ export class ReactiveCodingLoop {
                 } catch {}
             }
 
-            const reply = await this.think(messages, { systemPrompt, signal, iteration: iter });
+            let reply;
+            try {
+                const turnAbort = new AbortController();
+                const turnTimer = setTimeout(() => turnAbort.abort(new Error(`Model turn timed out after ${Math.round(turnTimeoutMs / 1000)}s`)), turnTimeoutMs);
+                const turnSignal = signal && typeof AbortSignal.any === 'function'
+                    ? AbortSignal.any([signal, turnAbort.signal])
+                    : turnAbort.signal;
+                try {
+                    reply = await this.think(messages, { systemPrompt, signal: turnSignal, iteration: iter });
+                } finally {
+                    clearTimeout(turnTimer);
+                }
+            } catch (thinkErr) {
+                return {
+                    success: false,
+                    reason: /timed out|abort/i.test(thinkErr.message) ? 'timeout' : 'model_error',
+                    error: thinkErr.message,
+                    iterations,
+                    modifiedFiles: [...modifiedFiles],
+                    receipts,
+                    finalResponse: thinkErr.message
+                };
+            }
             finalResponse = String(reply || '').trim();
             messages.push({ role: 'assistant', content: finalResponse });
 

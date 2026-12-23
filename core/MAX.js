@@ -2048,8 +2048,8 @@ Actions:
                         messages: messagesForModel,
                         tier: options.tier || 'code',
                         origin: options.origin || (['discord', 'chat', 'cli', 'user', 'interactive'].includes(options.source) ? 'interactive' : 'background'),
-                        maxTokens: options.maxTokens || (inEngineeringWorkspace ? 4096 : 8192),
-                        num_ctx: options.num_ctx || (inEngineeringWorkspace ? 8192 : undefined),
+                        maxTokens: options.maxTokens || (inEngineeringWorkspace ? 2048 : 4096),
+                        num_ctx: options.num_ctx || Number(process.env.MAX_OLLAMA_NUM_CTX || 4096),
                         signal: modelSignal,
                         skipInlineTools: true
                     }),

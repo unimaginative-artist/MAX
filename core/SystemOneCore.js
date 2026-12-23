@@ -414,7 +414,9 @@ export class SystemOneCore {
     }
 
     _collectLiveTelemetry() {
-        const activeJobs = this.max?.jobStore?.listJobs?.({ status: 'executing', limit: 5 }) || [];
+        const activeJobs = this.max?.jobStore?.listActiveUserJobs?.({ owner: 'MAX' })
+            || this.max?.jobStore?.listJobs?.({ status: 'executing', limit: 5 })
+            || [];
         const failedJobs = this.max?.jobStore?.listJobs?.({ status: 'failed', limit: 3 }) || [];
         const pendingGoals = this.max?.goals?.list?.({ status: 'pending' })?.slice(0, 3) || [];
         const somaOnline = Boolean(this.max?.soma?.available);
