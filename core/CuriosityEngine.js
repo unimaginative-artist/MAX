@@ -71,6 +71,22 @@ export function buildActionableCuriosityGoal(vector = {}, synthesis = '', { test
     };
 }
 
+/**
+ * Night-shift daydreaming window (default: 8 PM – 9 AM local time).
+ * Keeps Machine B's 4 GB GPU 100% free for interactive coding during the day
+ * while letting MAX explore/daydream autonomously overnight.
+ */
+export function isDaydreamWindowOpen(now = new Date()) {
+    if (process.env.MAX_DAYDREAM_ALWAYS === 'true') return true;
+    const startHour = Number.parseInt(process.env.MAX_DAYDREAM_START_HOUR ?? '20', 10);
+    const endHour   = Number.parseInt(process.env.MAX_DAYDREAM_END_HOUR ?? '9', 10);
+    const hour = now.getHours();
+    if (startHour === endHour) return true;
+    return startHour > endHour
+        ? (hour >= startHour || hour < endHour)
+        : (hour >= startHour && hour < endHour);
+}
+
 export class CuriosityEngine {
     constructor(config = {}) {
         this.explorationHistory = new Map();  // topic → count
@@ -547,6 +563,10 @@ CRITICAL RULES:
     // ─── 7. Master Curiosity Execution Cycle ──────────────────────────────
     async runCuriosityCycle(max = this.max) {
         if (this.isInvestigating) return null;
+        if (!isDaydreamWindowOpen()) {
+            console.log('[CuriosityEngine] ☀️ Daytime focus hours (9 AM–8 PM) — daydreaming resumes at 8 PM');
+            return null;
+        }
         if (max?.selfImprovement?._inFlight?.size > 0 || max?._chatBusy || max?._activeCodingStep) {
             console.log('[CuriosityEngine] ⏸️ Yielding cycle — RSI, live chat, or active coding task holds local Ollama');
             return null;

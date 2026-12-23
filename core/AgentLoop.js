@@ -19,6 +19,7 @@ const readOnlyStep = step => {
 };
 import { nextChecklistTask } from './TaskIntake.js';
 import { truncateHeadTail } from './ToolTurnFormatter.js';
+import { isDaydreamWindowOpen } from './CuriosityEngine.js';
 import { EventEmitter } from 'events';
 import { randomUUID } from 'node:crypto';
 import fs   from 'fs/promises';
@@ -138,6 +139,10 @@ export class AgentLoop extends EventEmitter {
     }
 
     async _cycle(goalOverride = null) {
+        if (!goalOverride && !isDaydreamWindowOpen()) {
+            console.log('[AgentLoop] ☀️ Daytime focus hours (9 AM–8 PM) — autonomous background cycles run 8 PM–9 AM');
+            return null;
+        }
         if (!goalOverride && (this.max?._activeCodingStep || this.max?._chatBusy)) {
             console.log('[AgentLoop] ⏸️ Yielding background cycle — interactive user task holds local GPU');
             return null;
