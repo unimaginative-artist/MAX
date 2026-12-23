@@ -1,0 +1,313 @@
+// ═══════════════════════════════════════════════════════════════════════════
+// ReactiveCodingLoop.js — Antigravity-style 4-tool reactive coding loop for MAX
+//
+// Replaces brittle upfront JSON planning on coding tasks with a tight reactive loop:
+//   1. Scoped strictly to 4 coding tools: file, context, shell, git
+//   2. Anti-Fake-Fix Gate: rejects prose claims ("I have fixed...") when 0 files
+//      were actually modified on disk and forces TOOL:file:patch / TOOL:file:write.
+//   3. Automatic Post-Edit Verification: runs `node --check` on every modified JS
+//      file + optional verification/test command; on failure, feeds exact error tail
+//      back to the model to repair until green.
+//   4. Receipt-Backed Completion: never reports success without real file edit
+//      receipts + passing post-edit verification.
+// ═══════════════════════════════════════════════════════════════════════════
+
+import path from 'node:path';
+import { decodeToolTurnCalls, formatToolTurnFeedback } from './ToolTurnFormatter.js';
+
+export const CODING_TOOLS = Object.freeze(['file', 'context', 'shell', 'git']);
+
+const PROSE_FIX_CLAIM_RE = /\b(?:i(?:'ve| have)?\s+(?:fixed|updated|patched|edited|modified|changed|created|written|resolved|corrected|implemented)|has been\s+(?:fixed|updated|patched|modified|created)|fixed it to|changed it to)\b/i;
+const CODING_MUTATION_TASK_RE = /\b(?:fix|patch|edit|update|modify|change|refactor|implement|create|write|add\s+(?:a\s+)?(?:test|function|method|endpoint|feature|fix)|bug)\b/i;
+const JS_FILE_RE = /\.(?:[cm]?js)$/i;
+
+/**
+ * Detect when a model claims in prose to have edited/fixed code without
+ * actually executing any file mutation tool.
+ */
+export function detectUnbackedFixClaim(response, { modifiedFilesCount = 0, requiresEdit = false } = {}) {
+    if (modifiedFilesCount > 0) return { unbacked: false, reason: null };
+    const text = String(response || '');
+    if (PROSE_FIX_CLAIM_RE.test(text)) {
+        return { unbacked: true, reason: 'prose_claims_edit_without_tool_receipt' };
+    }
+    if (requiresEdit) {
+        return { unbacked: true, reason: 'coding_task_finished_without_any_file_edit' };
+    }
+    return { unbacked: false, reason: null };
+}
+
+export function buildReactiveCodingSystemPrompt({ cwd = process.cwd(), verifyCommand = null } = {}) {
+    const verifyLine = verifyCommand
+        ? `\nAfter editing, verify with: TOOL:shell:run:{"command":"${verifyCommand}"}`
+        : '\nAfter editing a JS file, verify syntax with `node --check <file>` and run relevant tests.';
+
+    return `You are MAX, an autonomous senior software engineer working in: ${cwd}
+Available tools (ONLY these 4 tools — emit exact TOOL: lines):
+- TOOL:file:read:{"filePath":"<path>","startLine":1,"endLine":120}
+- TOOL:file:grep:{"pattern":"<regex>"}
+- TOOL:file:list:{"directory":"."}
+- TOOL:file:patch:{"filePath":"<path>","search":"<exact old text>","replace":"<exact new text>"}
+- TOOL:file:write:{"filePath":"<path>","content":"<full file text>"}
+- TOOL:context:page_lines:{"filePath":"<path>","startLine":1,"endLine":80}
+- TOOL:shell:run:{"command":"<cmd>"}
+- TOOL:git:diff:{}
+
+STRICT ENGINEERING LOOP:
+1. Read the target file first before editing.
+2. Make surgical edits using TOOL:file:patch (or TOOL:file:write for new files). NEVER claim you fixed a file in prose without emitting TOOL:file:patch or TOOL:file:write first.${verifyLine}
+3. If syntax check or tests fail, read the exact error, patch the code, and re-run until green.
+4. Only give your final summary AFTER the edit succeeded and verification passed.`;
+}
+
+export class ReactiveCodingLoop {
+    constructor({
+        tools = null,
+        think = null,
+        cwd = process.cwd(),
+        maxIterations = 10,
+        maxProtocolNudges = 3
+    } = {}) {
+        this.tools = tools;
+        this.think = think;
+        this.cwd = cwd;
+        this.maxIterations = maxIterations;
+        this.maxProtocolNudges = maxProtocolNudges;
+    }
+
+    async _runAutoCheck(filePath) {
+        if (!JS_FILE_RE.test(String(filePath || ''))) return null;
+        if (!this.tools) return null;
+        const resolved = this.tools.resolveCall('shell', 'run');
+        if (!resolved.success) return null;
+        const safeFile = String(filePath).replace(/"/g, '');
+        const cmd = `node --check "${safeFile}"`;
+        const tr = await this.tools.execute('shell', 'run', { command: cmd, cwd: this.cwd });
+        const ok = tr?.success === true && (tr.exitCode === 0 || tr.exitCode === undefined);
+        return {
+            tool: 'shell',
+            action: 'run',
+            autoCheck: true,
+            command: cmd,
+            success: ok,
+            result: tr,
+            ...(ok ? {} : { error: tr?.stderr || tr?.error || 'Syntax check failed' })
+        };
+    }
+
+    async _runVerifyCommand(verifyCommand) {
+        if (!verifyCommand || !this.tools) return null;
+        const resolved = this.tools.resolveCall('shell', 'run');
+        if (!resolved.success) return null;
+        const tr = await this.tools.execute('shell', 'run', { command: verifyCommand, cwd: this.cwd });
+        const ok = tr?.success === true && (tr.exitCode === 0 || tr.exitCode === undefined);
+        return {
+            tool: 'shell',
+            action: 'run',
+            autoVerify: true,
+            command: verifyCommand,
+            success: ok,
+            result: tr,
+            ...(ok ? {} : { error: tr?.stderr || tr?.stdout || tr?.error || 'Verification command failed' })
+        };
+    }
+
+    /**
+     * Execute a coding task through the reactive Read -> Patch -> Verify -> Repair loop.
+     */
+    async run(taskPrompt, {
+        verifyCommand = null,
+        requiresEdit = CODING_MUTATION_TASK_RE.test(String(taskPrompt || '')),
+        maxIterations = this.maxIterations,
+        signal = null
+    } = {}) {
+        if (!this.tools || typeof this.think !== 'function') {
+            throw new Error('ReactiveCodingLoop requires both tools and think function');
+        }
+
+        const systemPrompt = buildReactiveCodingSystemPrompt({ cwd: this.cwd, verifyCommand });
+        const messages = [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: String(taskPrompt || '') }
+        ];
+
+        const receipts = [];
+        const modifiedFiles = new Set();
+        let lastEditIdx = -1;
+        let lastVerifyPassed = false;
+        let protocolNudges = 0;
+        let finalResponse = '';
+        let iterations = 0;
+
+        for (let iter = 1; iter <= maxIterations; iter++) {
+            if (signal?.aborted) {
+                return {
+                    success: false,
+                    reason: 'aborted',
+                    iterations,
+                    modifiedFiles: [...modifiedFiles],
+                    receipts,
+                    finalResponse
+                };
+            }
+            iterations = iter;
+
+            const reply = await this.think(messages, { systemPrompt, signal, iteration: iter });
+            finalResponse = String(reply || '').trim();
+            messages.push({ role: 'assistant', content: finalResponse });
+
+            const { calls } = decodeToolTurnCalls(this.tools, finalResponse);
+
+            // ── No tool calls emitted: run completion & anti-fake-fix gates ──
+            if (calls.length === 0) {
+                const fakeCheck = detectUnbackedFixClaim(finalResponse, {
+                    modifiedFilesCount: modifiedFiles.size,
+                    requiresEdit
+                });
+                if (fakeCheck.unbacked && protocolNudges < this.maxProtocolNudges) {
+                    protocolNudges++;
+                    messages.push({
+                        role: 'user',
+                        content: `PROTOCOL GATE (${fakeCheck.reason}): You have NOT modified any file on disk yet. Do NOT describe the fix in prose — emit TOOL:file:patch:{"filePath":"...","search":"...","replace":"..."} (or TOOL:file:write) right now to actually apply the change.`
+                    });
+                    continue;
+                }
+
+                // If files were edited and verifyCommand is required but hasn't passed since last edit, run it now!
+                if (modifiedFiles.size > 0 && verifyCommand && !lastVerifyPassed) {
+                    const vReceipt = await this._runVerifyCommand(verifyCommand);
+                    if (vReceipt) {
+                        receipts.push(vReceipt);
+                        if (vReceipt.success) {
+                            lastVerifyPassed = true;
+                        } else if (iter < maxIterations) {
+                            const formatted = formatToolTurnFeedback(vReceipt, { mode: 'agent' });
+                            messages.push({
+                                role: 'user',
+                                content: `VERIFICATION FAILED (\`${verifyCommand}\`):\n${formatted}\n\nFix the failure using TOOL:file:patch right now, then we will re-verify.`
+                            });
+                            continue;
+                        }
+                    }
+                }
+
+                const hasUnresolvedEditCheck = modifiedFiles.size > 0 && verifyCommand && !lastVerifyPassed;
+                const passed = (!requiresEdit || modifiedFiles.size > 0) && !hasUnresolvedEditCheck;
+                return {
+                    success: passed,
+                    reason: passed ? 'verified_complete' : (modifiedFiles.size === 0 ? 'no_file_modified' : 'verification_failed'),
+                    iterations,
+                    modifiedFiles: [...modifiedFiles],
+                    verifyPassed: verifyCommand ? lastVerifyPassed : true,
+                    receipts,
+                    finalResponse
+                };
+            }
+
+            // ── Execute decoded tool calls (strictly scoped to CODING_TOOLS) ──
+            const roundLines = [];
+            let anyFailed = false;
+            const newlyEditedJs = [];
+
+            for (const call of calls) {
+                const resolved = this.tools.resolveCall(call.toolName, call.actionName);
+                const toolName = resolved.success ? resolved.toolName : call.toolName;
+                const actionName = resolved.success ? resolved.action : call.actionName;
+
+                let tr;
+                if (!resolved.success) {
+                    tr = { success: false, error: resolved.error };
+                } else if (!CODING_TOOLS.includes(toolName)) {
+                    tr = { success: false, error: `Tool "${toolName}" is outside the 4-tool coding scope (${CODING_TOOLS.join(', ')}).` };
+                } else {
+                    tr = await this.tools.execute(toolName, actionName, {
+                        ...call.params,
+                        ...(toolName === 'shell' ? { cwd: this.cwd } : {})
+                    });
+                }
+
+                const ok = tr?.success === true && (toolName !== 'shell' || actionName !== 'run' || tr.exitCode === 0 || tr.exitCode === undefined);
+                if (!ok) anyFailed = true;
+
+                const filePath = call.params?.filePath || call.params?.path || tr?.path || null;
+                const receipt = {
+                    tool: toolName,
+                    action: actionName,
+                    filePath,
+                    params: call.params,
+                    success: ok,
+                    result: tr,
+                    ...(ok ? {} : { error: tr?.error || tr?.stderr || 'Tool failed' })
+                };
+                receipts.push(receipt);
+
+                if (ok && toolName === 'file' && ['patch', 'write', 'replace'].includes(actionName) && filePath) {
+                    modifiedFiles.add(filePath);
+                    lastEditIdx = receipts.length - 1;
+                    lastVerifyPassed = false;
+                    if (JS_FILE_RE.test(filePath)) newlyEditedJs.push(filePath);
+                }
+
+                if (ok && toolName === 'shell' && actionName === 'run' && verifyCommand && lastEditIdx >= 0) {
+                    const ranCmd = String(call.params?.command || '').trim();
+                    if (ranCmd === verifyCommand.trim() || ranCmd.includes(verifyCommand.trim())) {
+                        lastVerifyPassed = true;
+                    }
+                }
+
+                const formatted = formatToolTurnFeedback(receipt, { mode: 'agent' });
+                roundLines.push(`${call.raw.slice(0, 120)}\n→ ${formatted}`);
+            }
+
+            // ── Automatic syntax check on every newly modified JS file ──
+            for (const jsFile of newlyEditedJs) {
+                const checkReceipt = await this._runAutoCheck(jsFile);
+                if (checkReceipt) {
+                    receipts.push(checkReceipt);
+                    if (!checkReceipt.success) {
+                        anyFailed = true;
+                        roundLines.push(`AUTO_CHECK (${checkReceipt.command})\n→ ${formatToolTurnFeedback(checkReceipt, { mode: 'agent' })}`);
+                    } else {
+                        roundLines.push(`AUTO_CHECK (${checkReceipt.command})\n→ {"success":true,"syntax":"valid"}`);
+                    }
+                }
+            }
+
+            // ── Automatic verification command after clean edit if syntax passed ──
+            if (newlyEditedJs.length > 0 && !anyFailed && verifyCommand && !lastVerifyPassed) {
+                const vReceipt = await this._runVerifyCommand(verifyCommand);
+                if (vReceipt) {
+                    receipts.push(vReceipt);
+                    if (vReceipt.success) {
+                        lastVerifyPassed = true;
+                        roundLines.push(`AUTO_VERIFY (${vReceipt.command})\n→ {"success":true,"exitCode":0,"stdout":${JSON.stringify(String(vReceipt.result?.stdout || '').slice(0, 800))}}`);
+                    } else {
+                        anyFailed = true;
+                        roundLines.push(`AUTO_VERIFY (${vReceipt.command}) FAILED\n→ ${formatToolTurnFeedback(vReceipt, { mode: 'agent' })}`);
+                    }
+                }
+            }
+
+            const nextGuidance = anyFailed
+                ? 'At least one step or verification failed. Read the exact error above, fix it with TOOL:file:patch, and re-verify.'
+                : (modifiedFiles.size > 0 && (!verifyCommand || lastVerifyPassed))
+                    ? 'Edit applied and verification passed. If no further changes are needed, give your concise final summary.'
+                    : 'Continue with the next TOOL: call to complete the task.';
+
+            messages.push({
+                role: 'user',
+                content: `TOOL RESULTS:\n${roundLines.join('\n\n')}\n\n${nextGuidance}`
+            });
+        }
+
+        return {
+            success: false,
+            reason: 'max_iterations_exceeded',
+            iterations,
+            modifiedFiles: [...modifiedFiles],
+            verifyPassed: lastVerifyPassed,
+            receipts,
+            finalResponse
+        };
+    }
+}

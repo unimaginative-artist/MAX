@@ -45,6 +45,7 @@ import { isDiscordExecutionRequest, isDiscordGreeting, isDiscordSignOff, isDisco
 import { ScheduleManager, createScheduleTool } from './ScheduleManager.js';
 import { decodeToolTurnCalls, formatToolTurnFeedback } from './ToolTurnFormatter.js';
 import { SystemOneCore } from './SystemOneCore.js';
+import { ReactiveCodingLoop, detectUnbackedFixClaim } from './ReactiveCodingLoop.js';
 import { AttentionEngine }     from './AttentionEngine.js';
 import { SwarmCoordinator }    from '../swarm/SwarmCoordinator.js';
 import { PersonaEngine }      from '../personas/PersonaEngine.js';
@@ -985,6 +986,23 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
         };
 
         this.systemOne = new SystemOneCore({ max: this });
+        this.codingLoop = new ReactiveCodingLoop({
+            tools: this.tools,
+            cwd: process.cwd(),
+            think: async (messages, { systemPrompt, signal } = {}) => {
+                const lastUser = [...messages].reverse().find(m => m.role === 'user')?.content || '';
+                const res = await this.brain.think(lastUser, {
+                    systemPrompt,
+                    messages,
+                    tier: 'code',
+                    temperature: 0.15,
+                    maxTokens: 2048,
+                    signal,
+                    skipInlineTools: true
+                });
+                return res?.text || '';
+            }
+        });
         DiscordTool.onRespond = (payload, options) => this._processDiscordMessage(payload, options);
         DiscordTool.onFallbackRespond = async (payload, err) => {
             const res = await this.systemOne.respondFast(payload?.content || '', {
@@ -2085,6 +2103,20 @@ Actions:
                             toolResults: toolExecutionReceipts,
                             evidence: observedEvidence
                         };
+                    }
+
+                    // Anti-Fake-Fix Gate: reject prose claims ("I have fixed...") when 0 file edits actually ran
+                    const fileEditsCount = toolExecutionReceipts.filter(
+                        r => r.success === true && r.tool === 'file' && ['patch', 'write', 'replace'].includes(r.action)
+                    ).length;
+                    const fakeFix = detectUnbackedFixClaim(response, { modifiedFilesCount: fileEditsCount, requiresEdit: false });
+                    if (fakeFix.unbacked && formatErrors < maxFormatErrors) {
+                        formatErrors++;
+                        fullHistory.push({
+                            role: 'user',
+                            content: 'PROTOCOL GATE: You claimed in prose to have fixed/modified a file, but 0 file edits were executed on disk. Do NOT describe the fix in prose — emit TOOL:file:patch:{"filePath":"...","search":"...","replace":"..."} (or TOOL:file:write) right now to actually apply the change.'
+                        });
+                        continue;
                     }
 
                     // ObservationTool.record() alone is model-authored prose, never standalone host evidence
