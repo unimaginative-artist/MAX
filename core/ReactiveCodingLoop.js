@@ -122,8 +122,8 @@ export class ReactiveCodingLoop {
         verifyCommand = null,
         requiresEdit = CODING_MUTATION_TASK_RE.test(String(taskPrompt || '')),
         maxIterations = this.maxIterations,
-        turnTimeoutMs = 90_000,
-        totalTimeoutMs = 240_000,
+        turnTimeoutMs = 180_000,
+        totalTimeoutMs = 480_000,
         onProgress = null,
         signal = null
     } = {}) {
