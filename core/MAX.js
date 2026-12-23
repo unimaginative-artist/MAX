@@ -1031,9 +1031,11 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
                 const res = await this.brain.think(lastUser, {
                     systemPrompt,
                     messages,
-                    tier: 'code',
-                    temperature: 0.15,
-                    maxTokens: 2048,
+                    // Use 'fast' tier (pinned to local GPU Qwen3.5-4B in start-max-api.mjs) so coding turns
+                    // execute directly on local Ollama instead of skipping 4B in _runCode and timing out on SOMA/RTX burst.
+                    tier: 'fast',
+                    temperature: 0.1,
+                    maxTokens: 1024,
                     signal,
                     skipInlineTools: true
                 });
