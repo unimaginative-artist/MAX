@@ -1029,16 +1029,41 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
             tools: this.tools,
             cwd: process.cwd(),
             think: async (messages, { systemPrompt, signal } = {}) => {
+                // Call local Ollama directly with think:false + keep_alive:'10m' so Qwen3.5-4B
+                // stays pinned in VRAM across steps and doesn't burn 90s on hidden <think> tokens.
+                const ollamaUrl = process.env.OLLAMA_URL || 'http://127.0.0.1:11434';
+                const model = process.env.OLLAMA_MODEL_CODE || process.env.OLLAMA_MODEL || 'hf.co/HauhauCS/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive:Q4_K_M';
+                const numCtx = Number(process.env.MAX_OLLAMA_NUM_CTX || 4096);
+                try {
+                    const res = await fetch(`${ollamaUrl}/api/chat`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        signal,
+                        body: JSON.stringify({
+                            model,
+                            stream: false,
+                            think: false,
+                            keep_alive: '10m',
+                            options: { temperature: 0.1, num_ctx: numCtx, num_predict: 768 },
+                            messages
+                        })
+                    });
+                    if (res.ok) {
+                        const data = await res.json();
+                        const text = String(data?.message?.content || '').trim();
+                        if (text) return text;
+                    }
+                } catch (directErr) {
+                    if (signal?.aborted) throw directErr;
+                    console.warn(`[MAX] codingLoop direct Ollama call failed (${directErr.message}) — falling back to brain.think`);
+                }
                 const lastUser = [...messages].reverse().find(m => m.role === 'user')?.content || '';
                 const res = await this.brain.think(lastUser, {
                     systemPrompt,
                     messages,
-                    // Use 'fast' tier (pinned to local GPU Qwen3.5-4B in start-max-api.mjs) so coding turns
-                    // execute directly on local Ollama instead of skipping 4B in _runCode and timing out on SOMA/RTX burst.
                     tier: 'fast',
                     temperature: 0.1,
-                    maxTokens: 1024,
-                    think: false,
+                    maxTokens: 768,
                     signal,
                     skipInlineTools: true
                 });
