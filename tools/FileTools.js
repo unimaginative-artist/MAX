@@ -377,12 +377,18 @@ export const FileTools = {
                 }
             }
 
-            // Support top-level single-edit shorthand: { filePath, anchor, content, position?, range? }
+            // Support top-level single-edit shorthand: { filePath, search/find/oldStr, replace } OR { filePath, anchor, content }
             let effectiveBlocks = Array.isArray(blocks) ? blocks : null;
             let effectiveHunks = Array.isArray(hunks) ? hunks : [];
             const hasBlocks = Array.isArray(effectiveBlocks) && effectiveBlocks.length > 0;
             const hasHunks = effectiveHunks.length > 0;
-            if (!hasBlocks && !hasHunks && typeof params.anchor === 'string' && params.anchor.length > 0) {
+            const shorthandFind = params.search ?? params.find ?? params.oldStr ?? params.oldText;
+            if (!hasBlocks && !hasHunks && typeof shorthandFind === 'string' && shorthandFind.length > 0) {
+                effectiveBlocks = [{
+                    find: shorthandFind,
+                    replace: String(params.replace ?? params.newStr ?? params.newText ?? params.content ?? '')
+                }];
+            } else if (!hasBlocks && !hasHunks && typeof params.anchor === 'string' && params.anchor.length > 0) {
                 const shorthandPos = params.position || 'replace';
                 if (shorthandPos === 'replace' && params.range === undefined) {
                     effectiveBlocks = [{
@@ -415,16 +421,17 @@ export const FileTools = {
                 const normalize = (s) => s.replace(/\r\n/g, '\n');
 
                 for (const block of effectiveBlocks) {
-                    if (!block || typeof block.find !== 'string' || !block.find) continue;
-                    const replacement = String(block.replace ?? '');
-                    if (working.includes(block.find)) {
-                        working = working.replace(block.find, replacement);
+                    const findText = block?.find ?? block?.search ?? block?.oldStr ?? block?.oldText;
+                    if (!block || typeof findText !== 'string' || !findText) continue;
+                    const replacement = String(block.replace ?? block.newStr ?? block.newText ?? '');
+                    if (working.includes(findText)) {
+                        working = working.replace(findText, replacement);
                         changes++;
-                        appliedBlocks.push(block.find.split('\n')[0].trim());
-                    } else if (normalize(working).includes(normalize(block.find))) {
-                        working = normalize(working).replace(normalize(block.find), normalize(replacement));
+                        appliedBlocks.push(findText.split('\n')[0].trim());
+                    } else if (normalize(working).includes(normalize(findText))) {
+                        working = normalize(working).replace(normalize(findText), normalize(replacement));
                         changes++;
-                        appliedBlocks.push(block.find.split('\n')[0].trim());
+                        appliedBlocks.push(findText.split('\n')[0].trim());
                     }
                 }
 

@@ -816,15 +816,11 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
                 setImmediate(async () => {
                     let message;
                     let checkInCount = 0;
+                    let liveProgressNote = `mode: ${mode}`;
                     const progressTimer = setInterval(() => {
                         checkInCount++;
                         const elapsedSec = Math.round((Date.now() - execStart) / 1000);
-                        const activeJobs = this.jobStore?.listActiveUserJobs?.({ owner: 'MAX' }) || [];
-                        const active = activeJobs[0];
-                        const statusNote = active?.toolsUsed?.length
-                            ? `tools so far: ${active.toolsUsed.slice(-3).join(', ')}`
-                            : `mode: ${mode}`;
-                        sendDiscordUpdate(`⏳ Still working on this (${elapsedSec}s elapsed, ${statusNote})...`).catch(() => {});
+                        sendDiscordUpdate(`⏳ ${liveProgressNote} (${elapsedSec}s elapsed)...`).catch(() => {});
                         if (checkInCount >= 4) clearInterval(progressTimer);
                     }, 35_000);
                     progressTimer.unref?.();
@@ -835,7 +831,10 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
                             think: adaptivePlan.think,
                             adaptiveTier: adaptivePlan.tier,
                             channelId: payload.channelId, messageId: payload.messageId,
-                            approvalTimeoutMs: 300_000
+                            approvalTimeoutMs: 300_000,
+                            onProgress: (p) => {
+                                if (p?.summary) liveProgressNote = p.summary;
+                            }
                         });
                         this.adaptiveReasoning?.recordOutcome({
                             intent: routePlan?.intent || 'code_modification',
@@ -2680,6 +2679,7 @@ Actions:
                         cwd: activeCwd,
                         requiresEdit: true,
                         verifyCommand: options.verifyCommand || null,
+                        onProgress: options.onProgress || null,
                         signal: options.signal
                     });
                     return {

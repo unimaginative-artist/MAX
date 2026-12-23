@@ -39,8 +39,9 @@ export function scopedCall(tool, action, params) {
     const ctx = engineering.getStore();
     if (!ctx) return params;
     if (tool === 'file' && ['read','list','grep','search','exists','write','patch','replace'].includes(action)) {
-        if (['write','patch','replace'].includes(action)) candidatePath(params.filePath,true);
-        return params;
+        const targetPath = params?.filePath || params?.path || params?.file || params?.filename;
+        if (['write','patch','replace'].includes(action) && targetPath) candidatePath(targetPath, true);
+        return targetPath && !params.filePath ? { ...params, filePath: targetPath } : params;
     }
     if (tool === 'context' && ['page_lines','page_symbol','verify_page'].includes(action)) {
         if (params?.filePath) candidatePath(params.filePath, false);

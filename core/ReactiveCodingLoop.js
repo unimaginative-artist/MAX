@@ -122,6 +122,7 @@ export class ReactiveCodingLoop {
         verifyCommand = null,
         requiresEdit = CODING_MUTATION_TASK_RE.test(String(taskPrompt || '')),
         maxIterations = this.maxIterations,
+        onProgress = null,
         signal = null
     } = {}) {
         if (!this.tools || typeof this.think !== 'function') {
@@ -217,6 +218,20 @@ export class ReactiveCodingLoop {
                 const resolved = this.tools.resolveCall(call.toolName, call.actionName);
                 const toolName = resolved.success ? resolved.toolName : call.toolName;
                 const actionName = resolved.success ? resolved.action : call.actionName;
+                const targetHint = call.params?.filePath || call.params?.path || call.params?.command || '';
+                if (typeof onProgress === 'function') {
+                    try {
+                        onProgress({
+                            iteration: iter,
+                            maxIterations,
+                            tool: toolName,
+                            action: actionName,
+                            target: String(targetHint).slice(0, 80),
+                            modifiedFiles: [...modifiedFiles],
+                            summary: `Step ${iter}/${maxIterations}: ${toolName}.${actionName}${targetHint ? ` (${String(targetHint).slice(0, 60)})` : ''}`
+                        });
+                    } catch {}
+                }
 
                 let tr;
                 if (!resolved.success) {
