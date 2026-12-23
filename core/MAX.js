@@ -2147,7 +2147,7 @@ Actions:
                         formatErrors++;
                         fullHistory.push({
                             role: 'user',
-                            content: 'PROTOCOL GATE: You claimed in prose to have fixed/modified a file, but 0 file edits were executed on disk. Do NOT describe the fix in prose — emit TOOL:file:patch:{"filePath":"...","search":"...","replace":"..."} (or TOOL:file:write) right now to actually apply the change.'
+                            content: 'PROTOCOL GATE: You claimed in prose to have fixed/modified a file, but 0 file edits were executed on disk. Do NOT describe the fix in prose and NEVER use placeholder strings like "...". Emit a real TOOL:file:patch or TOOL:file:write call with the exact real file path right now.'
                         });
                         continue;
                     }

@@ -43,19 +43,19 @@ export function buildReactiveCodingSystemPrompt({ cwd = process.cwd(), verifyCom
         : '\nAfter editing a JS file, verify syntax with `node --check <file>` and run relevant tests.';
 
     return `You are MAX, an autonomous senior software engineer working in: ${cwd}
-Available tools (ONLY these 4 tools — emit exact TOOL: lines):
-- TOOL:file:read:{"filePath":"<path>","startLine":1,"endLine":120}
-- TOOL:file:grep:{"pattern":"<regex>"}
+Available tools (ONLY these 4 tools — emit exact TOOL: lines with REAL file paths, NEVER placeholder dots):
+- TOOL:file:read:{"filePath":"core/example.js","startLine":1,"endLine":120}
+- TOOL:file:grep:{"pattern":"functionName"}
 - TOOL:file:list:{"directory":"."}
-- TOOL:file:patch:{"filePath":"<path>","search":"<exact old text>","replace":"<exact new text>"}
-- TOOL:file:write:{"filePath":"<path>","content":"<full file text>"}
-- TOOL:context:page_lines:{"filePath":"<path>","startLine":1,"endLine":80}
-- TOOL:shell:run:{"command":"<cmd>"}
+- TOOL:file:patch:{"filePath":"core/example.js","search":"exact old lines","replace":"exact new lines"}
+- TOOL:file:write:{"filePath":"core/newFile.js","content":"full file text"}
+- TOOL:context:page_lines:{"filePath":"core/example.js","startLine":1,"endLine":80}
+- TOOL:shell:run:{"command":"node --check core/example.js"}
 - TOOL:git:diff:{}
 
 STRICT ENGINEERING LOOP:
 1. Read the target file first before editing.
-2. Make surgical edits using TOOL:file:patch (or TOOL:file:write for new files). NEVER claim you fixed a file in prose without emitting TOOL:file:patch or TOOL:file:write first.${verifyLine}
+2. Make surgical edits using TOOL:file:patch (or TOOL:file:write for new files) with the REAL file path from the user request. NEVER claim you fixed a file in prose without emitting TOOL:file:patch or TOOL:file:write first.${verifyLine}
 3. If syntax check or tests fail, read the exact error, patch the code, and re-run until green.
 4. Only give your final summary AFTER the edit succeeded and verification passed.`;
 }
@@ -130,6 +130,8 @@ export class ReactiveCodingLoop {
         }
 
         const activeCwd = cwd || this.cwd;
+        const mentionedFiles = [...new Set(String(taskPrompt || '').match(/\b(?:core|tools|server|memory|scripts|test)\/[a-zA-Z0-9_./-]+\.[a-z]{1,5}\b/g) || [])];
+        const primaryTarget = mentionedFiles[0] || 'the target file';
         const systemPrompt = buildReactiveCodingSystemPrompt({ cwd: activeCwd, verifyCommand });
         const messages = [
             { role: 'system', content: systemPrompt },
@@ -183,9 +185,12 @@ export class ReactiveCodingLoop {
                 });
                 if (fakeCheck.unbacked && protocolNudges < this.maxProtocolNudges) {
                     protocolNudges++;
+                    const targetHint = mentionedFiles.length > 0
+                        ? `Target file(s) from the request: ${mentionedFiles.join(', ')}. First read ${primaryTarget} if you have not read it yet, then patch ${primaryTarget} using real code.`
+                        : 'Use the exact real file path from the user request.';
                     messages.push({
                         role: 'user',
-                        content: `PROTOCOL GATE (${fakeCheck.reason}): You have NOT modified any file on disk yet. Do NOT describe the fix in prose — emit TOOL:file:patch:{"filePath":"...","search":"...","replace":"..."} (or TOOL:file:write) right now to actually apply the change.`
+                        content: `PROTOCOL GATE (${fakeCheck.reason}): You have NOT modified any file on disk yet. Do NOT describe the fix in prose and NEVER use placeholder strings like "..." or "<path>". ${targetHint} Emit a real TOOL:file:read or TOOL:file:patch call right now.`
                     });
                     continue;
                 }
@@ -246,8 +251,17 @@ export class ReactiveCodingLoop {
                 }
 
                 let tr;
+                const rawPath = String(call.params?.filePath || call.params?.path || '').trim();
+                const isPlaceholderPath = toolName === 'file'
+                    && ['read', 'patch', 'write', 'replace'].includes(actionName)
+                    && (!rawPath || /^\.{2,}$/.test(rawPath) || /^<.*>$/.test(rawPath));
                 if (!resolved.success) {
                     tr = { success: false, error: resolved.error };
+                } else if (isPlaceholderPath) {
+                    tr = {
+                        success: false,
+                        error: `Invalid placeholder filePath "${rawPath}". Use the real relative path from the task (e.g. "${primaryTarget}").`
+                    };
                 } else if (!CODING_TOOLS.includes(toolName)) {
                     tr = { success: false, error: `Tool "${toolName}" is outside the 4-tool coding scope (${CODING_TOOLS.join(', ')}).` };
                 } else {
