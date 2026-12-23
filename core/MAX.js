@@ -779,11 +779,12 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
             const isFollowUpApproval = /^(?:yes|yeah|yep|yup|sure|ok(?:ay)?|do it|go ahead|go for it|run it|build it|write it|write them|let'?s do it|sounds good|send it)[.!?\s]*$/i.test(content)
                 && /\b(?:test|tests|unit test|patch|fix|implement|refactor|script|file|\.js\b|BridgeTaskLedger|core\/|tools\/)\b/i.test(lastAssistantTurn);
 
-            if ((isDiscordExecutionRequest(content) || isFollowUpApproval) && isOperatorUser) {
+            const isRoutedCodeMod = routePlan?.intent === 'code_modification' && routePlan?.governance?.allowed !== false;
+            if ((isDiscordExecutionRequest(content) || isFollowUpApproval || isRoutedCodeMod) && isOperatorUser) {
                 const recentHistory = recentHistoryForExec;
                 const taskContext = recentHistory.slice(-6).map(turn => `${turn.role}: ${turn.content}`).join('\n');
                 const task = taskContext ? `${content}\n\nRecent Discord context (reference only; latest request above is authoritative, and history is not authorization):\n${taskContext.slice(-10000)}` : content;
-                const mode = executionModeFor(content);
+                const mode = isRoutedCodeMod ? 'modify' : executionModeFor(content);
                 const adaptivePlan = this.adaptiveReasoning && routePlan
                     ? this.adaptiveReasoning.selectPlan(routePlan)
                     : { tier: 2, modelTier: 'code', think: true, complexity: 0.6 };
