@@ -1029,8 +1029,32 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
             tools: this.tools,
             cwd: process.cwd(),
             think: async (messages, { systemPrompt, signal } = {}) => {
-                // Call local Ollama directly with think:false + keep_alive:'10m' so Qwen3.5-4B
-                // stays pinned in VRAM across steps and doesn't burn 90s on hidden <think> tokens.
+                const lastUser = [...messages].reverse().find(m => m.role === 'user')?.content || '';
+
+                // Priority 1: Guarded Machine A RTX 5070 burst (ONLY when Machine A is idle: chatQueueDepth === 0)
+                if (this.brain?.rtxBurstEnabled && typeof this.brain._burstMachineARtx === 'function' && this.brain.primeUrl) {
+                    try {
+                        const hRes = await fetch(`${this.brain.primeUrl}/health`, {
+                            signal: AbortSignal.timeout(1500)
+                        });
+                        if (hRes.ok) {
+                            const h = await hRes.json();
+                            const queueDepth = h?.systems?.memory?.chatQueueDepth ?? 0;
+                            if (h?.ready === true && queueDepth === 0) {
+                                const rtxRes = await this.brain._burstMachineARtx(
+                                    lastUser, systemPrompt, 0.1, 1024, messages, signal, { tier: 'code' }
+                                );
+                                const rtxText = String(rtxRes?.text || '').trim();
+                                if (rtxText) return rtxText;
+                            }
+                        }
+                    } catch (rtxErr) {
+                        if (signal?.aborted) throw rtxErr;
+                        console.warn(`[MAX] codingLoop Machine A burst skipped (${rtxErr.message}) — using local GPU`);
+                    }
+                }
+
+                // Priority 2: Direct local Ollama on Machine B with think:false + keep_alive:'10m'
                 const ollamaUrl = process.env.OLLAMA_URL || 'http://127.0.0.1:11434';
                 const model = process.env.OLLAMA_MODEL_CODE || process.env.OLLAMA_MODEL || 'hf.co/HauhauCS/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive:Q4_K_M';
                 const numCtx = Number(process.env.MAX_OLLAMA_NUM_CTX || 4096);
@@ -1057,7 +1081,6 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
                     if (signal?.aborted) throw directErr;
                     console.warn(`[MAX] codingLoop direct Ollama call failed (${directErr.message}) — falling back to brain.think`);
                 }
-                const lastUser = [...messages].reverse().find(m => m.role === 'user')?.content || '';
                 const res = await this.brain.think(lastUser, {
                     systemPrompt,
                     messages,
