@@ -436,7 +436,11 @@ export const FileTools = {
                 }
 
                 if (changes === 0) {
-                    return { success: false, error: 'No blocks matched. Check your search context.' };
+                    const tailLines = original.split('\n').slice(-15).join('\n');
+                    return {
+                        success: false,
+                        error: `No blocks matched. Check your search context.\nLast 15 lines of ${path.basename(filePath)}:\n${tailLines}`
+                    };
                 }
 
                 const guardError = _checkPoseidonIntegrity(filePath, original, working, {

@@ -1068,7 +1068,7 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
                             stream: false,
                             think: false,
                             keep_alive: '10m',
-                            options: { temperature: 0.1, num_ctx: numCtx, num_predict: 768 },
+                            options: { temperature: 0.1, num_ctx: numCtx, num_predict: 1200 },
                             messages
                         })
                     });
@@ -1086,7 +1086,7 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
                     messages,
                     tier: 'fast',
                     temperature: 0.1,
-                    maxTokens: 768,
+                    maxTokens: 1200,
                     signal,
                     skipInlineTools: true
                 });
