@@ -73,13 +73,25 @@ export class BuildLoop {
             && (this._isTestOnlyGoal(goal) || mentionedPaths.length > 0);
         if (isTargetedCodingGoal) {
             console.log(`  [BuildLoop] ⚡ Routing targeted coding goal through 4-tool ReactiveCodingLoop`);
-            const taskText = goal.description && goal.description !== goal.title
+            let taskText = goal.description && goal.description !== goal.title
                 ? `${goal.title}\n\n${goal.description}`
                 : goal.title;
+            let verifyCmd = goal.verifyCommand || goal.testCommand || null;
+            if (this._isTestOnlyGoal(goal) && mentionedPaths.length > 0) {
+                const srcRel = mentionedPaths[0].replace(/\\/g, '/');
+                const m = srcRel.match(/^(core|tools|server|memory)\/(.+)\.[mc]?js$/i);
+                const testTarget = m ? `test/unit/${m[1].toLowerCase()}/${m[2]}.test.js` : null;
+                if (testTarget) {
+                    taskText = `Create a new Jest unit test file at ${testTarget} that tests ${srcRel}. First read ${srcRel} (read-only — do NOT edit or patch ${srcRel}), then create ${testTarget} with TOOL:file:write.`;
+                    if (!verifyCmd) {
+                        verifyCmd = `node --experimental-vm-modules node_modules/jest/bin/jest.js "${testTarget}" --runInBand --forceExit`;
+                    }
+                }
+            }
             const rcl = await max.codingLoop.run(taskText, {
                 cwd: rootDir,
                 requiresEdit: true,
-                verifyCommand: goal.verifyCommand || goal.testCommand || null
+                verifyCommand: verifyCmd
             });
             return {
                 goal: goal.title,
