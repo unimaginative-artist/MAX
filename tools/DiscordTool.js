@@ -18,6 +18,7 @@ import { DiscordStandupScheduler } from '../core/DiscordStandupScheduler.js';
 import { discordMessagePayload } from '../core/DiscordMessagePayload.js';
 import { DiscordApprovalBridge } from '../core/DiscordApprovalBridge.js';
 import { DiscordBotExchangeGuard } from '../core/DiscordBotExchangeGuard.js';
+import { chunkDiscordMessage } from '../core/SomaHandoffFormatter.js';
 
 const _dpoHarvester = new DiscordDPOHarvester();
 const _botExchangeGuard = new DiscordBotExchangeGuard();
@@ -268,10 +269,22 @@ export async function deliverDiscordChatReply(msg, payload, respond, {
     try {
         if (sentMsg) {
             if (reply?.trim() && outcome === 'system2_upgraded' && typeof sentMsg.edit === 'function') {
-                await sentMsg.edit(discordMessagePayload(reply));
+                const chunks = chunkDiscordMessage(reply);
+                await sentMsg.edit(discordMessagePayload(chunks[0]));
+                for (let i = 1; i < chunks.length; i++) {
+                    if (typeof msg.channel?.send === 'function') {
+                        await msg.channel.send(discordMessagePayload(chunks[i]));
+                    }
+                }
             }
         } else if (reply?.trim()) {
-            await msg.reply(discordMessagePayload(reply));
+            const chunks = chunkDiscordMessage(reply);
+            await msg.reply(discordMessagePayload(chunks[0]));
+            for (let i = 1; i < chunks.length; i++) {
+                if (typeof msg.channel?.send === 'function') {
+                    await msg.channel.send(discordMessagePayload(chunks[i]));
+                }
+            }
         }
         _lastReply = { outcome, at: Date.now(), elapsedMs: Date.now() - start };
     } catch (err) {
@@ -779,6 +792,22 @@ async function connectClient(token) {
                     if (!gate.allowed) {
                         if (gate.reason === 'bot_reply_limit_reached') {
                             console.log(`[Discord] 🛑 SOMA↔MAX reply cap (${gate.maxReplies}/${gate.maxReplies}) reached in #${msg.channel?.name || msg.channelId} — waiting for human turn.`);
+                        } else if (_botExchangeGuard.isAllowedPeerBot({ authorId: msg.author.id, authorUsername: msg.author.username })) {
+                            // Passive observation: read SOMA's message into MAX's shared channel context
+                            // without auto-replying (strict anti-loop protection).
+                            const passiveText = String(msg.content || '').trim();
+                            if (passiveText && typeof DiscordTool.onPeerObservation === 'function') {
+                                try {
+                                    DiscordTool.onPeerObservation({
+                                        author: msg.author.username,
+                                        authorId: msg.author.id,
+                                        channelId: msg.channelId,
+                                        content: passiveText,
+                                        messageId: msg.id,
+                                        ts: msg.createdTimestamp
+                                    });
+                                } catch {}
+                            }
                         }
                         return;
                     }
@@ -1102,11 +1131,15 @@ Actions:
             try {
                 const ch  = await resolveChannel(channelId, channelName);
                 const msg = await ch.messages.fetch(messageId);
-                const payload = discordMessagePayload(message);
+                const chunks = chunkDiscordMessage(message);
+                const payload = discordMessagePayload(chunks[0]);
                 const validFiles = Array.isArray(files) ? files.filter(Boolean) : [];
                 if (validFiles.length > 0) payload.files = validFiles;
                 const sent = await msg.reply(payload);
-                return { success: true, messageId: sent.id, channel: ch.name };
+                for (let i = 1; i < chunks.length; i++) {
+                    await ch.send(discordMessagePayload(chunks[i]));
+                }
+                return { success: true, messageId: sent.id, channel: ch.name, chunks: chunks.length };
             } catch (err) {
                 return { success: false, error: err.message };
             }

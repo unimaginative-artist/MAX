@@ -47,6 +47,7 @@ import { decodeToolTurnCalls, formatToolTurnFeedback } from './ToolTurnFormatter
 import { SystemOneCore } from './SystemOneCore.js';
 import { ReactiveCodingLoop, detectUnbackedFixClaim } from './ReactiveCodingLoop.js';
 import { ExecutionCadenceStore, isResumeRequest } from './ExecutionCadenceStore.js';
+import { appendSomaHandoff, chunkDiscordMessage } from './SomaHandoffFormatter.js';
 import { AttentionEngine }     from './AttentionEngine.js';
 import { SwarmCoordinator }    from '../swarm/SwarmCoordinator.js';
 import { PersonaEngine }      from '../personas/PersonaEngine.js';
@@ -843,7 +844,9 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
                     }
                     try {
                         if (payload.channel && typeof payload.channel.send === 'function') {
-                            await payload.channel.send(String(text).slice(0, 1950));
+                            for (const chunk of chunkDiscordMessage(text)) {
+                                await payload.channel.send(chunk);
+                            }
                             return true;
                         }
                     } catch (fallbackErr) {
@@ -936,6 +939,13 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
                                     : (isResumableFail ? `Reply "resume" to continue \`${finalRec.taskId}\` from the last checkpoint.` : 'Inspect the failure diagnostic and retry.')
                             })
                             : `${result.success ? '✅' : '❌'} ${result.success ? 'Completed' : `Task ${result.state || 'failed'}`}${result.jobId ? ` (${result.jobId})` : ''}: ${String(details)}\nTools: ${(result.toolsUsed || []).join(', ') || 'none'}.`;
+                        message = appendSomaHandoff(message, {
+                            paths: artifactsChanged,
+                            owner: result.success ? 'soma_ready' : 'max_local',
+                            nextMove: result.success
+                                ? 'Verified locally by MAX; ready for SOMA review or follow-up.'
+                                : (isResumableFail ? `Reply "resume" so MAX continues locally.` : 'MAX needs another pass after inspecting the diagnostic.')
+                        });
                     } catch (err) {
                         console.warn('[MAX] Discord execution failed:', err.message);
                         if (cadenceRec) {
@@ -1178,6 +1188,18 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
             }
         });
         DiscordTool.onRespond = (payload, options) => this._processDiscordMessage(payload, options);
+        DiscordTool.onPeerObservation = (obs) => {
+            if (!obs?.channelId || !obs?.content) return;
+            if (!this._discordHistory) this._discordHistory = new Map();
+            const key = String(obs.channelId);
+            const history = this._discordHistory.get(key) || [];
+            history.push({
+                role: 'user',
+                content: `[Peer Agent ${obs.author || 'SOMA'}]: ${String(obs.content).slice(0, 1200)}`
+            });
+            if (history.length > 12) history.splice(0, history.length - 12);
+            this._discordHistory.set(key, history);
+        };
         DiscordTool.onFallbackRespond = async (payload, err) => {
             const res = await this.systemOne.respondFast(payload?.content || '', {
                 isOperator: isAuthorizedDiscordOperator(payload?.authorId),
