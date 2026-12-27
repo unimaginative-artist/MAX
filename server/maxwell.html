@@ -6797,42 +6797,46 @@ function App() {
     };
     if(termReactions[cmdBase]) termReactions[cmdBase]();
 
-    if (socketRef.current && socketRef.current.readyState === WebSocket.OPEN) {
-      socketRef.current.send(JSON.stringify({ type: 'shell_input', command: cmd }));
-      return;
-    }
-
-    // Real HTTP fallback via MAX ShellTool (no fake/demo simulated command output)
-    fetch(`${maxUrl}/api/tools/shell/run`, {
-      method: 'POST',
-      headers: authHdrs(),
-      body: JSON.stringify({ command: cmd, timeoutMs: 60000 })
-    })
-      .then(r => r.json().then(d => ({ ok: r.ok, d })))
-      .then(({ d }) => {
-        const out = [];
-        if (d.requiresConfirmation) {
-          out.push({ type: 'err', text: `🛑 ${d.error || 'Operator confirmation required for destructive command.'}` });
-        } else {
-          const stdOut = (d.block?.stdoutSummary || d.stdout || '').trim();
-          const stdErr = (d.block?.stderrSummary || d.stderr || d.error || '').trim();
-          if (stdOut) stdOut.split('\n').forEach(line => out.push({ type: 'out', text: line }));
-          if (stdErr) stdErr.split('\n').forEach(line => out.push({ type: 'err', text: line }));
-          if (d.diagnostic) {
-            out.push({ type: 'err', text: `Diagnostic [${d.diagnostic.errorType}]: ${d.diagnostic.message}${d.diagnostic.locations?.length ? ' @ ' + d.diagnostic.locations.join(', ') : ''}` });
-          }
-          if (out.length === 0) {
-            out.push({ type: d.success ? 'ok' : 'err', text: d.success ? `✓ exit ${d.code ?? 0} (${d.ms ?? 0}ms)` : `✗ exit ${d.code ?? 1}` });
-          }
-        }
-        updateTerm(tid, t => ({ lines: [...t.lines, ...out.map(o => ({ ...o, id: Math.random() }))], running: false }));
+    // Run via real MAX ShellTool HTTP endpoint so every command renders as a collapsible
+    // command block with exit code, duration, safety gate, and 1-click "Fix with MAX".
+    const execShellBlock = (commandToRun, confirmedFlag = false) => {
+      fetch(`${maxUrl}/api/tools/shell/run`, {
+        method: 'POST',
+        headers: authHdrs(),
+        body: JSON.stringify({ command: commandToRun, timeoutMs: 60000, confirmed: confirmedFlag })
       })
-      .catch(err => {
-        updateTerm(tid, t => ({
-          lines: [...t.lines, { id: Math.random(), type: 'err', text: `MAX offline (${err.message}) — start MAX API to execute commands.` }],
-          running: false
-        }));
-      });
+        .then(r => r.json().then(d => ({ ok: r.ok, d })))
+        .then(({ d }) => {
+          const exitCode = d.code ?? d.exitCode ?? (d.success ? 0 : 1);
+          const ok = Boolean(d.success) && exitCode === 0;
+          const stdout = (d.block?.stdoutSummary || d.stdout || '').trim();
+          const stderr = (d.block?.stderrSummary || d.stderr || (!d.requiresConfirmation ? d.error : '') || '').trim();
+          const blockItem = {
+            id: Date.now() + Math.random(),
+            type: 'block',
+            command: commandToRun,
+            ok,
+            exitCode,
+            ms: d.ms ?? d.block?.durationMs ?? 0,
+            safetyClass: d.safetyClass || d.block?.safetyClass || 'standard',
+            requiresConfirmation: Boolean(d.requiresConfirmation),
+            confirmReason: d.reason || d.error || '',
+            stdout,
+            stderr,
+            diagnostic: d.diagnostic || d.block?.diagnostic || null,
+            collapsed: false
+          };
+          updateTerm(tid, t => ({ lines: [...t.lines, blockItem], running: false }));
+          try { window.dispatchEvent(new CustomEvent('max:command-result', { detail: { ok, command: commandToRun, exitCode } })); } catch {}
+        })
+        .catch(err => {
+          updateTerm(tid, t => ({
+            lines: [...t.lines, { id: Math.random(), type: 'err', text: `MAX offline (${err.message}) — start MAX API to execute commands.` }],
+            running: false
+          }));
+        });
+    };
+    execShellBlock(cmd, false);
     return;
   };
 
@@ -7604,14 +7608,62 @@ function App() {
                   </div>
                   <div className="terminal-body" ref={termBodyRef} onClick={()=>termInputRef.current?.focus()}>
                     {at.lines.map(l=>(
-                      <div key={l.id} className="term-line">
-                        {l.type==='prompt'&&<><span className="term-prompt">❯</span><span className="term-cmd">{l.text}</span></>}
-                        {l.type==='out' &&<span className="term-out">{l.text}</span>}
-                        {l.type==='ok'  &&<span className="term-ok">{l.text}</span>}
-                        {l.type==='err' &&<span className="term-err">{l.text}</span>}
-                        {l.type==='info'&&<span className="term-info">{l.text}</span>}
-                        {l.type==='explain'&&<span className="term-explain">⚡ {l.text}</span>}
-                      </div>
+                      l.type==='block' ? (
+                        <div key={l.id} onClick={e=>e.stopPropagation()} style={{margin:'6px 0',borderRadius:8,border:`1px solid ${l.requiresConfirmation?'rgba(251,191,36,0.45)':l.ok?'rgba(52,211,153,0.3)':'rgba(248,113,113,0.45)'}`,background:'rgba(15,23,42,0.82)',overflow:'hidden'}}>
+                          <div onClick={()=>updateTerm(activeTermId,t=>({lines:t.lines.map(x=>x.id===l.id?{...x,collapsed:!x.collapsed}:x)}))} style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:8,padding:'6px 10px',cursor:'pointer',background:'rgba(30,41,59,0.65)',fontSize:11,fontFamily:'var(--mono)'}}>
+                            <div style={{display:'flex',alignItems:'center',gap:6,minWidth:0,overflow:'hidden'}}>
+                              <span style={{color:'#38bdf8'}}>{l.collapsed?'▸':'▾'}</span>
+                              <span style={{color:'#f8fafc',fontWeight:600,whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis'}}>{l.command}</span>
+                            </div>
+                            <div style={{display:'flex',alignItems:'center',gap:6,flexShrink:0}}>
+                              <span style={{padding:'1px 6px',borderRadius:999,fontSize:10,fontWeight:700,background:l.requiresConfirmation?'rgba(251,191,36,0.2)':l.ok?'rgba(52,211,153,0.18)':'rgba(248,113,113,0.2)',color:l.requiresConfirmation?'#fcd34d':l.ok?'#6ee7b7':'#fca5a5'}}>
+                                {l.requiresConfirmation?'confirm':(l.ok?`✓ ${l.exitCode}`:`✗ ${l.exitCode}`)}
+                              </span>
+                              <span style={{color:'#94a3b8',fontSize:10}}>{l.ms}ms</span>
+                              <button type="button" onClick={e=>{e.stopPropagation();navigator.clipboard?.writeText([l.stdout,l.stderr].filter(Boolean).join('\n')||l.command);}} style={{background:'transparent',border:'1px solid rgba(148,163,184,0.25)',color:'#cbd5e1',borderRadius:4,padding:'1px 5px',fontSize:10,cursor:'pointer'}}>Copy</button>
+                            </div>
+                          </div>
+                          {!l.collapsed && (
+                            <div style={{padding:'8px 10px',fontFamily:'var(--mono)',fontSize:11,lineHeight:1.45}}>
+                              {l.stdout && <div style={{color:'#cbd5e1',whiteSpace:'pre-wrap',wordBreak:'break-word'}}>{l.stdout}</div>}
+                              {l.stderr && <div style={{color:'#fca5a5',whiteSpace:'pre-wrap',wordBreak:'break-word',marginTop:l.stdout?4:0}}>{l.stderr}</div>}
+                              {l.requiresConfirmation && (
+                                <div style={{marginTop:6,display:'flex',alignItems:'center',justifyContent:'space-between',gap:8,padding:'6px 8px',borderRadius:6,background:'rgba(251,191,36,0.12)',color:'#fde68a'}}>
+                                  <span>🛑 {l.confirmReason}</span>
+                                  <button type="button" onClick={()=>{
+                                    updateTerm(activeTermId,()=>({running:true}));
+                                    fetch(`${maxUrl}/api/tools/shell/run`,{method:'POST',headers:authHdrs(),body:JSON.stringify({command:l.command,timeoutMs:60000,confirmed:true})})
+                                      .then(r=>r.json()).then(d=>{
+                                        const ec=d.code??d.exitCode??(d.success?0:1);
+                                        updateTerm(activeTermId,t=>({lines:[...t.lines,{id:Date.now()+Math.random(),type:'block',command:l.command,ok:Boolean(d.success)&&ec===0,exitCode:ec,ms:d.ms??0,stdout:(d.block?.stdoutSummary||d.stdout||'').trim(),stderr:(d.block?.stderrSummary||d.stderr||d.error||'').trim(),diagnostic:d.diagnostic||null,collapsed:false}],running:false}));
+                                      }).catch(()=>{updateTerm(activeTermId,()=>({running:false}));});
+                                  }} style={{background:'#d97706',color:'#fff',border:'none',borderRadius:5,padding:'3px 8px',fontSize:11,fontWeight:600,cursor:'pointer'}}>Confirm & Run</button>
+                                </div>
+                              )}
+                              {!l.ok && !l.requiresConfirmation && (
+                                <div style={{marginTop:6,display:'flex',alignItems:'center',justifyContent:'space-between',gap:8,padding:'6px 8px',borderRadius:6,background:'rgba(248,113,113,0.12)',border:'1px solid rgba(248,113,113,0.3)'}}>
+                                  <span style={{color:'#fecaca',fontSize:11}}>
+                                    {l.diagnostic ? `[${l.diagnostic.errorType}] ${l.diagnostic.message}${l.diagnostic.locations?.length?' @ '+l.diagnostic.locations.join(', '):''}` : `Command failed (exit ${l.exitCode})`}
+                                  </span>
+                                  <button type="button" onClick={()=>{
+                                    const fixPrompt = `Fix the failure from command \`${l.command}\` (exit ${l.exitCode}).` + (l.diagnostic ? ` Diagnostic: [${l.diagnostic.errorType}] ${l.diagnostic.message} ${l.diagnostic.locations?.join(', ')||''}.` : '') + (l.stderr ? `\nStderr:\n${l.stderr.slice(0,500)}` : '');
+                                    fetch(`${maxUrl}/api/execute`,{method:'POST',headers:authHdrs(),body:JSON.stringify({task:fixPrompt,mode:'modify',source:'maxwell_terminal',async:true})}).catch(()=>{});
+                                  }} style={{background:'#0284c7',color:'#fff',border:'none',borderRadius:5,padding:'3px 9px',fontSize:11,fontWeight:600,cursor:'pointer',flexShrink:0}}>⚡ Fix with MAX</button>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <div key={l.id} className="term-line">
+                          {l.type==='prompt'&&<><span className="term-prompt">❯</span><span className="term-cmd">{l.text}</span></>}
+                          {l.type==='out' &&<span className="term-out">{l.text}</span>}
+                          {l.type==='ok'  &&<span className="term-ok">{l.text}</span>}
+                          {l.type==='err' &&<span className="term-err">{l.text}</span>}
+                          {l.type==='info'&&<span className="term-info">{l.text}</span>}
+                          {l.type==='explain'&&<span className="term-explain">⚡ {l.text}</span>}
+                        </div>
+                      )
                     ))}
                     {at.running && <div className="term-line"><span className="term-info"><span className="term-spinner">◌</span> running…</span></div>}
                   </div>
@@ -7830,5 +7882,6 @@ function App() {
 ReactDOM.createRoot(document.getElementById('root')).render(<ErrorBoundary><App/></ErrorBoundary>);
 </script>
 <script src="/assets/maxwell-forge-panel.js" defer></script>
+<script src="/assets/choko-animations.js" defer></script>
 </body>
 </html>
