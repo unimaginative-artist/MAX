@@ -15,6 +15,7 @@
 import path from 'node:path';
 import { decodeToolTurnCalls, formatToolTurnFeedback } from './ToolTurnFormatter.js';
 import { parseFailureDiagnostic } from './WarpExecutionBlock.js';
+import { RepoMap } from './RepoMap.js';
 
 export const CODING_TOOLS = Object.freeze(['file', 'context', 'shell', 'git']);
 
@@ -136,12 +137,17 @@ export class ReactiveCodingLoop {
         const mentionedFiles = [...new Set(String(taskPrompt || '').match(/\b(?:core|tools|server|memory|scripts|test)\/[a-zA-Z0-9_./-]+\.[a-z]{1,5}\b/g) || [])];
         const primaryTarget = mentionedFiles[0] || 'the target file';
         const systemPrompt = buildReactiveCodingSystemPrompt({ cwd: activeCwd, verifyCommand });
+        let repoMapBlock = '';
+        try {
+            const mapper = new RepoMap({ rootDir: activeCwd });
+            repoMapBlock = mapper.buildForTask(taskPrompt, { maxFiles: 6, maxChars: 1100 });
+        } catch {}
         const startHint = mentionedFiles.length > 0
             ? `\n\nBegin immediately by reading ${primaryTarget} using:\nTOOL:file:read:{"filePath":"${primaryTarget}","startLine":1,"endLine":120}`
             : '';
         const messages = [
             { role: 'system', content: systemPrompt },
-            { role: 'user', content: `${String(taskPrompt || '')}${startHint}` }
+            { role: 'user', content: `${String(taskPrompt || '')}${repoMapBlock ? `\n\n${repoMapBlock}` : ''}${startHint}` }
         ];
 
         const receipts = [];
