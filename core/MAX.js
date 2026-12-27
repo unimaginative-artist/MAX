@@ -51,6 +51,7 @@ import { appendSomaHandoff, chunkDiscordMessage } from './SomaHandoffFormatter.j
 import { RepoMap } from './RepoMap.js';
 import { DevinDeliveryManager } from './DevinDeliveryManager.js';
 import { DevinTddRunner } from './DevinTddRunner.js';
+import { PhaseExecutor, classifyExecutionStrategy } from './PhaseExecutor.js';
 import { AttentionEngine }     from './AttentionEngine.js';
 import { SwarmCoordinator }    from '../swarm/SwarmCoordinator.js';
 import { PersonaEngine }      from '../personas/PersonaEngine.js';
@@ -1201,6 +1202,11 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
             cadence: this.cadence,
             deliveryManager: this.deliveryManager,
             repoRoot: process.cwd()
+        });
+        this.phaseExecutor = new PhaseExecutor({
+            codingLoop: this.codingLoop,
+            cadence: this.cadence,
+            numCtx: Number(process.env.MAX_OLLAMA_NUM_CTX || 4096)
         });
         DiscordTool.onRespond = (payload, options) => this._processDiscordMessage(payload, options);
         DiscordTool.onPeerObservation = (obs) => {
@@ -2858,22 +2864,34 @@ Actions:
             const execute = async () => {
                 if (mode === 'modify' && this.codingLoop && !options.disableReactiveCoding) {
                     const activeCwd = engineering.getStore()?.dir || this.workspaceRoot || process.cwd();
-                    const rcl = await this.codingLoop.run(task, {
-                        cwd: activeCwd,
-                        requiresEdit: true,
-                        verifyCommand: options.verifyCommand || null,
-                        onProgress: options.onProgress || null,
-                        signal: options.signal
+                    const strat = classifyExecutionStrategy(task, {
+                        numCtx: Number(process.env.MAX_OLLAMA_NUM_CTX || 4096)
                     });
+                    const usePhased = strat.strategy === 'phased' && this.phaseExecutor && !options.disablePhasedExecution;
+                    const rcl = usePhased
+                        ? await this.phaseExecutor.run(task, {
+                            cwd: activeCwd,
+                            channelId: options.channelId || null,
+                            onProgress: options.onProgress || null,
+                            signal: options.signal
+                        })
+                        : await this.codingLoop.run(task, {
+                            cwd: activeCwd,
+                            requiresEdit: true,
+                            verifyCommand: options.verifyCommand || null,
+                            onProgress: options.onProgress || null,
+                            signal: options.signal
+                        });
                     return {
                         success: rcl.success === true,
                         state: rcl.success ? 'completed' : 'failed',
                         reason: rcl.reason,
+                        strategy: strat.strategy,
                         response: rcl.finalResponse || '',
                         text: rcl.finalResponse || '',
-                        summary: rcl.finalResponse || `ReactiveCodingLoop ${rcl.reason}`,
-                        ...(rcl.success ? {} : { error: `ReactiveCodingLoop failed: ${rcl.reason}` }),
-                        iterations: rcl.iterations,
+                        summary: rcl.finalResponse || `${usePhased ? 'PhaseExecutor' : 'ReactiveCodingLoop'} ${rcl.reason}`,
+                        ...(rcl.success ? {} : { error: `${usePhased ? 'PhaseExecutor' : 'ReactiveCodingLoop'} failed: ${rcl.reason}` }),
+                        iterations: rcl.iterations || rcl.totalPhases || 1,
                         toolCallsMade: (rcl.receipts || []).map(r => `TOOL:${r.tool}:${r.action}`),
                         toolResults: rcl.receipts || [],
                         evidence: (rcl.modifiedFiles || []).map(f => `Modified: ${f}`)
