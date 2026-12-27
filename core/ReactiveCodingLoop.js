@@ -14,6 +14,7 @@
 
 import path from 'node:path';
 import { decodeToolTurnCalls, formatToolTurnFeedback } from './ToolTurnFormatter.js';
+import { parseFailureDiagnostic } from './WarpExecutionBlock.js';
 
 export const CODING_TOOLS = Object.freeze(['file', 'context', 'shell', 'git']);
 
@@ -146,6 +147,7 @@ export class ReactiveCodingLoop {
         const receipts = [];
         const modifiedFiles = new Set();
         const readCounts = new Map();
+        const failedCommandCounts = new Map();
         let lastEditIdx = -1;
         let lastVerifyPassed = false;
         let protocolNudges = 0;
@@ -303,6 +305,20 @@ export class ReactiveCodingLoop {
                 const ok = tr?.success === true && (toolName !== 'shell' || actionName !== 'run' || tr.exitCode === 0 || tr.exitCode === undefined);
                 if (!ok) anyFailed = true;
 
+                const diagnostic = (!ok && toolName === 'shell' && actionName === 'run')
+                    ? (tr?.diagnostic || parseFailureDiagnostic({
+                        command: call.params?.command || '',
+                        exitCode: tr?.exitCode ?? tr?.code ?? 1,
+                        stdout: tr?.stdout || '',
+                        stderr: tr?.stderr || tr?.error || ''
+                    }))
+                    : null;
+
+                if (!ok && toolName === 'shell' && actionName === 'run' && call.params?.command) {
+                    const sig = String(call.params.command).trim();
+                    failedCommandCounts.set(sig, (failedCommandCounts.get(sig) || 0) + 1);
+                }
+
                 const filePath = call.params?.filePath || call.params?.path || tr?.path || null;
                 const receipt = {
                     tool: toolName,
@@ -311,6 +327,7 @@ export class ReactiveCodingLoop {
                     params: call.params,
                     success: ok,
                     result: tr,
+                    ...(diagnostic ? { diagnostic } : {}),
                     ...(ok ? {} : { error: tr?.error || tr?.stderr || 'Tool failed' })
                 };
                 receipts.push(receipt);
@@ -394,8 +411,17 @@ export class ReactiveCodingLoop {
                 }
             }
 
+            const latestDiagnostic = [...receipts].reverse().find(r => !r.success && r.diagnostic)?.diagnostic || null;
+            const repeatedFailedCmd = [...failedCommandCounts.entries()].find(([, c]) => c >= 2)?.[0] || null;
+            const diagnosticNote = latestDiagnostic
+                ? `\nDIAGNOSTIC: [${latestDiagnostic.errorType}] ${latestDiagnostic.message}` +
+                  (latestDiagnostic.locations?.length ? ` @ ${latestDiagnostic.locations.join(', ')}` : '') +
+                  `\nNEXT ACTION: ${latestDiagnostic.suggestedAction}` +
+                  (repeatedFailedCmd ? `\nDO NOT repeat "${repeatedFailedCmd}" unchanged — modify code or change approach first.` : '')
+                : '';
+
             const nextGuidance = anyFailed
-                ? 'At least one step or verification failed. Read the exact error above, fix it with TOOL:file:patch, and re-verify.'
+                ? `At least one step or verification failed.${diagnosticNote}\nFix the root cause with TOOL:file:patch, then re-verify.`
                 : forceEditNow
                     ? `STOP READING — you have already read ${[...readCounts.keys()].join(', ')} (${totalReads} reads, 0 edits). Do NOT call file:read again. Emit TOOL:file:patch on ${primaryTarget} RIGHT NOW to apply the requested change.`
                     : (modifiedFiles.size > 0 && (!verifyCommand || lastVerifyPassed))

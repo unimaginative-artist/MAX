@@ -20,6 +20,7 @@ import fs               from 'fs/promises';
 import path             from 'path';
 import { VirtualShell } from '../core/VirtualShell.js';
 import { shellCwd, setShellCwd, resolveShellCwd } from '../core/ShellCwd.js';
+import { classifyCommandSafety, buildWarpExecutionBlock } from '../core/WarpExecutionBlock.js';
 
 const execAsync = promisify(exec);
 
@@ -176,7 +177,7 @@ export const ShellTool = {
     },
 
     actions: {
-        async run({ command, cwd = null, timeoutMs = 120_000, signal = null }) {
+        async run({ command, cwd = null, timeoutMs = 120_000, signal = null, confirmed = false }) {
             const blocked = isBlocked(command);
             if (blocked) return { success: false, error: blocked };
 
@@ -188,6 +189,23 @@ export const ShellTool = {
             if (resolvedCwd.includes('"') || /[\r\n]/.test(resolvedCwd)) {
                 return { success: false, error: 'Invalid working directory path.' };
             }
+
+            // Warp Command Safety Classifier: auto-run read-only/safe_verify; gate destructive/mutating commands
+            const safety = classifyCommandSafety(command, { cwd: resolvedCwd, workspaceRoot: process.cwd() });
+            if (safety.safetyClass === 'blocked') {
+                return { success: false, error: `Blocked by command safety classifier (${safety.reason})`, safetyClass: safety.safetyClass };
+            }
+            if (safety.requiresConfirmation && !confirmed) {
+                return {
+                    success: false,
+                    requiresConfirmation: true,
+                    safetyClass: safety.safetyClass,
+                    reason: safety.reason,
+                    command,
+                    error: `Operator confirmation required before running mutating/destructive command (${safety.reason}): ${command}`
+                };
+            }
+
             try {
                 const stat = await fs.stat(resolvedCwd);
                 if (!stat.isDirectory()) return { success: false, error: `Working directory is not a directory: ${resolvedCwd}` };
@@ -203,12 +221,23 @@ export const ShellTool = {
                 const ms = Date.now() - start;
                 printShellFooter(res.code, ms);
 
+                const block = buildWarpExecutionBlock({
+                    command,
+                    cwd: resolvedCwd,
+                    exitCode: res.code,
+                    stdout: res.stdout,
+                    stderr: res.stderr,
+                    durationMs: ms,
+                    safetyClass: safety.safetyClass
+                });
+
                 if (!res.success && _errorExplainHandler) {
                     _errorExplainHandler({
                         command,
                         code: res.code,
                         stdout: res.stdout.slice(0, 1000),
                         stderr: res.stderr.slice(0, 1000),
+                        diagnostic: block.diagnostic
                     }).catch(() => {});
                 }
 
@@ -218,7 +247,10 @@ export const ShellTool = {
                     code: res.code,
                     stdout: res.stdout.slice(0, 8000),
                     stderr: res.stderr.slice(0, 2000),
-                    ms
+                    ms,
+                    safetyClass: safety.safetyClass,
+                    block,
+                    ...(block.diagnostic ? { diagnostic: block.diagnostic } : {})
                 };
             } catch (err) {
                 printShellLine(`Error: ${err.message}`, true);
