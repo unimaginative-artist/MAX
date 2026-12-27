@@ -48,6 +48,9 @@ import { SystemOneCore } from './SystemOneCore.js';
 import { ReactiveCodingLoop, detectUnbackedFixClaim } from './ReactiveCodingLoop.js';
 import { ExecutionCadenceStore, isResumeRequest } from './ExecutionCadenceStore.js';
 import { appendSomaHandoff, chunkDiscordMessage } from './SomaHandoffFormatter.js';
+import { RepoMap } from './RepoMap.js';
+import { DevinDeliveryManager } from './DevinDeliveryManager.js';
+import { DevinTddRunner } from './DevinTddRunner.js';
 import { AttentionEngine }     from './AttentionEngine.js';
 import { SwarmCoordinator }    from '../swarm/SwarmCoordinator.js';
 import { PersonaEngine }      from '../personas/PersonaEngine.js';
@@ -928,9 +931,12 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
                                 verificationStatus: result.success ? 'passed' : 'failed'
                             })
                             : null;
+                        const diffStat = (result.success && artifactsChanged.length > 0 && this.deliveryManager)
+                            ? this.deliveryManager.getDiffStat(artifactsChanged)
+                            : '';
                         message = finalRec
                             ? this.cadence.formatFinalReport(finalRec, {
-                                workPerformed: String(details),
+                                workPerformed: `${String(details)}${diffStat ? `\n\`\`\`\n${diffStat.slice(0, 350)}\n\`\`\`` : ''}`,
                                 artifactsChanged,
                                 commandsRun: cmdsRun,
                                 remainingLimitations: result.success ? 'None.' : String(result.error || result.reason || 'Task incomplete.'),
@@ -1119,6 +1125,8 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
 
         this.systemOne = new SystemOneCore({ max: this });
         this.cadence = new ExecutionCadenceStore();
+        this.repoMap = new RepoMap({ rootDir: process.cwd() });
+        this.deliveryManager = new DevinDeliveryManager({ repoRoot: process.cwd() });
         this.codingLoop = new ReactiveCodingLoop({
             tools: this.tools,
             cwd: process.cwd(),
@@ -1186,6 +1194,13 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
                 });
                 return res?.text || '';
             }
+        });
+        this.devinRunner = new DevinTddRunner({
+            codingLoop: this.codingLoop,
+            tools: this.tools,
+            cadence: this.cadence,
+            deliveryManager: this.deliveryManager,
+            repoRoot: process.cwd()
         });
         DiscordTool.onRespond = (payload, options) => this._processDiscordMessage(payload, options);
         DiscordTool.onPeerObservation = (obs) => {
