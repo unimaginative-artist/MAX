@@ -52,6 +52,8 @@ import { RepoMap } from './RepoMap.js';
 import { DevinDeliveryManager } from './DevinDeliveryManager.js';
 import { DevinTddRunner } from './DevinTddRunner.js';
 import { PhaseExecutor, classifyExecutionStrategy } from './PhaseExecutor.js';
+import { ProjectLedger } from './ProjectLedger.js';
+import { LongHorizonDirector } from './LongHorizonDirector.js';
 import { AttentionEngine }     from './AttentionEngine.js';
 import { SwarmCoordinator }    from '../swarm/SwarmCoordinator.js';
 import { PersonaEngine }      from '../personas/PersonaEngine.js';
@@ -1207,6 +1209,17 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
             codingLoop: this.codingLoop,
             cadence: this.cadence,
             numCtx: Number(process.env.MAX_OLLAMA_NUM_CTX || 4096)
+        });
+        this.projectLedger = new ProjectLedger();
+        this.projectDirector = new LongHorizonDirector({
+            ledger: this.projectLedger,
+            codingLoop: this.codingLoop,
+            phaseExecutor: this.phaseExecutor,
+            tools: this.tools,
+            criticThink: async (prompt) => {
+                const res = await this.brain.think(prompt, { tier: 'smart', temperature: 0.1, maxTokens: 512, skipInlineTools: true });
+                return res?.text || '';
+            }
         });
         DiscordTool.onRespond = (payload, options) => this._processDiscordMessage(payload, options);
         DiscordTool.onPeerObservation = (obs) => {
