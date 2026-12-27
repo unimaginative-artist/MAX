@@ -46,6 +46,7 @@ import { ScheduleManager, createScheduleTool } from './ScheduleManager.js';
 import { decodeToolTurnCalls, formatToolTurnFeedback } from './ToolTurnFormatter.js';
 import { SystemOneCore } from './SystemOneCore.js';
 import { ReactiveCodingLoop, detectUnbackedFixClaim } from './ReactiveCodingLoop.js';
+import { ExecutionCadenceStore, isResumeRequest } from './ExecutionCadenceStore.js';
 import { AttentionEngine }     from './AttentionEngine.js';
 import { SwarmCoordinator }    from '../swarm/SwarmCoordinator.js';
 import { PersonaEngine }      from '../personas/PersonaEngine.js';
@@ -779,16 +780,49 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
             const isFollowUpApproval = /^(?:yes|yeah|yep|yup|sure|ok(?:ay)?|do it|go ahead|go for it|run it|build it|write it|write them|let'?s do it|sounds good|send it)[.!?\s]*$/i.test(content)
                 && /\b(?:test|tests|unit test|patch|fix|implement|refactor|script|file|\.js\b|BridgeTaskLedger|core\/|tools\/)\b/i.test(lastAssistantTurn);
 
+            const wantsResume = isResumeRequest(content) && isOperatorUser;
+            const resumableRecord = wantsResume
+                ? (this.cadence?.findLatestResumable({ channelId: payload.channelId }) || this.cadence?.findLatestResumable())
+                : null;
+            if (wantsResume && !resumableRecord) {
+                return 'No resumable or blocked task found on disk. Send a new task and I will track it cleanly.';
+            }
+
             const isRoutedCodeMod = routePlan?.intent === 'code_modification' && routePlan?.governance?.allowed !== false;
-            if ((isDiscordExecutionRequest(content) || isFollowUpApproval || isRoutedCodeMod) && isOperatorUser) {
+            if ((isDiscordExecutionRequest(content) || isFollowUpApproval || isRoutedCodeMod || Boolean(resumableRecord)) && isOperatorUser) {
                 const recentHistory = recentHistoryForExec;
-                const mode = isRoutedCodeMod ? 'modify' : executionModeFor(content);
+                const mode = resumableRecord ? 'modify' : (isRoutedCodeMod ? 'modify' : executionModeFor(content));
                 // Keep coding prompts lean so 4096-ctx local GPU never drops the TOOL: system prompt!
                 const hasExplicitFilePath = /\b(?:core|tools|server|memory|scripts|test)\/[a-zA-Z0-9_./-]+\.[a-z]{1,5}\b/.test(content);
-                const taskContext = (mode === 'modify' && hasExplicitFilePath && !isFollowUpApproval)
+                const taskContext = (resumableRecord || (mode === 'modify' && hasExplicitFilePath && !isFollowUpApproval))
                     ? ''
                     : recentHistory.slice(-4).map(turn => `${turn.role}: ${String(turn.content || '').slice(0, 220)}`).join('\n');
-                const task = taskContext ? `${content}\n\nRecent Discord context (reference only):\n${taskContext.slice(-900)}` : content;
+                const task = resumableRecord
+                    ? this.cadence.buildResumePrompt(resumableRecord)
+                    : (taskContext ? `${content}\n\nRecent Discord context (reference only):\n${taskContext.slice(-900)}` : content);
+                const mentionedTarget = (content.match(/\b(?:core|tools|server|memory|scripts|test)\/[a-zA-Z0-9_./-]+\.[a-z]{1,5}\b/) || [])[0];
+                const cadenceRec = resumableRecord
+                    ? this.cadence.transition(resumableRecord.taskId, 'working', {
+                        note: 'Resumed by operator',
+                        lastCompletedAction: resumableRecord.lastCompletedAction,
+                        nextAction: resumableRecord.nextAction
+                    })
+                    : this.cadence?.create({
+                        channelId: payload.channelId,
+                        originalTask: content,
+                        currentPlan: [mentionedTarget ? `Read & inspect ${mentionedTarget}` : 'Inspect workspace & execute task', 'Apply verified changes / run checks', 'Report final receipt'],
+                        nextAction: mentionedTarget ? `reading \`${mentionedTarget}\`` : 'running initial workspace check',
+                        nextCheckInCondition: 'on edit, failure/replan, or final verification'
+                    });
+                if (cadenceRec && !resumableRecord) {
+                    this.cadence.transition(cadenceRec.taskId, 'acknowledged', { note: 'Sent Warp acknowledgment' });
+                }
+                const ackMessage = cadenceRec
+                    ? (resumableRecord
+                        ? `Resuming \`${cadenceRec.taskId}\` from **${cadenceRec.nextAction}** (prior artifacts: ${cadenceRec.artifacts?.join(', ') || 'none'}).`
+                        : this.cadence.formatAcknowledgment(cadenceRec))
+                    : 'On it — starting execution now.';
+
                 const adaptivePlan = this.adaptiveReasoning && routePlan
                     ? this.adaptiveReasoning.selectPlan(routePlan)
                     : { tier: 2, modelTier: 'code', think: true, complexity: 0.6 };
@@ -819,17 +853,12 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
                 };
                 setImmediate(async () => {
                     let message;
-                    let checkInCount = 0;
-                    let liveProgressNote = `mode: ${mode}`;
-                    this._activeCodingStep = { task: content.slice(0, 120), step: liveProgressNote, startedAt: execStart };
+                    let lastMilestoneKey = '';
+                    this._activeCodingStep = { task: (cadenceRec?.originalTask || content).slice(0, 120), step: cadenceRec?.nextAction || `mode: ${mode}`, startedAt: execStart };
                     this._chatBusy = true;
-                    const progressTimer = setInterval(() => {
-                        checkInCount++;
-                        const elapsedSec = Math.round((Date.now() - execStart) / 1000);
-                        sendDiscordUpdate(`⏳ ${liveProgressNote} (${elapsedSec}s elapsed)...`).catch(() => {});
-                        if (checkInCount >= 4) clearInterval(progressTimer);
-                    }, 35_000);
-                    progressTimer.unref?.();
+                    if (cadenceRec) {
+                        this.cadence.transition(cadenceRec.taskId, 'working', { note: 'Execution loop started' });
+                    }
                     try {
                         const result = await this.execute(task, {
                             mode, source: 'discord', origin: 'interactive',
@@ -839,9 +868,28 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
                             channelId: payload.channelId, messageId: payload.messageId,
                             approvalTimeoutMs: 300_000,
                             onProgress: (p) => {
-                                if (p?.summary) {
-                                    liveProgressNote = p.summary;
-                                    this._activeCodingStep = { task: content.slice(0, 120), step: p.summary, startedAt: execStart };
+                                if (!p?.summary) return;
+                                this._activeCodingStep = { task: (cadenceRec?.originalTask || content).slice(0, 120), step: p.summary, startedAt: execStart };
+                                if (!cadenceRec) return;
+                                // Emit milestone updates ONLY on real edits or verification commands — never empty filler
+                                const isEdit = p.tool === 'file' && ['patch', 'write', 'replace'].includes(p.action);
+                                const isVerify = p.tool === 'shell' && p.action === 'run';
+                                const milestoneKey = `${p.tool}.${p.action}:${p.target || ''}`;
+                                if ((isEdit || isVerify) && milestoneKey !== lastMilestoneKey) {
+                                    lastMilestoneKey = milestoneKey;
+                                    const kind = isEdit ? 'edit' : 'verification';
+                                    const updated = this.cadence.transition(cadenceRec.taskId, isVerify ? 'verifying' : 'progress_update', {
+                                        lastCompletedAction: p.summary,
+                                        nextAction: isEdit ? 'Verify syntax and run tests' : 'Inspect verification output',
+                                        artifacts: p.modifiedFiles || [],
+                                        ...(isVerify && p.target ? { commandsRun: [p.target] } : {})
+                                    });
+                                    const milestoneText = this.cadence.formatMilestoneUpdate({
+                                        kind,
+                                        detail: p.summary,
+                                        nextAction: updated.nextAction
+                                    });
+                                    if (milestoneText) sendDiscordUpdate(milestoneText).catch(() => {});
                                 }
                             }
                         });
@@ -858,12 +906,47 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
                         const details = result.success
                             ? result.summary
                             : (result.error || result.summary || 'No verified result was produced.');
-                        message = `${result.success ? '✅' : '❌'} ${result.success ? 'Completed' : `Task ${result.state || 'failed'}`}${result.jobId ? ` (${result.jobId})` : ''}: ${String(details)}\nTools: ${(result.toolsUsed || []).join(', ') || 'none'}.`;
+                        const artifactsChanged = (result.evidence || [])
+                            .map(e => String(e).replace(/^Modified:\s*/i, '').trim())
+                            .filter(Boolean);
+                        const cmdsRun = (result.toolResults || [])
+                            .filter(r => r.tool === 'shell' && r.action === 'run')
+                            .map(r => r.command || r.params?.command)
+                            .filter(Boolean);
+                        const isResumableFail = !result.success && /timeout|max_iterations|aborted|incomplete/i.test(String(result.reason || result.error || ''));
+                        const finalPhase = result.success ? 'completed' : (isResumableFail ? 'resumable' : 'failed');
+                        const finalRec = cadenceRec
+                            ? this.cadence.transition(cadenceRec.taskId, finalPhase, {
+                                lastCompletedAction: String(details).slice(0, 240),
+                                nextAction: result.success ? 'None' : (isResumableFail ? 'Reply "resume" to continue from last checkpoint' : 'Inspect error and retry'),
+                                artifacts: artifactsChanged,
+                                commandsRun: cmdsRun,
+                                blockers: result.success ? [] : [String(result.error || result.reason || 'Execution failed').slice(0, 180)],
+                                verificationStatus: result.success ? 'passed' : 'failed'
+                            })
+                            : null;
+                        message = finalRec
+                            ? this.cadence.formatFinalReport(finalRec, {
+                                workPerformed: String(details),
+                                artifactsChanged,
+                                commandsRun: cmdsRun,
+                                remainingLimitations: result.success ? 'None.' : String(result.error || result.reason || 'Task incomplete.'),
+                                recommendedNextSteps: result.success
+                                    ? 'Ready for next task or SOMA handoff.'
+                                    : (isResumableFail ? `Reply "resume" to continue \`${finalRec.taskId}\` from the last checkpoint.` : 'Inspect the failure diagnostic and retry.')
+                            })
+                            : `${result.success ? '✅' : '❌'} ${result.success ? 'Completed' : `Task ${result.state || 'failed'}`}${result.jobId ? ` (${result.jobId})` : ''}: ${String(details)}\nTools: ${(result.toolsUsed || []).join(', ') || 'none'}.`;
                     } catch (err) {
                         console.warn('[MAX] Discord execution failed:', err.message);
+                        if (cadenceRec) {
+                            this.cadence.transition(cadenceRec.taskId, 'resumable', {
+                                blockers: [err.message],
+                                nextAction: 'Reply "resume" to retry from last checkpoint',
+                                verificationStatus: 'failed'
+                            });
+                        }
                         message = `❌ Task failed: ${err.message}`;
                     } finally {
-                        clearInterval(progressTimer);
                         this._activeCodingStep = null;
                         this._chatBusy = false;
                     }
@@ -874,7 +957,7 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
                     this._discordHistory.set(key, history.slice(-12));
                     await sendDiscordUpdate(message);
                 });
-                return 'I’m working on that now. I’ll reply here with the result and what actually ran.';
+                return ackMessage;
             }
 
             // Explicit work/task status check-in (leave casual "how are you doing" / "what have you been up to" to natural chat)
@@ -1025,6 +1108,7 @@ Remote workers never promote SOMA changes. Any proposed change must return throu
         };
 
         this.systemOne = new SystemOneCore({ max: this });
+        this.cadence = new ExecutionCadenceStore();
         this.codingLoop = new ReactiveCodingLoop({
             tools: this.tools,
             cwd: process.cwd(),
