@@ -6281,13 +6281,10 @@ function App() {
     // Already handled in SSE listener below — just expose setter
   },[]);
 
-  // ── Tension animation (demo mode) ──────────────────────────
+  // ── Truthful offline tension state (no fake sine-wave telemetry) ──
   useEffect(()=>{
     if(connected) return;
-    const t = setInterval(()=>{
-      setMaxStatus(s=>({...s, tension: 0.35 + 0.45 * Math.abs(Math.sin(Date.now()/9000)) }));
-    }, 400);
-    return ()=>clearInterval(t);
+    setMaxStatus(s=>({...s, tension: 0}));
   }, [connected]);
 
   // Full path for active tab (e.g. 'core/server.ts' not just 'server.ts')
@@ -6805,49 +6802,70 @@ function App() {
       return;
     }
 
-    if (!connected) {
-      // Demo mode — simulate common commands
-      setTimeout(() => {
-        const demos = {
-          'npm install':   [{type:'out',text:'added 148 packages in 3.2s'},{type:'ok',text:'✓ done'}],
-          'npm run dev':   [{type:'info',text:'> tsx watch src/app.ts'},{type:'ok',text:'🚀 Server running on port 3000'}],
-          'npm test':      [{type:'ok',text:'PASS  tests/app.test.ts'},{type:'ok',text:'Tests: 13 passed'}],
-          'git status':    [{type:'out',text:'On branch main'},{type:'out',text:'Changes: src/server.ts, src/routes.ts'}],
-          'git log':       [{type:'out',text:'abc1234 feat: add websocket support'},{type:'out',text:'def5678 init: project setup'}],
-          'ls':            [{type:'out',text:'src/  tests/  package.json  .env  README.md'}],
-          'pwd':           [{type:'out',text:'/home/user/my-fullstack-app'}],
-          'node -v':       [{type:'out',text:'v20.11.0'}],
-          'npm -v':        [{type:'out',text:'10.2.4'}],
-        };
-        const out = demos[cmd.trim()] || [{type:'err',text:`command not found: ${cmd.split(' ')[0]} (MAX offline — start with node launcher.mjs --mode api)`}];
-        updateTerm(tid, t=>({lines:[...t.lines,...out.map(o=>({...o,id:Math.random()}))],running:false}));
-      }, 600 + Math.random()*400);
-      return;
-    }
+    // Real HTTP fallback via MAX ShellTool (no fake/demo simulated command output)
+    fetch(`${maxUrl}/api/tools/shell/run`, {
+      method: 'POST',
+      headers: authHdrs(),
+      body: JSON.stringify({ command: cmd, timeoutMs: 60000 })
+    })
+      .then(r => r.json().then(d => ({ ok: r.ok, d })))
+      .then(({ d }) => {
+        const out = [];
+        if (d.requiresConfirmation) {
+          out.push({ type: 'err', text: `🛑 ${d.error || 'Operator confirmation required for destructive command.'}` });
+        } else {
+          const stdOut = (d.block?.stdoutSummary || d.stdout || '').trim();
+          const stdErr = (d.block?.stderrSummary || d.stderr || d.error || '').trim();
+          if (stdOut) stdOut.split('\n').forEach(line => out.push({ type: 'out', text: line }));
+          if (stdErr) stdErr.split('\n').forEach(line => out.push({ type: 'err', text: line }));
+          if (d.diagnostic) {
+            out.push({ type: 'err', text: `Diagnostic [${d.diagnostic.errorType}]: ${d.diagnostic.message}${d.diagnostic.locations?.length ? ' @ ' + d.diagnostic.locations.join(', ') : ''}` });
+          }
+          if (out.length === 0) {
+            out.push({ type: d.success ? 'ok' : 'err', text: d.success ? `✓ exit ${d.code ?? 0} (${d.ms ?? 0}ms)` : `✗ exit ${d.code ?? 1}` });
+          }
+        }
+        updateTerm(tid, t => ({ lines: [...t.lines, ...out.map(o => ({ ...o, id: Math.random() }))], running: false }));
+      })
+      .catch(err => {
+        updateTerm(tid, t => ({
+          lines: [...t.lines, { id: Math.random(), type: 'err', text: `MAX offline (${err.message}) — start MAX API to execute commands.` }],
+          running: false
+        }));
+      });
+    return;
   };
 
-  // ── Problems tab — real TypeScript checker ───────────────
+  // ── Problems tab — real TypeScript + Node.js ESM syntax checker ──
   const runProblemsCheck = React.useCallback(async () => {
     setProblemLines([]);
     try {
-      const tscCmd = `node -e "const fs = require('fs'); const cmd = fs.existsSync('tsconfig.json') ? 'npx tsc --noEmit' : fs.existsSync('jsconfig.json') ? 'npx tsc --noEmit -p jsconfig.json --maxNodeModuleJsDepth 0' : 'echo no-config'; const cp = require('child_process'); cp.exec(cmd, (err, stdout, stderr) => { console.log(stdout || stderr); process.exit(err ? 1 : 0); })" 2>&1`;
+      const activeFile = activeTabPath && /\.(?:[cm]?js|jsx)$/i.test(activeTabPath) ? activeTabPath : '';
+      const safeFile = activeFile.replace(/["`$;|&]/g, '');
+      const checkCmd = safeFile
+        ? `node --check "${safeFile}"`
+        : `node -e "const fs=require('fs');const cp=require('child_process');const cmd=fs.existsSync('tsconfig.json')?'npx tsc --noEmit':fs.existsSync('jsconfig.json')?'npx tsc --noEmit -p jsconfig.json --maxNodeModuleJsDepth 0':'';if(!cmd){console.log('NO_JS_FILE_OPEN');process.exit(0);}cp.exec(cmd,(e,so,se)=>{console.log(so||se);process.exit(e?1:0);})"`;
       const r = await fetch(`${maxUrl}/api/tools/shell/run`, {
         method:'POST', headers:authHdrs(),
-        body: JSON.stringify({ command: tscCmd, timeoutMs:30000 })
+        body: JSON.stringify({ command: checkCmd, timeoutMs:30000 })
       });
       const d = await r.json();
-      const raw = (d.stdout||d.output||d.result||d.stderr||'').trim();
-      if (!raw || raw.includes('not found') || raw.includes('command not found') || raw === 'no-config') {
-        setProblemLines([{type:'info',text:'No tsconfig.json or jsconfig.json found — check skipped'}]);
+      const raw = (d.stderr||d.stdout||d.output||d.result||'').trim();
+      if (d.success && (!raw || raw === 'NO_JS_FILE_OPEN')) {
+        setProblemLines([{type:'info',text: safeFile ? `✓ ${safeFile}: zero syntax errors` : 'Open a .js/.mjs file to run real node --check validation.'}]);
         setProblemCount(0); return;
       }
+      if (d.diagnostic) {
+        const loc = d.diagnostic.locations?.[0] || safeFile;
+        setProblemLines([{ type:'err', file:loc, text:`[${d.diagnostic.errorType}] ${loc ? loc + ' — ' : ''}${d.diagnostic.message}` }]);
+        setProblemCount(1); return;
+      }
       const lines = raw.split('\n').filter(Boolean);
-      // tsc error lines look like: src/foo.ts(12,5): error TS2345: ...
       const errRe = /^(.+)\((\d+),(\d+)\):\s*(error|warning)\s+(TS\d+):\s*(.+)$/;
       const parsed = lines.map(l => {
         const m = l.match(errRe);
         if (m) return { type: m[4]==='error'?'err':'info', file:m[1], line:m[2], col:m[3], code:m[5], msg:m[6], text:`${m[1]}:${m[2]} — ${m[6]}` };
-        return { type:'out', text:l };
+        return { type: d.success ? 'out' : 'err', text:l };
       });
       const errCount = parsed.filter(p=>p.type==='err').length;
       setProblemLines(parsed);
@@ -6855,7 +6873,7 @@ function App() {
     } catch(e) {
       setProblemLines([{type:'err',text:'Failed to run check: '+e.message}]);
     }
-  }, [maxUrl]);
+  }, [maxUrl, activeTabPath]);
 
   // ── File system API ──────────────────────────────────────
   const listFiles = React.useCallback(async (dir='.') => {
@@ -7600,7 +7618,7 @@ function App() {
                   <div className="term-input-row">
                     <span className="term-prompt">❯</span>
                     <input ref={termInputRef} className="term-input"
-                      placeholder={connected?"Run a command…":"Run a command… (demo mode)"}
+                      placeholder={connected?"Run a command…":"MAX offline — start MAX API to run commands"}
                       value={at.input}
                       onChange={e=>updateTerm(activeTermId,()=>({input:e.target.value}))}
                       onKeyDown={e=>{
