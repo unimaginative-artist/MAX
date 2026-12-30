@@ -211,6 +211,40 @@ describe('SystemOneCore — Jev-style BERT System-1 Cognitive Core', () => {
         expect(edits[0].content).toContain('Upgraded System-2 analysis');
     });
 
+    test('deliverDiscordChatReply still edits early System-1 message if System-2 finishes while msg.reply is in flight', async () => {
+        const replies = [];
+        const edits = [];
+        const mockMsg = {
+            id: 'm2_race',
+            channel: { sendTyping: async () => {} },
+            reply: async (payload) => {
+                // Simulate Discord HTTPS latency so respond() finishes mid-flight
+                await new Promise(r => setTimeout(r, 80));
+                replies.push(payload);
+                return { edit: async (editPayload) => { edits.push(editPayload); } };
+            }
+        };
+
+        await deliverDiscordChatReply(
+            mockMsg,
+            { content: 'yo max', authorId: '1' },
+            async () => {
+                // Finishes AFTER fastFallbackMs (30ms) starts msg.reply, BEFORE msg.reply returns (110ms)
+                await new Promise(r => setTimeout(r, 60));
+                return 'Real System-2 reply that must never be dropped.';
+            },
+            {
+                timeoutMs: 2000,
+                fastFallbackMs: 30,
+                fallbackRespond: async () => '⚡ System-1 early placeholder'
+            }
+        );
+
+        expect(replies).toHaveLength(1);
+        expect(edits).toHaveLength(1);
+        expect(edits[0].content).toContain('Real System-2 reply that must never be dropped.');
+    });
+
     test('getToolsForIntent scopes 40+ tools down to 4-6 relevant tools per intent', () => {
         const fortyTools = [
             'file', 'shell', 'soma', 'web', 'git', 'api', 'coderunner', 'sandbox',

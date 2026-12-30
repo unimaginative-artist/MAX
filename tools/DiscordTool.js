@@ -192,8 +192,8 @@ export function canProcessDiscordMessage({ authorId, guildId, channelId, mention
 }
 
 export async function deliverDiscordChatReply(msg, payload, respond, {
-    timeoutMs = 75_000,
-    fastFallbackMs = 22_000,
+    timeoutMs = 90_000,
+    fastFallbackMs = 45_000,
     fallbackRespond = DiscordTool.onFallbackRespond
 } = {}) {
     const start = Date.now();
@@ -202,19 +202,21 @@ export async function deliverDiscordChatReply(msg, payload, respond, {
     let fastTimer;
     let outcome = 'answered';
     let sentMsg = null;
+    let finished = false;
+    let gotSystem2Reply = false;
+    let earlyPromise = null;
     const typing = () => msg.channel?.sendTyping?.().catch(() => {});
     typing();
     const typingInterval = setInterval(typing, 5000);
     let reply;
 
     const sendEarlySystemOne = async (reason) => {
-        if (sentMsg || typeof fallbackRespond !== 'function') return;
+        if (finished || sentMsg || typeof fallbackRespond !== 'function') return;
         try {
             const fastReply = await fallbackRespond(payload, reason);
-            if (fastReply?.trim() && !sentMsg) {
-                sentMsg = await msg.reply(discordMessagePayload(fastReply));
-                outcome = 'system1_early';
-            }
+            if (finished || sentMsg || !fastReply?.trim()) return;
+            sentMsg = await msg.reply(discordMessagePayload(fastReply));
+            if (!finished) outcome = 'system1_early';
         } catch (fbErr) {
             console.warn(`[Discord] System-1 early fallback warning for ${msg.id}:`, fbErr.message);
         }
@@ -223,7 +225,7 @@ export async function deliverDiscordChatReply(msg, payload, respond, {
     try {
         if (typeof fallbackRespond === 'function' && fastFallbackMs > 0 && fastFallbackMs < timeoutMs) {
             fastTimer = setTimeout(() => {
-                sendEarlySystemOne(new Error(`LLM busy (>${Math.round(fastFallbackMs / 1000)}s) — refining in background`));
+                earlyPromise = sendEarlySystemOne(new Error(`LLM busy (>${Math.round(fastFallbackMs / 1000)}s) — refining in background`));
             }, fastFallbackMs);
         }
 
@@ -235,13 +237,19 @@ export async function deliverDiscordChatReply(msg, payload, respond, {
             }, timeoutMs);
         });
         reply = await Promise.race([deadline, respond(payload, { signal: controller.signal })]);
+        finished = true;
+        clearTimeout(fastTimer);
         if (!reply?.trim()) {
             outcome = 'empty';
             reply = 'I didn’t get a usable answer. Try sending that again.';
-        } else if (sentMsg) {
-            outcome = 'system2_upgraded';
+        } else {
+            gotSystem2Reply = true;
+            if (sentMsg) outcome = 'system2_upgraded';
         }
     } catch (err) {
+        finished = true;
+        clearTimeout(fastTimer);
+        if (earlyPromise) await earlyPromise.catch(() => {});
         outcome = controller.signal.aborted || /timed out/i.test(err.message) ? 'timeout' : 'error';
         console.warn(`[Discord] Chat ${outcome} for message ${msg.id}:`, err.message);
         if (!sentMsg && typeof fallbackRespond === 'function') {
@@ -266,9 +274,14 @@ export async function deliverDiscordChatReply(msg, payload, respond, {
         clearInterval(typingInterval);
     }
 
+    if (earlyPromise) {
+        await earlyPromise.catch(() => {});
+    }
+
     try {
         if (sentMsg) {
-            if (reply?.trim() && outcome === 'system2_upgraded' && typeof sentMsg.edit === 'function') {
+            if (reply?.trim() && gotSystem2Reply && typeof sentMsg.edit === 'function') {
+                outcome = 'system2_upgraded';
                 const chunks = chunkDiscordMessage(reply);
                 await sentMsg.edit(discordMessagePayload(chunks[0]));
                 for (let i = 1; i < chunks.length; i++) {
