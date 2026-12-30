@@ -386,13 +386,23 @@ export class SystemOneCore {
 
     async _recallMemories(query) {
         const items = [];
+        const seen = new Set();
+        const addUnique = (source, rawText) => {
+            const clean = String(rawText || '').replace(/\s+/g, ' ').trim().slice(0, 220);
+            if (!clean) return;
+            const key = clean.slice(0, 80).toLowerCase();
+            if (seen.has(key)) return;
+            seen.add(key);
+            items.push({ source, text: clean });
+        };
+
         try {
             if (this.max?.memory && typeof this.max.memory.recall === 'function') {
-                const recalled = await withTimeout(this.max.memory.recall(query, { limit: 3 }), 500).catch(() => []);
+                const recalled = await withTimeout(this.max.memory.recall(query, { limit: 4 }), 500).catch(() => []);
                 if (Array.isArray(recalled)) {
                     for (const m of recalled) {
                         const text = typeof m === 'string' ? m : (m?.content || m?.text || m?.summary || '');
-                        if (text) items.push({ source: 'vector_memory', text: String(text).slice(0, 240) });
+                        addUnique('vector_memory', text);
                     }
                 }
             }
@@ -404,13 +414,13 @@ export class SystemOneCore {
                 if (Array.isArray(kb)) {
                     for (const entry of kb) {
                         const text = typeof entry === 'string' ? entry : (entry?.content || entry?.fact || entry?.title || '');
-                        if (text) items.push({ source: 'knowledge_base', text: String(text).slice(0, 240) });
+                        addUnique('knowledge_base', text);
                     }
                 }
             }
         } catch {}
 
-        return items.slice(0, 4);
+        return items.slice(0, 3);
     }
 
     _collectLiveTelemetry() {
@@ -504,10 +514,16 @@ export class SystemOneCore {
                 : `⚡ **System-1 Zero-LLM Core** *(${decision.mode}, ${decision.intent} @ ${Math.round(decision.confidence * 100)}%)*`;
             parts.push(modeTag);
 
-            if (decision.intent === 'chat_only' && decision.confidence >= 0.45) {
+            const isCasualChat = routePlan.intent === 'conversational' || decision.intent === 'chat_only';
+            if (isCasualChat && !llmError) {
                 parts.push(
                     `I'm online. Active jobs: **${telemetry.activeJobsCount}**, pending goals: **${telemetry.pendingGoalsCount}**, SOMA: **${telemetry.somaOnline ? 'online' : 'offline'}**` +
                     (telemetry.quantCycles !== null ? `, Quant cycles: **${telemetry.quantCycles}**.` : '.')
+                );
+            } else if (isCasualChat && /refining in background|busy/i.test(String(llmError || ''))) {
+                const stepNote = telemetry.activeCodingStep ? ` Currently on: ${telemetry.activeCodingStep.step}.` : '';
+                parts.push(
+                    `Online (SOMA: **${telemetry.somaOnline ? 'online' : 'offline'}**, active jobs: **${telemetry.activeJobsCount}**).${stepNote} Updating this reply as soon as the GPU turn finishes.`
                 );
             } else {
                 parts.push(

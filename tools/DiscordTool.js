@@ -193,7 +193,7 @@ export function canProcessDiscordMessage({ authorId, guildId, channelId, mention
 
 export async function deliverDiscordChatReply(msg, payload, respond, {
     timeoutMs = 75_000,
-    fastFallbackMs = 12_000,
+    fastFallbackMs = 22_000,
     fallbackRespond = DiscordTool.onFallbackRespond
 } = {}) {
     const start = Date.now();
